@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "educode-backend"
+version = "0.1.0"
+description = "面向课程作业的 AI 代码评审系统后端网关与轻量 AI 评审内核"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.2",
+    "pydantic-settings>=2.6.0",
+    "sqlalchemy[asyncio]>=2.0.35",
+    "asyncpg>=0.30.0",
+    "alembic>=1.14.0",
+    "pyjwt>=2.9.0",
+    "pwdlib[argon2,bcrypt]>=0.2.1",
+    "docker>=7.1.0",
+    "openai>=1.55.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.8.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.27.2",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*", "review_engine*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["app", "review_engine", "../tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "review_engine"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["../tests"]
+markers = [
+    "live_llm: 需要真实联网调用 DeepSeek API 的冒烟与集成测试",
+]

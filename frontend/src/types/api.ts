@@ -1,0 +1,662 @@
+/**
+ * 前后端冻结契约镜像类型（Single Source of Truth Mirror）
+ *
+ * 严格对齐：
+ * 1. backend/review_engine/schemas.py（核心评审流水线、L1/L2 护栏审计、沙箱与静态检查、7 类 SSE StageEvent）
+ * 2. backend/app/schemas/（5 表状态枚举与 15 个 REST / POST-SSE 业务接口 DTO）
+ *
+ * 严禁使用 any；动态测试输入输出统一使用 JsonValue / unknown。
+ */
+
+export const HIDDEN_CASE_REDACTED = "[HIDDEN_CASE_REDACTED]" as const;
+
+export type JsonPrimitive = string | number | boolean | null;
+export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
+// ============================================================================
+// 1. 5 表核心枚举与流水线字面量类型
+// ============================================================================
+
+export type UserRole = "student" | "teacher";
+
+export type AssignmentLanguage = "python" | "c" | "cpp";
+export type ProgrammingLanguage = AssignmentLanguage;
+
+export type AssignmentPolicyLevel = "strict_socratic" | "guided_hint";
+export type PolicyLevel = AssignmentPolicyLevel;
+
+export type SubmissionStatus =
+  | "ai_reviewing"
+  | "ai_rejected"
+  | "pending_teacher"
+  | "superseded"
+  | "correct"
+  | "returned"
+  | "failed";
+
+export type StudentAssignmentViewStatus = "unsubmitted" | SubmissionStatus;
+
+export type TeacherDecision = "correct" | "returned";
+
+export type AnnotationSeverity = "error" | "warning" | "info" | "hint";
+
+export type AnnotationCategory =
+  | "logic"
+  | "runtime"
+  | "style"
+  | "complexity"
+  | "security"
+  | "rubric";
+
+export type StageEventType =
+  | "stage_progress"
+  | "tool_result"
+  | "guardrail"
+  | "annotation"
+  | "summary_chunk"
+  | "done"
+  | "error";
+
+export type PipelineStepName =
+  | "pre_check"
+  | "sandbox_test"
+  | "ai_review"
+  | "guardrail"
+  | "done";
+
+export type GuardrailLayer = "L1_SCHEMA" | "L2_ANTI_LEAK";
+
+export type SandboxStatus = "ok" | "runtime_error" | "compile_error" | "timeout" | "oom";
+
+// ============================================================================
+// 2. review_engine 静态分析、加固沙箱与 L1/L2 评审报告契约
+// ============================================================================
+
+export interface EntrySignatureSpec {
+  name: string;
+  required_args: number;
+  total_args: number;
+}
+
+export interface DetectedFunctionSignature {
+  name: string;
+  required_args: number;
+  total_args: number;
+  lineno: number;
+  end_lineno: number;
+}
+
+export interface StaticIssue {
+  source: "ast" | "ruff" | "gcc" | "g++" | "security";
+  code: string;
+  severity: "error" | "warning" | "info";
+  line: number;
+  col: number;
+  end_line?: number | null;
+  end_col?: number | null;
+  message: string;
+}
+
+export interface StaticAnalysisResult {
+  language: ProgrammingLanguage;
+  syntax_valid: boolean;
+  signature_mismatch: boolean;
+  signature_error?: string | null;
+  file_size_bytes: number;
+  total_lines: number;
+  cyclomatic_complexity: number;
+  max_loop_depth: number;
+  signatures: DetectedFunctionSignature[];
+  risky_calls: string[];
+  issues: StaticIssue[];
+  issue_lines: number[];
+}
+
+export interface SandboxTestCaseSpec {
+  case_id: string;
+  name?: string | null;
+  is_public: boolean;
+  input: JsonValue;
+  expected: JsonValue;
+  description?: string | null;
+}
+
+export interface PublicTestCaseDTO {
+  case_id: string;
+  name?: string | null;
+  is_public: true;
+  input: JsonValue;
+  expected: JsonValue;
+  description?: string | null;
+}
+
+export interface CaseExecutionResult {
+  case_id: string;
+  is_public: boolean;
+  passed: boolean;
+  input: JsonValue;
+  expected: JsonValue;
+  actual?: JsonValue | null;
+  error?: string | null;
+  error_line?: number | null;
+}
+
+export interface SandboxRunResult {
+  ok: boolean;
+  status: SandboxStatus;
+  exit_code: number;
+  duration_ms: number;
+  passed_count: number;
+  total_count: number;
+  pass_rate: number;
+  public_passed: number;
+  public_total: number;
+  hidden_passed: number;
+  hidden_total: number;
+  stdout: string;
+  stderr: string;
+  case_results: CaseExecutionResult[];
+}
+
+export interface ToolEvidenceBundle {
+  static: StaticAnalysisResult | Record<string, unknown>;
+  tests?: SandboxRunResult | Record<string, unknown> | null;
+}
+
+export interface MinimalFixSnippet {
+  original_snippet: string;
+  suggested_snippet: string;
+  rationale: string;
+}
+
+export interface CodeAnnotation {
+  annotation_id: string;
+  line_start: number;
+  line_end: number;
+  col_start: number;
+  col_end: number;
+  severity: AnnotationSeverity;
+  category: AnnotationCategory;
+  rubric_item_id: string;
+  evidence_source: string;
+  title: string;
+  diagnosis: string;
+  socratic_hint: string;
+  minimal_fix?: MinimalFixSnippet | null;
+}
+
+export interface GuardrailViolation {
+  layer: GuardrailLayer;
+  rule_id: string;
+  field_path: string;
+  matched_excerpt: string;
+  reason: string;
+}
+
+export interface GuardrailAudit {
+  l1_l2_triggered: boolean;
+  retried_once: boolean;
+  fallback_applied: boolean;
+  violations: GuardrailViolation[];
+}
+
+export interface RubricDimensionSpec {
+  item_id: string;
+  title: string;
+  max_score: number;
+  criteria: string;
+}
+
+export interface RubricItemScore {
+  item_id: string;
+  title: string;
+  max_score?: number | null;
+  awarded_score: number;
+  rationale: string;
+}
+
+export interface ReviewResultSchema {
+  overall_score: number;
+  pass_rate: number;
+  rubric_scores: RubricItemScore[];
+  annotations: CodeAnnotation[];
+  summary_markdown: string;
+  guardrail_audit: GuardrailAudit;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  is_degraded: boolean;
+  total_tokens: number;
+  latency_ms: number;
+}
+
+// ============================================================================
+// 3. POST-SSE 7 类流式事件载荷与可辨识联合契约
+// ============================================================================
+
+export interface SSEStageProgressPayload {
+  message: string;
+  submission_id?: string | null;
+  version_no?: number | null;
+}
+
+export interface SSEToolResultPayload {
+  static?: StaticAnalysisResult | Record<string, unknown> | null;
+  tests?: SandboxRunResult | Record<string, unknown> | null;
+}
+
+export interface SSEGuardrailPayload {
+  action: "passed" | "retry_once" | "safe_template_fallback" | "degraded_fallback";
+  reason: string;
+  violations: GuardrailViolation[];
+}
+
+export interface SSEAnnotationPayload {
+  annotation: CodeAnnotation;
+}
+
+export interface SSESummaryChunkPayload {
+  chunk: string;
+  is_final: boolean;
+}
+
+export interface SSEDonePayload {
+  submission_id: string;
+  version_no: number;
+  status: SubmissionStatus;
+  overall_score: number;
+  ai_pass_threshold: number;
+  passed_ai_gate: boolean;
+  pass_rate: number;
+  rubric_scores: RubricItemScore[];
+  short_circuited: boolean;
+  signature_gated: boolean;
+  is_degraded: boolean;
+  superseded_submission_id?: string | null;
+  total_tokens: number;
+  latency_ms: number;
+  message: string;
+}
+
+export interface SSEErrorPayload {
+  code: string;
+  message: string;
+  submission_id?: string | null;
+}
+
+interface SSEEventBase<TType extends StageEventType, TPayload> {
+  id?: string | null;
+  event_type: TType;
+  step_name: PipelineStepName;
+  payload: TPayload;
+  duration_ms: number;
+  timestamp: string;
+}
+
+export type SSEStageProgressEvent = SSEEventBase<"stage_progress", SSEStageProgressPayload>;
+export type SSEToolResultEvent = SSEEventBase<"tool_result", SSEToolResultPayload>;
+export type SSEGuardrailEvent = SSEEventBase<"guardrail", SSEGuardrailPayload>;
+export type SSEAnnotationEvent = SSEEventBase<"annotation", SSEAnnotationPayload>;
+export type SSESummaryChunkEvent = SSEEventBase<"summary_chunk", SSESummaryChunkPayload>;
+export type SSEDoneEvent = SSEEventBase<"done", SSEDonePayload>;
+export type SSEErrorEvent = SSEEventBase<"error", SSEErrorPayload>;
+
+export type StageEvent =
+  | SSEStageProgressEvent
+  | SSEToolResultEvent
+  | SSEGuardrailEvent
+  | SSEAnnotationEvent
+  | SSESummaryChunkEvent
+  | SSEDoneEvent
+  | SSEErrorEvent;
+
+// ============================================================================
+// 4. 15 个 RESTful / POST-SSE 业务接口请求与响应 DTO
+// ============================================================================
+
+/** 接口 1: POST /api/v1/auth/login */
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+/** 接口 2: GET /api/v1/auth/me */
+export interface UserProfileResponse {
+  id: string;
+  username: string;
+  display_name: string;
+  student_no?: string | null;
+  role: UserRole;
+  created_at?: string | null;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  user: UserProfileResponse;
+}
+
+/** 接口 3: GET /api/v1/assignments */
+export interface AssignmentListItemResponse {
+  id: string;
+  teacher_id: string;
+  title: string;
+  language: AssignmentLanguage;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  deadline: string;
+  is_published: boolean;
+  passed_count: number;
+  participant_count: number;
+  pending_teacher_count: number;
+  my_latest_status: StudentAssignmentViewStatus;
+  my_latest_ai_score?: number | null;
+  my_final_score?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 接口 4 (学生视角): GET /api/v1/assignments/{id} */
+export interface StudentAssignmentDetailResponse {
+  id: string;
+  teacher_id: string;
+  title: string;
+  description_md: string;
+  language: AssignmentLanguage;
+  starter_code: string;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  rubric_config: RubricDimensionSpec[];
+  public_test_cases: PublicTestCaseDTO[];
+  hidden_case_count: number;
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  deadline: string;
+  is_published: boolean;
+  passed_count: number;
+  participant_count: number;
+  my_latest_status: StudentAssignmentViewStatus;
+  my_latest_ai_score?: number | null;
+  my_final_score?: number | null;
+  is_locked_correct: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 接口 4 (教师视角): GET /api/v1/assignments/{id} */
+export interface TeacherAssignmentDetailResponse {
+  id: string;
+  teacher_id: string;
+  title: string;
+  description_md: string;
+  language: AssignmentLanguage;
+  starter_code: string;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  rubric_config: RubricDimensionSpec[];
+  test_cases_config: SandboxTestCaseSpec[];
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  deadline: string;
+  is_published: boolean;
+  passed_count: number;
+  participant_count: number;
+  pending_teacher_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 接口 5: GET /api/v1/assignments/{id}/leaderboard */
+export interface LeaderboardEntryResponse {
+  rank_no: number;
+  masked_display_name: string;
+  masked_student_no?: string | null;
+  final_score: number;
+  reviewed_at: string;
+  submit_attempts: number;
+  is_me: boolean;
+}
+
+export interface LeaderboardResponse {
+  assignment_id: string;
+  passed_count: number;
+  participant_count: number;
+  my_rank?: number | null;
+  my_final_score?: number | null;
+  my_status_hint: string;
+  top_entries: LeaderboardEntryResponse[];
+}
+
+/** 接口 6 & 7: POST / PUT /api/v1/teacher/assignments */
+export interface AssignmentCreateRequest {
+  title: string;
+  description_md: string;
+  language: AssignmentLanguage;
+  starter_code: string;
+  entry_signature?: EntrySignatureSpec | Record<string, never> | null;
+  rubric_config: RubricDimensionSpec[];
+  test_cases_config: SandboxTestCaseSpec[];
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  deadline: string;
+  is_published: boolean;
+}
+
+export type AssignmentUpdateRequest = AssignmentCreateRequest;
+
+/** 接口 8: GET /api/v1/teacher/assignments/{id}/stats */
+export interface StatusDistributionDTO {
+  unsubmitted: number;
+  ai_reviewing: number;
+  ai_rejected: number;
+  pending_teacher: number;
+  superseded: number;
+  correct: number;
+  returned: number;
+  failed: number;
+}
+
+export interface TopFailedCaseStatDTO {
+  case_id: string;
+  name?: string | null;
+  is_public: boolean;
+  fail_count: number;
+  evaluated_count: number;
+  fail_rate: number;
+}
+
+export interface StudentAssignmentStatRowDTO {
+  student_id: string;
+  display_name: string;
+  student_no?: string | null;
+  latest_status: StudentAssignmentViewStatus;
+  attempt_count: number;
+  latest_submission_id?: string | null;
+  latest_version_no?: number | null;
+  test_passed_count?: number | null;
+  test_total_count?: number | null;
+  ai_score?: number | null;
+  final_score?: number | null;
+  latest_submitted_at?: string | null;
+  reviewed_at?: string | null;
+}
+
+export interface TeacherAssignmentStatsResponse {
+  assignment_id: string;
+  title: string;
+  language: AssignmentLanguage;
+  ai_pass_threshold: number;
+  total_students: number;
+  submitted_students: number;
+  submission_rate: number;
+  correct_students: number;
+  correct_rate: number;
+  ai_passed_students: number;
+  ai_pass_rate: number;
+  avg_correct_score?: number | null;
+  avg_attempts_per_participant: number;
+  status_distribution: StatusDistributionDTO;
+  top_failed_cases: TopFailedCaseStatDTO[];
+  students: StudentAssignmentStatRowDTO[];
+}
+
+/** 接口 9: POST /api/v1/assignments/{id}/dry-run */
+export interface DryRunRequest {
+  filename: string;
+  source_code: string;
+}
+
+export interface DryRunResponse {
+  assignment_id: string;
+  language: AssignmentLanguage;
+  static_check: StaticAnalysisResult;
+  sandbox_result?: SandboxRunResult | null;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  total_tokens: 0;
+}
+
+/** 接口 10: POST /api/v1/assignments/{id}/submissions/stream */
+export interface SubmissionStreamRequest {
+  filename: string;
+  source_code: string;
+}
+
+/** 接口 11: GET /api/v1/assignments/{id}/submissions/mine */
+export interface SubmissionHistoryItemResponse {
+  id: string;
+  assignment_id: string;
+  version_no: number;
+  filename: string;
+  code_sha256: string;
+  status: SubmissionStatus;
+  ai_score?: number | null;
+  passed_ai_gate?: boolean | null;
+  test_pass_rate?: number | null;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  is_degraded: boolean;
+  final_score?: number | null;
+  teacher_decision?: TeacherDecision | null;
+  teacher_comment?: string | null;
+  reviewed_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 接口 12: GET /api/v1/submissions/diff */
+export interface SubmissionDiffResponse {
+  assignment_id: string;
+  language: AssignmentLanguage;
+  filename: string;
+  base_submission_id: string;
+  base_version_no: number;
+  base_source_code: string;
+  target_submission_id: string;
+  target_version_no: number;
+  target_source_code: string;
+  unified_diff: string;
+}
+
+/** 接口 13: GET /api/v1/submissions/{id}/report */
+export interface TeacherReviewSummaryDTO {
+  id: string;
+  submission_id: string;
+  teacher_id: string;
+  teacher_display_name?: string | null;
+  decision: TeacherDecision;
+  final_score?: number | null;
+  teacher_comment: string;
+  reviewed_at: string;
+}
+
+export interface ReviewReportDetailResponse {
+  report_id: string;
+  submission_id: string;
+  assignment_id: string;
+  student_id: string;
+  version_no: number;
+  filename: string;
+  language: AssignmentLanguage;
+  source_code: string;
+  code_sha256: string;
+  status: SubmissionStatus;
+  model_name: string;
+  ai_score: number;
+  ai_pass_threshold: number;
+  passed_ai_gate: boolean;
+  test_pass_rate: number;
+  public_passed_count: number;
+  public_total_count: number;
+  hidden_passed_count: number;
+  hidden_total_count: number;
+  rubric_scores: RubricItemScore[];
+  annotations: CodeAnnotation[];
+  tool_evidence: ToolEvidenceBundle | Record<string, unknown>;
+  guardrail_audit: GuardrailAudit;
+  summary_markdown: string;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  is_degraded: boolean;
+  total_tokens: number;
+  latency_ms: number;
+  teacher_review?: TeacherReviewSummaryDTO | null;
+  created_at: string;
+}
+
+/** 接口 14: GET /api/v1/teacher/reviews/queue */
+export interface TeacherQueueItemDTO {
+  submission_id: string;
+  assignment_id: string;
+  assignment_title: string;
+  language: AssignmentLanguage;
+  ai_pass_threshold: number;
+  student_id: string;
+  student_display_name: string;
+  student_no?: string | null;
+  version_no: number;
+  prev_submission_id?: string | null;
+  status: SubmissionStatus;
+  ai_score: number;
+  test_pass_rate: number;
+  public_passed_count: number;
+  public_total_count: number;
+  hidden_passed_count: number;
+  hidden_total_count: number;
+  is_degraded: boolean;
+  guardrail_triggered: boolean;
+  final_score?: number | null;
+  teacher_comment?: string | null;
+  submitted_at: string;
+  reviewed_at?: string | null;
+}
+
+export interface TeacherReviewQueueResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  pending_total_count: number;
+  items: TeacherQueueItemDTO[];
+}
+
+/** 接口 15: POST /api/v1/teacher/reviews/{submission_id} */
+export interface TeacherReviewDecisionRequest {
+  decision: TeacherDecision;
+  final_score?: number | null;
+  teacher_comment: string;
+}
+
+export interface TeacherReviewDecisionResponse {
+  review_id: string;
+  submission_id: string;
+  assignment_id: string;
+  student_id: string;
+  status: SubmissionStatus;
+  decision: TeacherDecision;
+  final_score?: number | null;
+  teacher_comment: string;
+  reviewed_at: string;
+}

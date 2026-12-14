@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+.auto_wave.lock
 
 # Python
 __pycache__/
@@ -10,6 +11,7 @@ __pycache__/
 *.so
 .Python
 .venv/
+backend/.venv/
 venv/
 ENV/
 env/

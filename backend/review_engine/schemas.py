@@ -1,0 +1,371 @@
+"""轻量 AI 评审内核（review_engine）核心 Pydantic v2 数据契约与 L1 校验规则。
+
+模块边界红线：本模块及 review_engine 子包严禁导入 fastapi、sqlalchemy 或 app 下任何模块。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+# ==============================================================================
+# 1. 全局冻结常量与基础字面量类型
+# ==============================================================================
+
+SENTINEL_START = "__EDUCODE_RESULT_START__"
+SENTINEL_END = "__EDUCODE_RESULT_END__"
+HIDDEN_CASE_REDACTED = "[HIDDEN_CASE_REDACTED]"
+MAX_SOURCE_BYTES = 65536  # 64 KB 防 DoS 静态解析上限
+
+ProgrammingLanguage = Literal["python", "c", "cpp"]
+PolicyLevel = Literal["strict_socratic", "guided_hint"]
+AnnotationSeverity = Literal["error", "warning", "info", "hint"]
+AnnotationCategory = Literal["logic", "runtime", "style", "complexity", "security", "rubric"]
+StageEventType = Literal[
+    "stage_progress",
+    "tool_result",
+    "guardrail",
+    "annotation",
+    "summary_chunk",
+    "done",
+    "error",
+]
+PipelineStepName = Literal["pre_check", "sandbox_test", "ai_review", "guardrail", "done"]
+GuardrailLayer = Literal["L1_SCHEMA", "L2_ANTI_LEAK"]
+SandboxStatus = Literal["ok", "runtime_error", "compile_error", "timeout", "oom"]
+
+
+# ==============================================================================
+# 2. 内核领域异常定义
+# ==============================================================================
+
+
+class UpstreamLLMError(RuntimeError):
+    """上游大模型 API 限流、5xx 或超时重试耗尽异常。"""
+
+
+class PathTraversalError(ValueError):
+    """沙箱文件名或临时挂载目录命中路径穿越防护异常（错误码前缀 ERR_PATH_TRAVERSAL）。"""
+
+    def __init__(self, detail: str = "非法文件路径或目录穿越") -> None:
+        msg = detail if detail.startswith("ERR_PATH_TRAVERSAL") else f"ERR_PATH_TRAVERSAL: {detail}"
+        super().__init__(msg)
+
+
+# ==============================================================================
+# 3. Step 1 前置静态/编译取证出入参契约
+# ==============================================================================
+
+
+class EntrySignatureSpec(BaseModel):
+    """Python 函数模式入口函数签名约束（C/C++ main() 模式无需此配置）。"""
+
+    name: str = Field(..., min_length=1, max_length=64)
+    required_args: int = Field(..., ge=0)
+    total_args: int = Field(..., ge=0)
+
+    @model_validator(mode="after")
+    def validate_arg_counts(self) -> EntrySignatureSpec:
+        if self.total_args < self.required_args:
+            raise ValueError("entry_signature.total_args 不得小于 required_args")
+        return self
+
+
+class DetectedFunctionSignature(BaseModel):
+    """AST 提取的学生源码顶层函数签名信息。"""
+
+    name: str
+    required_args: int = Field(..., ge=0)
+    total_args: int = Field(..., ge=0)
+    lineno: int = Field(..., ge=1)
+    end_lineno: int = Field(..., ge=1)
+
+
+class StaticIssue(BaseModel):
+    """静态/编译前置检查单条诊断项（ast / ruff / gcc / g++ / security）。"""
+
+    source: Literal["ast", "ruff", "gcc", "g++", "security"]
+    code: str = Field(..., min_length=1, max_length=64)
+    severity: Literal["error", "warning", "info"]
+    line: int = Field(default=1, ge=1)
+    col: int = Field(default=1, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+    end_col: int | None = Field(default=None, ge=1)
+    message: str = Field(..., min_length=1, max_length=500)
+
+
+class StaticAnalysisResult(BaseModel):
+    """Step 1 零代码执行静态/编译取证标准化输出。"""
+
+    language: ProgrammingLanguage = "python"
+    syntax_valid: bool
+    signature_mismatch: bool = False
+    signature_error: str | None = None
+    file_size_bytes: int = Field(default=0, ge=0)
+    total_lines: int = Field(default=1, ge=1)
+    cyclomatic_complexity: int = Field(default=1, ge=1)
+    max_loop_depth: int = Field(default=0, ge=0)
+    signatures: list[DetectedFunctionSignature] = Field(default_factory=list)
+    risky_calls: list[str] = Field(default_factory=list)
+    issues: list[StaticIssue] = Field(default_factory=list)
+    issue_lines: list[int] = Field(default_factory=list)
+
+
+# ==============================================================================
+# 4. Step 2 单容器加固沙箱执行与宿主机外置断言脱敏契约
+# ==============================================================================
+
+
+class SandboxTestCaseSpec(BaseModel):
+    """宿主机侧完整测试用例配置（含 expected 真值，严禁直接挂载进容器）。"""
+
+    case_id: str = Field(..., min_length=1, max_length=64)
+    name: str | None = Field(default=None, max_length=128)
+    is_public: bool = True
+    input: Any
+    expected: Any
+    description: str | None = Field(default=None, max_length=240)
+
+
+class StrippedCaseInput(BaseModel):
+    """写入容器 /runner_input/cases.json 的纯输入项（extra='forbid' 物理阻断 expected 混入）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: str = Field(..., min_length=1, max_length=64)
+    input: Any
+
+
+class ContainerInputEnvelope(BaseModel):
+    """挂载进容器 /runner_input/cases.json 的顶层载荷契约。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    language: ProgrammingLanguage = "python"
+    entry_name: str | None = None
+    inputs: list[StrippedCaseInput] = Field(default_factory=list)
+
+
+class CaseExecutionResult(BaseModel):
+    """宿主机外置断言并完成隐藏用例脱敏后的单条用例结果。"""
+
+    case_id: str
+    is_public: bool
+    passed: bool
+    input: Any
+    expected: Any
+    actual: Any | None = None
+    error: str | None = None
+    error_line: int | None = None
+
+
+class SandboxRunResult(BaseModel):
+    """Step 2 单容器加固沙箱跑测与外置脱敏汇总结果。"""
+
+    ok: bool
+    status: SandboxStatus
+    exit_code: int
+    duration_ms: int = Field(default=0, ge=0)
+    passed_count: int = Field(default=0, ge=0)
+    total_count: int = Field(default=0, ge=0)
+    pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    public_passed: int = Field(default=0, ge=0)
+    public_total: int = Field(default=0, ge=0)
+    hidden_passed: int = Field(default=0, ge=0)
+    hidden_total: int = Field(default=0, ge=0)
+    stdout: str = ""
+    stderr: str = ""
+    case_results: list[CaseExecutionResult] = Field(default_factory=list)
+
+
+class ToolEvidenceBundle(BaseModel):
+    """落库至 review_reports.tool_evidence 的前置静态与沙箱脱敏测试证据包。"""
+
+    static: StaticAnalysisResult | dict[str, Any]
+    tests: SandboxRunResult | dict[str, Any] | None = None
+
+
+# ==============================================================================
+# 5. SSE 阶段事件、L1/L2 护栏审计与核心评审结果契约
+# ==============================================================================
+
+
+class StageEvent(BaseModel):
+    """4 步流水线面向 POST-SSE 的 7 类轻量化阶段推送事件。"""
+
+    event_type: StageEventType
+    step_name: PipelineStepName
+    payload: dict[str, Any] = Field(default_factory=dict)
+    duration_ms: int = Field(default=0, ge=0)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class MinimalFixSnippet(BaseModel):
+    """非核心风格/语法类批注可选携带的极简修复示意（严格限制 <= 3 行）。"""
+
+    original_snippet: str = Field(..., max_length=240)
+    suggested_snippet: str = Field(..., max_length=240)
+    rationale: str = Field(..., max_length=160)
+
+    @field_validator("suggested_snippet")
+    @classmethod
+    def limit_lines(cls, v: str) -> str:
+        if len(v.strip().splitlines()) > 3:
+            raise ValueError("L2_CODE_BLOCK_LIMIT: minimal_fix 不得超过 3 行")
+        return v
+
+
+class CodeAnnotation(BaseModel):
+    """行级代码批注契约（内置 L1 行号越界、静态证据漂移与 L2 核心缺陷禁带修复码校验）。"""
+
+    annotation_id: str = Field(..., min_length=1, max_length=64)
+    line_start: int = Field(..., json_schema_extra={"minimum": 1})
+    line_end: int = Field(..., json_schema_extra={"minimum": 1})
+    col_start: int = Field(default=1, ge=1)
+    col_end: int = Field(default=1, ge=1)
+    severity: AnnotationSeverity
+    category: AnnotationCategory
+    rubric_item_id: str = Field(..., min_length=1, max_length=64)
+    evidence_source: str = Field(..., min_length=1, max_length=80)
+    title: str = Field(..., min_length=1, max_length=80)
+    diagnosis: str = Field(..., min_length=1, max_length=400)
+    socratic_hint: str = Field(..., min_length=1, max_length=400)
+    minimal_fix: MinimalFixSnippet | None = None
+
+    @model_validator(mode="after")
+    def validate_bounds_and_evidence(self, info: ValidationInfo) -> CodeAnnotation:
+        ctx = info.context if isinstance(info.context, dict) else {}
+        total_lines = ctx.get("total_lines")
+
+        if (
+            self.line_start < 1
+            or self.line_end < 1
+            or self.line_end < self.line_start
+            or (total_lines is not None and self.line_end > total_lines)
+        ):
+            raise ValueError("L1_LINE_OOB: 批注行号区间越界")
+
+        if self.minimal_fix is not None and self.category in ("logic", "runtime", "complexity"):
+            raise ValueError(
+                "L2_FIX_CATEGORY_VIOLATION: 核心逻辑/运行时/复杂度批注禁止携带修复代码"
+            )
+
+        raw_strict_lines = ctx.get("strict_evidence_lines")
+        strict_lines: set[int] = set(raw_strict_lines) if raw_strict_lines else set()
+        if strict_lines and self.evidence_source.startswith(("ruff:", "ast:", "gcc:", "g++:")):
+            if (
+                self.evidence_source != "ast:signature_mismatch"
+                and self.line_start not in strict_lines
+            ):
+                raise ValueError(
+                    f"L1_EVIDENCE_DRIFT: {self.evidence_source} 行号 {self.line_start} 漂移"
+                )
+        return self
+
+
+class GuardrailViolation(BaseModel):
+    """L1 结构真值层或 L2 防答案泄露层命中的单条违规记录。"""
+
+    layer: GuardrailLayer
+    rule_id: str = Field(..., min_length=1, max_length=64)
+    field_path: str = Field(..., min_length=1, max_length=128)
+    matched_excerpt: str = Field(default="", max_length=200)
+    reason: str = Field(..., min_length=1, max_length=240)
+
+
+class GuardrailAudit(BaseModel):
+    """Step 4 防泄露护栏审计轨迹。"""
+
+    l1_l2_triggered: bool = False
+    retried_once: bool = False
+    fallback_applied: bool = False
+    violations: list[GuardrailViolation] = Field(default_factory=list)
+
+
+class RubricDimensionSpec(BaseModel):
+    """作业题目配置中的单个 Rubric 评分维度定义。"""
+
+    item_id: str = Field(..., min_length=1, max_length=64)
+    title: str = Field(..., min_length=1, max_length=80)
+    max_score: float = Field(..., gt=0, le=100)
+    criteria: str = Field(default="", max_length=400)
+
+
+class RubricItemScore(BaseModel):
+    """AI 评审输出的单个 Rubric 维度得分明细。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    item_id: str = Field(default="default", min_length=1, max_length=64)
+    title: str = Field(default="", max_length=120)
+    max_score: float | None = Field(default=None, ge=0, le=100)
+    awarded_score: float = Field(..., ge=0, le=100)
+    rationale: str = Field(default="", max_length=400)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """兼容字典式 .get('awarded_score', 0) 读取。"""
+        if hasattr(self, key):
+            return getattr(self, key)
+        if self.model_extra and key in self.model_extra:
+            return self.model_extra[key]
+        return default
+
+
+class ReviewResultSchema(BaseModel):
+    """4 步确定性评审流水线最终输出契约（含 L1 分项总分一致性校验）。"""
+
+    overall_score: float = Field(..., ge=0, le=100)
+    pass_rate: float = Field(..., ge=0.0, le=1.0)
+    rubric_scores: list[RubricItemScore] = Field(default_factory=list)
+    annotations: list[CodeAnnotation] = Field(default_factory=list)
+    summary_markdown: str
+    guardrail_audit: GuardrailAudit = Field(default_factory=GuardrailAudit)
+    short_circuited: bool = False
+    signature_gated: bool = False
+    is_degraded: bool = False
+    total_tokens: int = Field(default=0, ge=0)
+    latency_ms: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_total_score_consistency(self) -> ReviewResultSchema:
+        if self.rubric_scores and not (self.short_circuited or self.is_degraded):
+            summed = sum(float(item.awarded_score) for item in self.rubric_scores)
+            if abs(summed - self.overall_score) > 0.5:
+                msg = (
+                    f"L1_SCORE_MISMATCH: 分项总和 {summed:.2f} "
+                    f"与总分 {self.overall_score:.2f} 不一致"
+                )
+                raise ValueError(msg)
+        return self
+
+
+class ReviewContext(BaseModel):
+    """传入 ReviewPipeline.execute 的标准化上下文契约。"""
+
+    assignment_title: str = ""
+    description_md: str = ""
+    language: ProgrammingLanguage = "python"
+    filename: str = "solution.py"
+    source_code: str
+    entry_signature: EntrySignatureSpec | None = None
+    rubric_config: list[RubricDimensionSpec] = Field(default_factory=list)
+    test_cases: list[SandboxTestCaseSpec] = Field(default_factory=list)
+    max_score: float = Field(default=100.0, gt=0, le=100)
+    policy_level: PolicyLevel = "strict_socratic"
+    sandbox_timeout_sec: int = Field(default=5, ge=1, le=30)
+
+
+class PipelineExecutionOutput(BaseModel):
+    """ReviewPipeline.execute 完整返回结构（报告 + 工具取证包）。"""
+
+    report: ReviewResultSchema
+    tool_evidence: ToolEvidenceBundle
