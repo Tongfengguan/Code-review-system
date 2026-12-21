@@ -1,0 +1,2612 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { ElMessage, ElMessageBox } from "element-plus";
+import type {
+  AssignmentListItemResponse,
+  CaseExecutionResult,
+  CodeAnnotation,
+  DryRunResponse,
+  GuardrailAudit,
+  PipelineStepName,
+  ReviewReportDetailResponse,
+  RubricItemScore,
+  SandboxRunResult,
+  SSEGuardrailPayload,
+  StaticAnalysisResult,
+  StudentAssignmentDetailResponse,
+  SubmissionHistoryItemResponse,
+  SubmissionStatus,
+  TeacherReviewSummaryDTO,
+} from "@/types/api";
+import { HIDDEN_CASE_REDACTED } from "@/types/api";
+import {
+  dryRunAssignmentApi,
+  getStudentAssignmentDetailApi,
+  getSubmissionReportApi,
+  listAssignmentsApi,
+  listMySubmissionsApi,
+} from "@/api/endpoints";
+import { ApiHttpError } from "@/api/http";
+import { isAbortError, streamSubmissionReview } from "@/api/sseClient";
+import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
+import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
+import VersionDiffModal from "@/components/VersionDiffModal.vue";
+import {
+  defaultFilenameForLanguage,
+  formatEntryModeHint,
+  formatJsonValue,
+  formatLanguageLabel,
+  formatShortDateTime,
+  getDeadlineCountdown,
+  getStudentStatusBadge,
+  isEntrySignatureSpec,
+  isPastDeadline,
+} from "@/utils/format";
+import { renderSafeMarkdown } from "@/utils/markdown";
+
+type StepVisualState = "pending" | "active" | "done" | "skipped" | "error";
+
+interface PipelineStepUI {
+  key: Exclude<PipelineStepName, "done">;
+  label: string;
+  state: StepVisualState;
+}
+
+const route = useRoute();
+const router = useRouter();
+
+const assignmentId = computed<string>(() => String(route.params.assignmentId ?? ""));
+
+const loadingPage = ref<boolean>(false);
+const pageError = ref<string>("");
+
+const hallAssignments = ref<AssignmentListItemResponse[]>([]);
+const assignment = shallowRef<StudentAssignmentDetailResponse | null>(null);
+const historyList = ref<SubmissionHistoryItemResponse[]>([]);
+
+// 编辑器与草稿状态
+const editorHostRef = ref<HTMLDivElement | null>(null);
+let editorBridge: MonacoAnnotationBridge | null = null;
+const editorCode = ref<string>("");
+const editorTheme = ref<"vs-dark" | "vs">("vs-dark");
+const editorFontSize = ref<number>(13.5);
+const draftSavedHint = ref<string>("草稿实时自动保存");
+const leftProblemCollapsed = ref<boolean>(false);
+
+// 当前查看模式：'draft' 编辑当前草稿 | string 回看指定历史 submissionId 快照
+const viewingSubmissionId = ref<string | null>(null);
+const loadingReport = ref<boolean>(false);
+
+// 试运行与流式评审状态
+const isDryRunning = ref<boolean>(false);
+const dryRunResult = shallowRef<DryRunResponse | null>(null);
+const feedbackMode = ref<"none" | "dry_run" | "review">("none");
+
+const isStreaming = ref<boolean>(false);
+let activeAbortController: AbortController | null = null;
+const streamProgressMsg = ref<string>("");
+const currentPipelineStep = ref<PipelineStepName | null>(null);
+const streamGuardrailNotice = ref<SSEGuardrailPayload | null>(null);
+
+// 正式评审结果状态（来自实时 POST-SSE 或历史 ReviewReportDetailResponse）
+const activeReportStatus = ref<SubmissionStatus | null>(null);
+const activeVersionNo = ref<number | null>(null);
+const activeAiScore = ref<number | null>(null);
+const activeFinalScore = ref<number | null>(null);
+const activePassRate = ref<number | null>(null);
+const activeRubricScores = ref<RubricItemScore[]>([]);
+const activeAnnotations = ref<CodeAnnotation[]>([]);
+const activeSummaryMarkdown = ref<string>("");
+const activeStaticResult = shallowRef<StaticAnalysisResult | null>(null);
+const activeSandboxResult = shallowRef<SandboxRunResult | null>(null);
+const activePublicCounts = ref<{ passed: number; total: number } | null>(null);
+const activeHiddenCounts = ref<{ passed: number; total: number } | null>(null);
+const activeShortCircuited = ref<boolean>(false);
+const activeSignatureGated = ref<boolean>(false);
+const activeIsDegraded = ref<boolean>(false);
+const activeGuardrailAudit = ref<GuardrailAudit | null>(null);
+const activeTeacherReview = ref<TeacherReviewSummaryDTO | null>(null);
+const activeLatencyMs = ref<number | null>(null);
+
+// 弹窗状态
+const diffModalOpen = ref<boolean>(false);
+const diffBaseId = ref<string | null>(null);
+const diffTargetId = ref<string | null>(null);
+const leaderboardOpen = ref<boolean>(false);
+
+const currentFilename = computed<string>(() =>
+  assignment.value ? defaultFilenameForLanguage(assignment.value.language) : "solution.py"
+);
+
+const deadlineExpired = computed<boolean>(() =>
+  assignment.value ? isPastDeadline(assignment.value.deadline) : false
+);
+
+const isLockedCorrect = computed<boolean>(() =>
+  Boolean(
+    assignment.value?.is_locked_correct ||
+      assignment.value?.my_latest_status === "correct"
+  )
+);
+
+const isViewingSnapshot = computed<boolean>(() => viewingSubmissionId.value !== null);
+
+const editorReadOnly = computed<boolean>(
+  () => isLockedCorrect.value || isViewingSnapshot.value || isStreaming.value
+);
+
+const canDryRun = computed<boolean>(
+  () =>
+    Boolean(assignment.value) &&
+    !isViewingSnapshot.value &&
+    !isDryRunning.value &&
+    !isStreaming.value
+);
+
+const canSubmitReview = computed<boolean>(
+  () =>
+    Boolean(assignment.value) &&
+    !isLockedCorrect.value &&
+    !deadlineExpired.value &&
+    !isViewingSnapshot.value &&
+    !isDryRunning.value &&
+    !isStreaming.value
+);
+
+const lockOrDeadlineBanner = computed<{ type: "correct" | "expired" | "snapshot"; text: string } | null>(
+  () => {
+    if (isViewingSnapshot.value) {
+      const hit = historyList.value.find((h) => h.id === viewingSubmissionId.value);
+      return {
+        type: "snapshot",
+        text: `🕒 正在回看历史提交版本 v${hit?.version_no ?? "?"}（只读快照模式）`,
+      };
+    }
+    if (isLockedCorrect.value) {
+      const fs = assignment.value?.my_final_score ?? activeFinalScore.value;
+      return {
+        type: "correct",
+        text: `🔒 本题已通过教师人工终审${fs != null ? `（核定成绩 ${fs} 分）` : ""}，代码已锁定归档`,
+      };
+    }
+    if (deadlineExpired.value) {
+      return {
+        type: "expired",
+        text: "⏰ 本题已过截止时间，现仅支持在线自测公开用例，不可提交正式初审",
+      };
+    }
+    return null;
+  }
+);
+
+const currentNavIndex = computed<number>(() =>
+  hallAssignments.value.findIndex((a) => a.id === assignmentId.value)
+);
+
+// 4 步确定性流水线进度条状态计算
+const pipelineSteps = computed<PipelineStepUI[]>(() => {
+  const order: Array<Exclude<PipelineStepName, "done">> = [
+    "pre_check",
+    "sandbox_test",
+    "ai_review",
+    "guardrail",
+  ];
+  const labels: Record<Exclude<PipelineStepName, "done">, string> = {
+    pre_check: "1. 静态取证",
+    sandbox_test: "2. 沙箱实测",
+    ai_review: "3. AI 评审",
+    guardrail: "4. 防泄露校验",
+  };
+
+  if (feedbackMode.value === "dry_run" && dryRunResult.value) {
+    const sc = dryRunResult.value.short_circuited || dryRunResult.value.signature_gated;
+    return [
+      { key: "pre_check", label: labels.pre_check, state: sc ? "error" : "done" },
+      { key: "sandbox_test", label: labels.sandbox_test, state: sc ? "skipped" : "done" },
+      { key: "ai_review", label: labels.ai_review, state: "skipped" },
+      { key: "guardrail", label: labels.guardrail, state: "skipped" },
+    ];
+  }
+
+  if (isStreaming.value) {
+    const activeIdx = currentPipelineStep.value
+      ? currentPipelineStep.value === "done"
+        ? 4
+        : order.indexOf(currentPipelineStep.value)
+      : 0;
+    return order.map((key, idx) => ({
+      key,
+      label: labels[key],
+      state: idx < activeIdx ? "done" : idx === activeIdx ? "active" : "pending",
+    }));
+  }
+
+  if (feedbackMode.value === "review" && activeReportStatus.value) {
+    if (activeShortCircuited.value || activeSignatureGated.value) {
+      return [
+        { key: "pre_check", label: labels.pre_check, state: "done" },
+        { key: "sandbox_test", label: labels.sandbox_test, state: "skipped" },
+        { key: "ai_review", label: labels.ai_review, state: "skipped" },
+        { key: "guardrail", label: labels.guardrail, state: "skipped" },
+      ];
+    }
+    return order.map((key) => ({
+      key,
+      label: labels[key],
+      state: activeReportStatus.value === "failed" ? "error" : "done",
+    }));
+  }
+
+  return order.map((key) => ({
+    key,
+    label: labels[key],
+    state: "pending",
+  }));
+});
+
+const displayedPublicCases = computed<CaseExecutionResult[]>(() => {
+  if (feedbackMode.value === "dry_run" && dryRunResult.value?.sandbox_result) {
+    return dryRunResult.value.sandbox_result.case_results.filter((c) => c.is_public);
+  }
+  if (feedbackMode.value === "review" && activeSandboxResult.value) {
+    return activeSandboxResult.value.case_results.filter((c) => c.is_public);
+  }
+  return [];
+});
+
+const displayedHiddenCases = computed<CaseExecutionResult[]>(() => {
+  if (feedbackMode.value === "review" && activeSandboxResult.value) {
+    return activeSandboxResult.value.case_results.filter((c) => !c.is_public);
+  }
+  return [];
+});
+
+function draftStorageKey(asgId: string): string {
+  return `educode_student_draft_${asgId}`;
+}
+
+function readLocalDraft(asgId: string): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(draftStorageKey(asgId));
+}
+
+function saveLocalDraft(asgId: string, code: string): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(draftStorageKey(asgId), code);
+  draftSavedHint.value = "● 草稿已自动保存";
+}
+
+function isStaticAnalysisResult(val: unknown): val is StaticAnalysisResult {
+  return Boolean(
+    val &&
+      typeof val === "object" &&
+      typeof (val as StaticAnalysisResult).syntax_valid === "boolean" &&
+      Array.isArray((val as StaticAnalysisResult).issues)
+  );
+}
+
+function isSandboxRunResult(val: unknown): val is SandboxRunResult {
+  return Boolean(
+    val &&
+      typeof val === "object" &&
+      typeof (val as SandboxRunResult).total_count === "number" &&
+      Array.isArray((val as SandboxRunResult).case_results)
+  );
+}
+
+async function ensureEditorMounted(code: string, language: "python" | "c" | "cpp"): Promise<void> {
+  await nextTick();
+  const host = editorHostRef.value;
+  if (!host) return;
+
+  if (!editorBridge) {
+    editorBridge = await MonacoAnnotationBridge.create(host, {
+      initialCode: code,
+      language,
+      readOnly: editorReadOnly.value,
+      theme: editorTheme.value,
+      fontSize: editorFontSize.value,
+      onChange: (nextCode) => {
+        editorCode.value = nextCode;
+        if (!isViewingSnapshot.value && assignment.value) {
+          saveLocalDraft(assignment.value.id, nextCode);
+        }
+      },
+      onCtrlEnter: () => {
+        if (canDryRun.value) {
+          void handleDryRun();
+        }
+      },
+    });
+  } else {
+    editorBridge.loadSource(code, language);
+    editorBridge.setReadOnly(editorReadOnly.value);
+  }
+}
+
+function applyReportToFeedbackState(report: ReviewReportDetailResponse): void {
+  feedbackMode.value = "review";
+  activeReportStatus.value = report.status;
+  activeVersionNo.value = report.version_no;
+  activeAiScore.value = report.ai_score;
+  activeFinalScore.value =
+    report.teacher_review?.final_score ?? assignment.value?.my_final_score ?? null;
+  activePassRate.value = report.test_pass_rate;
+  activeRubricScores.value = report.rubric_scores;
+  activeAnnotations.value = report.annotations;
+  activeSummaryMarkdown.value = report.summary_markdown;
+  activeShortCircuited.value = report.short_circuited;
+  activeSignatureGated.value = report.signature_gated;
+  activeIsDegraded.value = report.is_degraded;
+  activeGuardrailAudit.value = report.guardrail_audit;
+  activeTeacherReview.value = report.teacher_review ?? null;
+  activeLatencyMs.value = report.latency_ms;
+  activePublicCounts.value = {
+    passed: report.public_passed_count,
+    total: report.public_total_count,
+  };
+  activeHiddenCounts.value = {
+    passed: report.hidden_passed_count,
+    total: report.hidden_total_count,
+  };
+
+  const evidence = report.tool_evidence as Record<string, unknown>;
+  activeStaticResult.value = isStaticAnalysisResult(evidence?.["static"])
+    ? evidence["static"]
+    : null;
+  activeSandboxResult.value = isSandboxRunResult(evidence?.["tests"])
+    ? evidence["tests"]
+    : null;
+
+  editorBridge?.syncAnnotations(report.annotations);
+}
+
+function resetFeedbackState(): void {
+  feedbackMode.value = "none";
+  dryRunResult.value = null;
+  streamGuardrailNotice.value = null;
+  activeReportStatus.value = null;
+  activeVersionNo.value = null;
+  activeAiScore.value = null;
+  activeFinalScore.value = null;
+  activePassRate.value = null;
+  activeRubricScores.value = [];
+  activeAnnotations.value = [];
+  activeSummaryMarkdown.value = "";
+  activeStaticResult.value = null;
+  activeSandboxResult.value = null;
+  activePublicCounts.value = null;
+  activeHiddenCounts.value = null;
+  activeShortCircuited.value = false;
+  activeSignatureGated.value = false;
+  activeIsDegraded.value = false;
+  activeGuardrailAudit.value = null;
+  activeTeacherReview.value = null;
+  activeLatencyMs.value = null;
+  editorBridge?.clearAnnotations();
+}
+
+async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
+  if (!targetAssignmentId) return;
+  if (isStreaming.value) {
+    handleAbortReview(true);
+  }
+
+  loadingPage.value = true;
+  pageError.value = "";
+  viewingSubmissionId.value = null;
+  resetFeedbackState();
+
+  try {
+    const [detail, mySubs, allList] = await Promise.all([
+      getStudentAssignmentDetailApi(targetAssignmentId),
+      listMySubmissionsApi(targetAssignmentId),
+      hallAssignments.value.length > 0
+        ? Promise.resolve(hallAssignments.value)
+        : listAssignmentsApi(),
+    ]);
+
+    assignment.value = detail;
+    hallAssignments.value = allList.filter((a) => a.is_published);
+    historyList.value = [...mySubs].sort((a, b) => b.version_no - a.version_no);
+
+    let initialSource = readLocalDraft(targetAssignmentId);
+    let latestReport: ReviewReportDetailResponse | null = null;
+
+    if (historyList.value.length > 0) {
+      try {
+        latestReport = await getSubmissionReportApi(historyList.value[0].id);
+        if (initialSource === null) {
+          initialSource = latestReport.source_code;
+        }
+      } catch {
+        // 若最新一条为 failed 无报告，回退 starter_code
+      }
+    }
+
+    const codeToLoad = initialSource ?? detail.starter_code;
+    editorCode.value = codeToLoad;
+    await ensureEditorMounted(codeToLoad, detail.language);
+
+    if (latestReport) {
+      applyReportToFeedbackState(latestReport);
+    }
+  } catch (err: unknown) {
+    pageError.value =
+      err instanceof ApiHttpError ? err.detail : "加载作业工作台失败，请稍后重试";
+  } finally {
+    loadingPage.value = false;
+  }
+}
+
+watch(editorReadOnly, (ro) => {
+  editorBridge?.setReadOnly(ro);
+});
+
+watch(assignmentId, (nextId) => {
+  if (nextId) {
+    void loadWorkbenchData(nextId);
+  }
+});
+
+function handleSwitchAssignment(nextId: string): void {
+  if (nextId && nextId !== assignmentId.value) {
+    void router.push(`/workbench/${encodeURIComponent(nextId)}`);
+  }
+}
+
+function stepNeighborAssignment(delta: number): void {
+  const idx = currentNavIndex.value;
+  if (idx < 0) return;
+  const target = hallAssignments.value[idx + delta];
+  if (target) {
+    handleSwitchAssignment(target.id);
+  }
+}
+
+async function handleResetStarter(): Promise<void> {
+  if (!assignment.value || editorReadOnly.value) return;
+  try {
+    await ElMessageBox.confirm(
+      "确定恢复为本题初始代码模板吗？当前编辑器中的草稿将被覆盖。",
+      "恢复初始模板",
+      {
+        confirmButtonText: "确认恢复",
+        cancelButtonText: "取消",
+        type: "warning",
+      }
+    );
+    const tpl = assignment.value.starter_code;
+    editorCode.value = tpl;
+    saveLocalDraft(assignment.value.id, tpl);
+    editorBridge?.loadSource(tpl, assignment.value.language);
+    ElMessage.success("已恢复为初始代码模板");
+  } catch {
+    // 用户取消
+  }
+}
+
+function adjustFontSize(delta: number): void {
+  const next = Math.min(18, Math.max(12, editorFontSize.value + delta));
+  editorFontSize.value = next;
+  editorBridge?.setFontSize(next);
+}
+
+function toggleEditorTheme(): void {
+  editorTheme.value = editorTheme.value === "vs-dark" ? "vs" : "vs-dark";
+  editorBridge?.setTheme(editorTheme.value);
+}
+
+// 一键试运行公开用例 (0 AI 调用，不写入 submissions)
+async function handleDryRun(): Promise<void> {
+  if (!assignment.value || !canDryRun.value) return;
+  const source = editorBridge ? editorBridge.getValue() : editorCode.value;
+  if (!source.trim()) {
+    ElMessage.warning("请先编写代码后再试运行");
+    return;
+  }
+
+  isDryRunning.value = true;
+  try {
+    const res = await dryRunAssignmentApi(assignment.value.id, {
+      filename: currentFilename.value,
+      source_code: source,
+    });
+
+    dryRunResult.value = res;
+    feedbackMode.value = "dry_run";
+    activeStaticResult.value = res.static_check;
+    activeSandboxResult.value = res.sandbox_result ?? null;
+    activeShortCircuited.value = res.short_circuited;
+    activeSignatureGated.value = res.signature_gated;
+
+    // 若试运行命中静态语法/编译错误，也在编辑器上标记对应行波浪线
+    if (res.static_check.issues.length > 0) {
+      const staticAnns: CodeAnnotation[] = res.static_check.issues.map((iss, idx) => ({
+        annotation_id: `dryrun-static-${idx}`,
+        line_start: Math.max(1, iss.line || 1),
+        line_end: Math.max(1, iss.end_line || iss.line || 1),
+        col_start: Math.max(1, iss.col || 1),
+        col_end: iss.end_col || 0,
+        severity: iss.severity === "error" ? "error" : iss.severity === "warning" ? "warning" : "info",
+        category: "runtime",
+        rubric_item_id: "",
+        evidence_source: iss.source,
+        title: `${iss.source.toUpperCase()} ${iss.code}`,
+        diagnosis: iss.message,
+        socratic_hint: "请先修复该处语法、类型或签名问题后再正式提交 AI 初审。",
+      }));
+      activeAnnotations.value = staticAnns;
+      editorBridge?.syncAnnotations(staticAnns);
+    } else {
+      activeAnnotations.value = [];
+      editorBridge?.clearAnnotations();
+    }
+
+    if (res.short_circuited || res.signature_gated) {
+      ElMessage.warning("静态检查检出语法或入口签名问题（0 AI 消耗）");
+    } else if (res.sandbox_result?.ok && res.sandbox_result.passed_count === res.sandbox_result.total_count) {
+      ElMessage.success(`公开用例全部通过 (${res.sandbox_result.passed_count}/${res.sandbox_result.total_count})，0 AI 消耗`);
+    } else {
+      ElMessage.info("公开用例试运行完成，请查看右侧输出明细");
+    }
+  } catch (err: unknown) {
+    ElMessage.error(
+      err instanceof ApiHttpError ? err.detail : "试运行请求失败，请检查沙箱与后端状态"
+    );
+  } finally {
+    isDryRunning.value = false;
+  }
+}
+
+// 正式提交 POST-SSE AI 初审
+async function handleSubmitStreamReview(): Promise<void> {
+  if (!assignment.value || !canSubmitReview.value) return;
+  const source = editorBridge ? editorBridge.getValue() : editorCode.value;
+  if (!source.trim()) {
+    ElMessage.warning("提交代码不能为空");
+    return;
+  }
+
+  // 初始化流式状态
+  isStreaming.value = true;
+  feedbackMode.value = "review";
+  dryRunResult.value = null;
+  streamGuardrailNotice.value = null;
+  currentPipelineStep.value = "pre_check";
+  streamProgressMsg.value = "正在启动 4 步确定性代码初审流水线...";
+
+  activeReportStatus.value = "ai_reviewing";
+  activeAiScore.value = null;
+  activePassRate.value = null;
+  activeRubricScores.value = [];
+  activeAnnotations.value = [];
+  activeSummaryMarkdown.value = "";
+  activeStaticResult.value = null;
+  activeSandboxResult.value = null;
+  activePublicCounts.value = null;
+  activeHiddenCounts.value = null;
+  activeShortCircuited.value = false;
+  activeSignatureGated.value = false;
+  activeIsDegraded.value = false;
+  activeGuardrailAudit.value = null;
+  activeTeacherReview.value = null;
+  editorBridge?.clearAnnotations();
+
+  const abortController = new AbortController();
+  activeAbortController = abortController;
+  let finishedSubmissionId: string | null = null;
+
+  try {
+    await streamSubmissionReview(
+      assignment.value.id,
+      {
+        filename: currentFilename.value,
+        source_code: source,
+      },
+      {
+        onStageProgress: (ev) => {
+          currentPipelineStep.value = ev.step_name;
+          streamProgressMsg.value = ev.payload.message;
+          if (ev.payload.version_no != null) {
+            activeVersionNo.value = ev.payload.version_no;
+          }
+          if (ev.payload.submission_id) {
+            finishedSubmissionId = ev.payload.submission_id;
+          }
+        },
+        onToolResult: (ev) => {
+          currentPipelineStep.value = ev.step_name;
+          if (isStaticAnalysisResult(ev.payload.static)) {
+            activeStaticResult.value = ev.payload.static;
+          }
+          if (isSandboxRunResult(ev.payload.tests)) {
+            activeSandboxResult.value = ev.payload.tests;
+            activePublicCounts.value = {
+              passed: ev.payload.tests.public_passed,
+              total: ev.payload.tests.public_total,
+            };
+            activeHiddenCounts.value = {
+              passed: ev.payload.tests.hidden_passed,
+              total: ev.payload.tests.hidden_total,
+            };
+          }
+        },
+        onGuardrail: (ev) => {
+          currentPipelineStep.value = "guardrail";
+          streamGuardrailNotice.value = ev.payload;
+        },
+        onAnnotation: (ev) => {
+          currentPipelineStep.value = "ai_review";
+          activeAnnotations.value = [...activeAnnotations.value, ev.payload.annotation];
+          editorBridge?.syncAnnotations(activeAnnotations.value);
+        },
+        onSummaryChunk: (ev) => {
+          currentPipelineStep.value = "ai_review";
+          activeSummaryMarkdown.value += ev.payload.chunk;
+        },
+        onDone: (ev) => {
+          currentPipelineStep.value = "done";
+          finishedSubmissionId = ev.payload.submission_id;
+          activeVersionNo.value = ev.payload.version_no;
+          activeReportStatus.value = ev.payload.status;
+          activeAiScore.value = ev.payload.overall_score;
+          activePassRate.value = ev.payload.pass_rate;
+          activeRubricScores.value = ev.payload.rubric_scores;
+          activeShortCircuited.value = ev.payload.short_circuited;
+          activeSignatureGated.value = ev.payload.signature_gated;
+          activeIsDegraded.value = ev.payload.is_degraded;
+          activeLatencyMs.value = ev.payload.latency_ms;
+          streamProgressMsg.value = ev.payload.message;
+
+          if (assignment.value) {
+            assignment.value = {
+              ...assignment.value,
+              my_latest_status: ev.payload.status,
+              my_latest_ai_score: ev.payload.overall_score,
+            };
+          }
+
+          if (ev.payload.passed_ai_gate) {
+            ElMessage.success(`AI 初审达标（${ev.payload.overall_score} 分），已自动流转至教师终审队列`);
+          } else if (ev.payload.short_circuited || ev.payload.signature_gated) {
+            ElMessage.warning("命中语法或签名门控，0 Token 秒级返回诊断");
+          } else {
+            ElMessage.info("AI 初审完成，请根据行级启发引导修改后重新提交");
+          }
+        },
+        onError: (ev) => {
+          activeReportStatus.value = "failed";
+          streamProgressMsg.value = ev.payload.message;
+          ElMessage.error(`评审中断：${ev.payload.message}`);
+        },
+      },
+      abortController.signal
+    );
+
+    // 刷新历史提交列表与完整报告审计字段
+    if (assignment.value) {
+      const mySubs = await listMySubmissionsApi(assignment.value.id);
+      historyList.value = [...mySubs].sort((a, b) => b.version_no - a.version_no);
+      if (finishedSubmissionId) {
+        try {
+          const fullReport = await getSubmissionReportApi(finishedSubmissionId);
+          applyReportToFeedbackState(fullReport);
+        } catch {
+          // 保持已通过 SSE 收集的实时结果
+        }
+      }
+    }
+  } catch (err: unknown) {
+    if (isAbortError(err) || abortController.signal.aborted) {
+      activeReportStatus.value = null;
+      streamProgressMsg.value = "已手动中止本次 AI 初审";
+      if (assignment.value) {
+        try {
+          const mySubs = await listMySubmissionsApi(assignment.value.id);
+          historyList.value = [...mySubs].sort((a, b) => b.version_no - a.version_no);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    activeReportStatus.value = "failed";
+    if (err instanceof ApiHttpError) {
+      if (err.status === 409) {
+        ElMessage.warning(`提交冲突 (409)：${err.detail}`);
+        void loadWorkbenchData(assignmentId.value);
+      } else if (err.status === 429) {
+        ElMessage.warning(`评审队列繁忙 (429)：${err.detail}`);
+      } else if (err.status === 400) {
+        ElMessage.error(`无法提交 (400)：${err.detail}`);
+      } else {
+        ElMessage.error(err.detail);
+      }
+    } else {
+      ElMessage.error("流式连接意外中断，请检查网络后重试");
+    }
+  } finally {
+    isStreaming.value = false;
+    activeAbortController = null;
+  }
+}
+
+function handleAbortReview(silent = false): void {
+  if (activeAbortController) {
+    activeAbortController.abort();
+    activeAbortController = null;
+  }
+  isStreaming.value = false;
+  if (!silent) {
+    ElMessage.info("已中止本次 AI 初审连接");
+  }
+}
+
+// 点击批注卡片联动左侧 Monaco 平滑滚动居中并高亮
+function handleAnnotationCardClick(ann: CodeAnnotation): void {
+  editorBridge?.revealLine(ann.line_start);
+}
+
+// 切换回看任意历史版本源码与评审报告
+async function handleInspectHistoryVersion(item: SubmissionHistoryItemResponse): Promise<void> {
+  if (isStreaming.value || !assignment.value) return;
+  loadingReport.value = true;
+  try {
+    const report = await getSubmissionReportApi(item.id);
+    viewingSubmissionId.value = item.id;
+    editorBridge?.loadSource(report.source_code, report.language);
+    applyReportToFeedbackState(report);
+  } catch (err: unknown) {
+    ElMessage.error(
+      err instanceof ApiHttpError ? err.detail : "该历史提交暂无可回看的评审报告"
+    );
+  } finally {
+    loadingReport.value = false;
+  }
+}
+
+async function handleBackToDraft(): Promise<void> {
+  if (!assignment.value) return;
+  viewingSubmissionId.value = null;
+  const savedDraft = readLocalDraft(assignment.value.id) ?? assignment.value.starter_code;
+  editorCode.value = savedDraft;
+  editorBridge?.loadSource(savedDraft, assignment.value.language);
+
+  if (historyList.value.length > 0) {
+    try {
+      const latestReport = await getSubmissionReportApi(historyList.value[0].id);
+      applyReportToFeedbackState(latestReport);
+    } catch {
+      resetFeedbackState();
+    }
+  } else {
+    resetFeedbackState();
+  }
+}
+
+function openHistoryDiff(baseId?: string, targetId?: string): void {
+  if (historyList.value.length < 2) {
+    ElMessage.info("至少需要 2 次历史提交记录才能对比代码差异");
+    return;
+  }
+  diffBaseId.value = baseId ?? historyList.value[1].id;
+  diffTargetId.value = targetId ?? historyList.value[0].id;
+  diffModalOpen.value = true;
+}
+
+onMounted(() => {
+  if (assignmentId.value) {
+    void loadWorkbenchData(assignmentId.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  if (activeAbortController) {
+    activeAbortController.abort();
+    activeAbortController = null;
+  }
+  editorBridge?.dispose();
+  editorBridge = null;
+});
+</script>
+
+<template>
+  <div class="wb-shell">
+    <!-- 顶部工作台导航栏 -->
+    <header class="wb-topbar">
+      <div class="wb-top-l">
+        <button
+          type="button"
+          class="ec-btn ec-btn-ghost ec-btn-sm"
+          @click="router.push('/hall')"
+        >
+          ← 作业大厅
+        </button>
+
+        <button
+          type="button"
+          class="nav-arrow"
+          :disabled="currentNavIndex <= 0"
+          title="上一题"
+          @click="stepNeighborAssignment(-1)"
+        >
+          &lt;
+        </button>
+
+        <el-select
+          :model-value="assignmentId"
+          size="small"
+          class="prob-switcher"
+          placeholder="切换题目"
+          @change="handleSwitchAssignment"
+        >
+          <el-option
+            v-for="item in hallAssignments"
+            :key="item.id"
+            :label="item.title"
+            :value="item.id"
+          />
+        </el-select>
+
+        <button
+          type="button"
+          class="nav-arrow"
+          :disabled="currentNavIndex < 0 || currentNavIndex >= hallAssignments.length - 1"
+          title="下一题"
+          @click="stepNeighborAssignment(1)"
+        >
+          &gt;
+        </button>
+
+        <button
+          type="button"
+          class="ec-btn ec-btn-ghost ec-btn-sm"
+          @click="leftProblemCollapsed = !leftProblemCollapsed"
+        >
+          {{ leftProblemCollapsed ? "展开题面 ▸" : "◂ 收起题面" }}
+        </button>
+      </div>
+
+      <div class="wb-top-c">
+        <button
+          type="button"
+          class="ec-btn"
+          :disabled="!canDryRun"
+          title="快捷键 Ctrl + Enter：仅在加固沙箱跑公开用例，0 AI Token 消耗，不计提交次数"
+          @click="handleDryRun"
+        >
+          {{ isDryRunning ? "试运行中..." : "▶ 一键试运行公开用例 (0 AI)" }}
+          <span class="kbd-hint">Ctrl+↵</span>
+        </button>
+
+        <button
+          v-if="!isStreaming"
+          type="button"
+          class="ec-btn ec-btn-green"
+          :disabled="!canSubmitReview"
+          @click="handleSubmitStreamReview"
+        >
+          ☁ 提交 AI 初审
+        </button>
+
+        <button
+          v-else
+          type="button"
+          class="ec-btn ec-btn-danger"
+          @click="handleAbortReview(false)"
+        >
+          ✕ 中止初审
+        </button>
+
+        <button
+          type="button"
+          class="ec-btn ec-btn-sm"
+          :disabled="historyList.length < 2"
+          @click="openHistoryDiff()"
+        >
+          ⇄ 历史版本与 Diff
+        </button>
+      </div>
+
+      <div class="wb-top-r">
+        <span class="draft-tip">{{ draftSavedHint }}</span>
+        <span
+          v-if="assignment"
+          class="ec-badge"
+          :class="getStudentStatusBadge(assignment.my_latest_status).badgeClass"
+        >
+          {{
+            assignment.my_latest_status === "correct" && assignment.my_final_score != null
+              ? `✓ 已通过 · ${assignment.my_final_score} 分`
+              : getStudentStatusBadge(assignment.my_latest_status).label
+          }}
+        </span>
+        <button
+          v-if="assignment"
+          type="button"
+          class="ec-btn ec-btn-sm"
+          @click="leaderboardOpen = true"
+        >
+          🏆 排行榜
+        </button>
+      </div>
+    </header>
+
+    <div v-if="pageError" class="wb-error-bar">
+      <span>{{ pageError }}</span>
+      <button
+        type="button"
+        class="ec-btn ec-btn-sm"
+        @click="loadWorkbenchData(assignmentId)"
+      >
+        重试
+      </button>
+    </div>
+
+    <!-- 主工作区：左题面 + 中暗色 IDE 编辑器 + 右反馈与批注面板 -->
+    <main v-loading="loadingPage" class="wb-main" :class="{ 'collapsed-left': leftProblemCollapsed }">
+      <!-- 左栏：题目说明、入口规格、公开示例与 Rubric 评分维度 -->
+      <section v-show="!leftProblemCollapsed" class="pane-problem">
+        <template v-if="assignment">
+          <div class="prob-pane-head">
+            <h2>{{ assignment.title }}</h2>
+            <div class="prob-tags">
+              <span class="ec-badge b-blue ec-mono">
+                {{ formatLanguageLabel(assignment.language) }}
+              </span>
+              <span class="ec-badge b-gray">
+                AI 初审门槛 ≥ {{ assignment.ai_pass_threshold }} / {{ assignment.max_score }} 分
+              </span>
+              <span class="ec-badge b-gray">
+                已通过 {{ assignment.passed_count }} / {{ assignment.participant_count }} 人
+              </span>
+              <span
+                class="dl-inline"
+                :class="{ urgent: getDeadlineCountdown(assignment.deadline).urgent }"
+              >
+                截止 {{ formatShortDateTime(assignment.deadline) }}（{{
+                  getDeadlineCountdown(assignment.deadline).text
+                }}）
+              </span>
+            </div>
+          </div>
+
+          <!-- 语言执行模式与入口签名提示卡 -->
+          <div class="mode-spec-card">
+            <template
+              v-if="
+                assignment.language === 'python' &&
+                isEntrySignatureSpec(assignment.entry_signature)
+              "
+            >
+              <div class="ms-title">🐍 Python 3 函数级评测规格</div>
+              <div class="ms-body">
+                请保持入口函数签名
+                <code>def {{ assignment.entry_signature.name }}(...)</code>（必填参数
+                <strong>{{ assignment.entry_signature.required_args }}</strong> 个，总参数
+                <strong>{{ assignment.entry_signature.total_args }}</strong>
+                个），通过 <code>return</code> 返回计算结果，无需自行调用 <code>input()</code>。
+              </div>
+            </template>
+            <template v-else>
+              <div class="ms-title">
+                ⚙ {{ formatLanguageLabel(assignment.language) }} 标准输入输出评测规格
+              </div>
+              <div class="ms-body">
+                单文件可执行模式：请实现标准入口函数
+                <code>int main()</code>，从标准输入（<code>stdin</code>）读取测试数据并向标准输出（<code>stdout</code>）打印结果，正常退出返回
+                <code>0</code>。
+              </div>
+            </template>
+          </div>
+
+          <div class="sec-heading">题目描述</div>
+          <!-- 安全 Markdown 渲染 -->
+          <div
+            class="ec-markdown-prose"
+            v-html="renderSafeMarkdown(assignment.description_md)"
+          ></div>
+
+          <div class="sec-heading">
+            <span>公开示例用例（{{ assignment.public_test_cases.length }} 组）</span>
+            <span v-if="assignment.hidden_case_count > 0" class="sec-sub-note">
+              另含 {{ assignment.hidden_case_count }} 组隐藏边界测试
+            </span>
+          </div>
+
+          <div
+            v-for="(tc, idx) in assignment.public_test_cases"
+            :key="tc.case_id"
+            class="example-card"
+          >
+            <div class="example-top">
+              <span>{{ tc.name || `公开示例 #${idx + 1}` }}</span>
+              <span class="ec-mono muted-id">{{ tc.case_id }}</span>
+            </div>
+            <div class="example-io">
+              <div><span class="io-k">输入：</span>{{ formatJsonValue(tc.input) }}</div>
+              <div>
+                <span class="io-k">期望输出：</span>
+                <strong>{{ formatJsonValue(tc.expected) }}</strong>
+              </div>
+              <div v-if="tc.description" class="example-desc">
+                <span class="io-k">说明：</span>{{ tc.description }}
+              </div>
+            </div>
+          </div>
+
+          <div class="sec-heading">Rubric 评分维度（满分 {{ assignment.max_score }} 分）</div>
+          <div class="rubric-spec-list">
+            <div
+              v-for="rub in assignment.rubric_config"
+              :key="rub.item_id"
+              class="rubric-spec-item"
+            >
+              <div class="rs-top">
+                <strong>{{ rub.title }}</strong>
+                <span class="ec-badge b-gray">{{ rub.max_score }} 分</span>
+              </div>
+              <div class="rs-desc">{{ rub.criteria }}</div>
+            </div>
+          </div>
+        </template>
+      </section>
+
+      <!-- 中栏：暗色 IDE 工具栏 + 懒加载 Monaco 代码编辑器 -->
+      <section
+        class="pane-editor"
+        :class="{ 'ed-theme-light': editorTheme === 'vs' }"
+      >
+        <div class="editor-toolbar">
+          <div class="ed-file-info">
+            <span v-if="assignment" class="lang-tag">
+              {{ formatLanguageLabel(assignment.language) }}
+            </span>
+            <span class="file-tag">{{ currentFilename }}</span>
+            <span v-if="assignment" class="mode-mini">
+              {{ formatEntryModeHint(assignment.language, assignment.entry_signature) }}
+            </span>
+          </div>
+
+          <div class="ed-actions">
+            <button
+              type="button"
+              class="ed-tool-btn"
+              title="缩小代码字号"
+              @click="adjustFontSize(-1)"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              class="ed-tool-btn"
+              title="放大代码字号"
+              @click="adjustFontSize(1)"
+            >
+              A+
+            </button>
+            <button
+              type="button"
+              class="ed-tool-btn"
+              @click="toggleEditorTheme"
+            >
+              {{ editorTheme === "vs-dark" ? "☀ 浅色" : "🌙 深色" }}
+            </button>
+            <button
+              type="button"
+              class="ed-tool-btn"
+              :disabled="editorReadOnly"
+              @click="handleResetStarter"
+            >
+              ↺ 恢复初始模板
+            </button>
+          </div>
+        </div>
+
+        <!-- 锁定 / 已过截止时间 / 历史快照提示条 -->
+        <div
+          v-if="lockOrDeadlineBanner"
+          class="lock-banner"
+          :class="`lb-${lockOrDeadlineBanner.type}`"
+        >
+          <span>{{ lockOrDeadlineBanner.text }}</span>
+          <button
+            v-if="isViewingSnapshot"
+            type="button"
+            class="ec-btn ec-btn-sm"
+            @click="handleBackToDraft"
+          >
+            返回当前草稿继续编辑
+          </button>
+        </div>
+
+        <div class="monaco-viewport">
+          <div ref="editorHostRef" class="monaco-host"></div>
+        </div>
+      </section>
+
+      <!-- 右栏：4 步流水线进度条 + 人机协同横幅 + 测试结果 + 行级批注 + AI 总结 + 历史版本列表 -->
+      <section v-loading="loadingReport" class="pane-feedback">
+        <!-- 1. 4 步轻量流水线进度条 -->
+        <div class="pipeline-box">
+          <div class="pipe-header">
+            <span class="pipe-title">4 步确定性评审流水线</span>
+            <div class="pipe-badges">
+              <span
+                v-if="activeShortCircuited || activeSignatureGated || feedbackMode === 'dry_run'"
+                class="ec-badge b-green"
+              >
+                ⚡ 0 Token {{ feedbackMode === "dry_run" ? "公开自测" : "秒退" }}
+              </span>
+              <span
+                v-if="
+                  streamGuardrailNotice?.action === 'retry_once' ||
+                  activeGuardrailAudit?.retried_once
+                "
+                class="ec-badge b-blue"
+                title="防答案泄露护栏已自动完成启发式校准"
+              >
+                🛡 护栏启发校准
+              </span>
+              <span
+                v-if="
+                  streamGuardrailNotice?.action === 'safe_template_fallback' ||
+                  activeGuardrailAudit?.fallback_applied
+                "
+                class="ec-badge b-amber"
+                title="已启用安全苏格拉底引导模板保护独立思考"
+              >
+                🛡 安全引导模板
+              </span>
+              <span
+                v-if="activeIsDegraded || streamGuardrailNotice?.action === 'degraded_fallback'"
+                class="ec-badge b-amber"
+                title="大模型服务繁忙，已自动切换确定性静态/沙箱证据降级报告"
+              >
+                ⚙ 确定性降级模式
+              </span>
+            </div>
+          </div>
+
+          <div class="pipe-steps-grid">
+            <div
+              v-for="st in pipelineSteps"
+              :key="st.key"
+              class="pstep"
+              :class="`ps-${st.state}`"
+            >
+              <span class="ps-dot">
+                <template v-if="st.state === 'done'">✓</template>
+                <template v-else-if="st.state === 'active'">⋯</template>
+                <template v-else-if="st.state === 'skipped'">—</template>
+                <template v-else-if="st.state === 'error'">!</template>
+                <template v-else>•</template>
+              </span>
+              <span class="ps-lbl">{{ st.label }}</span>
+            </div>
+          </div>
+
+          <div v-if="isStreaming || streamProgressMsg" class="pipe-msg">
+            {{ streamProgressMsg }}
+          </div>
+        </div>
+
+        <div class="feedback-scroll">
+          <!-- 空态提示 -->
+          <div v-if="feedbackMode === 'none' && !isStreaming" class="empty-feedback">
+            <div class="ef-title">尚未运行或提交代码</div>
+            <p>
+              可先点击顶部 <strong>▶ 一键试运行公开用例 (0 AI)</strong> 验证输入输出，确认无误后点击
+              <strong>☁ 提交 AI 初审</strong> 获取行级诊断与苏格拉底启发引导。
+            </p>
+          </div>
+
+          <!-- 试运行横幅 -->
+          <div
+            v-if="feedbackMode === 'dry_run' && dryRunResult"
+            class="verdict-banner"
+            :class="
+              dryRunResult.short_circuited || dryRunResult.signature_gated
+                ? 'v-red'
+                : dryRunResult.sandbox_result?.ok &&
+                    dryRunResult.sandbox_result.passed_count ===
+                      dryRunResult.sandbox_result.total_count
+                  ? 'v-green'
+                  : 'v-amber'
+            "
+          >
+            <div>
+              <div class="verdict-title">
+                <template v-if="dryRunResult.short_circuited">静态语法/编译检查未通过</template>
+                <template v-else-if="dryRunResult.signature_gated">Python 入口函数签名不匹配</template>
+                <template
+                  v-else-if="
+                    dryRunResult.sandbox_result &&
+                    dryRunResult.sandbox_result.passed_count ===
+                      dryRunResult.sandbox_result.total_count
+                  "
+                >
+                  ✓ 公开示例用例全部通过
+                </template>
+                <template v-else>公开示例用例部分未通过</template>
+              </div>
+              <div class="verdict-sub">
+                试运行仅校验公开用例 · 0 LLM Token 消耗 · 不产生提交版本记录
+              </div>
+            </div>
+            <div v-if="dryRunResult.sandbox_result" class="verdict-score">
+              <div class="num">
+                {{ dryRunResult.sandbox_result.passed_count }}/{{
+                  dryRunResult.sandbox_result.total_count
+                }}
+              </div>
+              <div class="lbl">{{ dryRunResult.sandbox_result.duration_ms }} ms</div>
+            </div>
+          </div>
+
+          <!-- 2. 人机协同正式评审状态横幅 -->
+          <template v-if="feedbackMode === 'review' && activeReportStatus">
+            <!-- 教师退回修改意见置顶高亮卡 -->
+            <div
+              v-if="activeReportStatus === 'returned' && activeTeacherReview"
+              class="teacher-review-card returned"
+            >
+              <div class="tr-head">
+                <strong>↩ 任课教师退回修改意见（{{ activeTeacherReview.teacher_display_name || "任课教师" }}）</strong>
+                <span>{{ formatShortDateTime(activeTeacherReview.reviewed_at) }}</span>
+              </div>
+              <div class="tr-comment">{{ activeTeacherReview.teacher_comment }}</div>
+            </div>
+
+            <!-- 教师终审通过成绩与评语卡 -->
+            <div
+              v-if="activeReportStatus === 'correct'"
+              class="teacher-review-card correct"
+            >
+              <div class="tr-head">
+                <strong>
+                  ✓ 教师终审已通过
+                  <template v-if="activeFinalScore != null">
+                    · 核定终审成绩 {{ activeFinalScore }} 分
+                  </template>
+                </strong>
+                <span v-if="activeTeacherReview">
+                  {{ formatShortDateTime(activeTeacherReview.reviewed_at) }}
+                </span>
+              </div>
+              <div class="tr-comment">
+                {{
+                  activeTeacherReview?.teacher_comment ||
+                  "任课教师已核定通过并计入班级排行榜，本题代码已归档锁定。"
+                }}
+              </div>
+            </div>
+
+            <!-- 协同状态主横幅 -->
+            <div
+              class="verdict-banner"
+              :class="{
+                'v-blue':
+                  activeReportStatus === 'ai_reviewing' ||
+                  activeReportStatus === 'pending_teacher',
+                'v-red':
+                  activeReportStatus === 'ai_rejected' || activeReportStatus === 'failed',
+                'v-amber': activeReportStatus === 'returned',
+                'v-green': activeReportStatus === 'correct',
+              }"
+            >
+              <div>
+                <div class="verdict-title">
+                  <template v-if="activeReportStatus === 'ai_reviewing'">
+                    AI 初审正在执行...
+                  </template>
+                  <template v-else-if="activeShortCircuited">
+                    语法/编译静态检查未通过（0 Token 秒退）
+                  </template>
+                  <template v-else-if="activeSignatureGated">
+                    入口函数签名不符（0 Token 秒退）
+                  </template>
+                  <template v-else-if="activeReportStatus === 'ai_rejected'">
+                    AI 初审未达门槛，请按引导修改后重交
+                  </template>
+                  <template v-else-if="activeReportStatus === 'pending_teacher'">
+                    AI 初审已达门槛，已自动流转教师待审队列
+                  </template>
+                  <template v-else-if="activeReportStatus === 'returned'">
+                    教师已退回，请结合退回意见修改后重新提交
+                  </template>
+                  <template v-else-if="activeReportStatus === 'correct'">
+                    恭喜！本题已获教师终审通过并上榜
+                  </template>
+                  <template v-else-if="activeReportStatus === 'superseded'">
+                    该历史待审版本已被你的后续新版提交自动覆盖
+                  </template>
+                  <template v-else>评审过程出现异常，可稍后重新提交</template>
+                </div>
+
+                <div class="verdict-sub">
+                  <span v-if="activeVersionNo != null">版本 v{{ activeVersionNo }} · </span>
+                  <span v-if="assignment">
+                    初审门槛 {{ assignment.ai_pass_threshold }} 分
+                  </span>
+                  <span v-if="activeLatencyMs != null">
+                    · 耗时 {{ (activeLatencyMs / 1000).toFixed(1) }}s
+                  </span>
+                </div>
+              </div>
+
+              <div
+                v-if="activeFinalScore != null || activeAiScore != null"
+                class="verdict-score"
+              >
+                <div class="num">
+                  {{
+                    activeReportStatus === "correct" && activeFinalScore != null
+                      ? activeFinalScore
+                      : (activeAiScore ?? "—")
+                  }}
+                </div>
+                <div class="lbl">
+                  {{ activeReportStatus === "correct" ? "终审核定分" : "AI 初审分" }}
+                </div>
+              </div>
+            </div>
+
+            <!-- Rubric 分项得分卡 -->
+            <div v-if="activeRubricScores.length > 0" class="rubric-score-grid">
+              <div
+                v-for="rs in activeRubricScores"
+                :key="rs.item_id"
+                class="rc-box"
+                :title="rs.rationale"
+              >
+                <div class="rc-name">{{ rs.title }}</div>
+                <div class="rc-val">
+                  {{ rs.awarded_score }}
+                  <span v-if="rs.max_score != null" class="rc-max">/ {{ rs.max_score }}</span>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- 静态签名错误明细（若有） -->
+          <div
+            v-if="activeStaticResult?.signature_mismatch && activeStaticResult.signature_error"
+            class="sig-err-box"
+          >
+            <strong>签名校验提示：</strong>{{ activeStaticResult.signature_error }}
+          </div>
+
+          <!-- 3. 测试执行结果面板（公开用例明细 + [HIDDEN_CASE_REDACTED] 隐藏用例通过状态） -->
+          <div
+            v-if="
+              displayedPublicCases.length > 0 ||
+              displayedHiddenCases.length > 0 ||
+              activePublicCounts ||
+              activeSandboxResult?.stderr
+            "
+            class="fb-section"
+          >
+            <div class="fb-sec-title">
+              <span>沙箱测试执行结果</span>
+              <span v-if="activeSandboxResult" class="fb-sec-meta">
+                状态 {{ activeSandboxResult.status }} · 通过
+                {{ activeSandboxResult.passed_count }}/{{ activeSandboxResult.total_count }}
+              </span>
+            </div>
+
+            <div v-if="activeSandboxResult?.stderr" class="stderr-box">
+              <div class="stderr-lbl">编译 / 运行错误输出 (stderr)：</div>
+              <pre>{{ activeSandboxResult.stderr }}</pre>
+            </div>
+
+            <!-- 公开用例明细 -->
+            <div
+              v-for="tc in displayedPublicCases"
+              :key="`pub-${tc.case_id}`"
+              class="case-card"
+              :class="{ failed: !tc.passed }"
+            >
+              <div class="cc-head">
+                <span>
+                  <strong>公开用例 {{ tc.case_id }}</strong>
+                </span>
+                <span class="ec-badge" :class="tc.passed ? 'b-green' : 'b-red'">
+                  {{ tc.passed ? "✓ 通过" : "✕ 未通过" }}
+                </span>
+              </div>
+              <div class="cc-io">
+                <div><span class="k">输入：</span>{{ formatJsonValue(tc.input) }}</div>
+                <div>
+                  <span class="k">期望：</span>{{ formatJsonValue(tc.expected) }}
+                  <span class="sep">|</span>
+                  <span class="k">实际：</span>
+                  <strong>{{ formatJsonValue(tc.actual ?? null) }}</strong>
+                </div>
+                <div v-if="tc.error" class="cc-err">异常：{{ tc.error }}</div>
+              </div>
+            </div>
+
+            <!-- 隐藏用例脱敏通过状态 -->
+            <template v-if="displayedHiddenCases.length > 0">
+              <div
+                v-for="(hc, hIdx) in displayedHiddenCases"
+                :key="`hid-${hc.case_id}-${hIdx}`"
+                class="hidden-case-row"
+              >
+                <div class="hc-left">
+                  <strong>隐藏用例 #{{ hIdx + 1 }} ({{ hc.case_id }})</strong>
+                  <span class="redacted-pill">{{ HIDDEN_CASE_REDACTED }}</span>
+                  <span v-if="hc.error && hc.error !== HIDDEN_CASE_REDACTED" class="hc-err">
+                    {{ hc.error }}
+                  </span>
+                </div>
+                <span class="ec-badge" :class="hc.passed ? 'b-green' : 'b-red'">
+                  {{ hc.passed ? "✓ 通过" : "✕ 未通过" }}
+                </span>
+              </div>
+            </template>
+            <div
+              v-else-if="activeHiddenCounts && activeHiddenCounts.total > 0"
+              class="hidden-summary-strip"
+            >
+              <span>
+                🔒 隐藏边界测试（{{ HIDDEN_CASE_REDACTED }}）：通过
+                <strong>{{ activeHiddenCounts.passed }} / {{ activeHiddenCounts.total }}</strong>
+                组
+              </span>
+            </div>
+          </div>
+
+          <!-- 4. 可点击行级批注卡片列表（点击联动 Monaco revealLine） -->
+          <div v-if="activeAnnotations.length > 0" class="fb-section">
+            <div class="fb-sec-title">
+              <span>逐行诊断与苏格拉底引导（{{ activeAnnotations.length }}）</span>
+              <span class="fb-sec-meta">点击卡片跳转对应代码行</span>
+            </div>
+
+            <div
+              v-for="ann in activeAnnotations"
+              :key="ann.annotation_id"
+              class="ann-card"
+              :class="`sev-${ann.severity}`"
+              @click="handleAnnotationCardClick(ann)"
+            >
+              <div class="ann-head">
+                <div class="ann-title-group">
+                  <span
+                    class="ec-badge"
+                    :class="
+                      ann.severity === 'error'
+                        ? 'b-red'
+                        : ann.severity === 'warning'
+                          ? 'b-amber'
+                          : 'b-blue'
+                    "
+                  >
+                    {{
+                      ann.severity === "error"
+                        ? "错误"
+                        : ann.severity === "warning"
+                          ? "警告"
+                          : ann.severity === "hint"
+                            ? "启发"
+                            : "提示"
+                    }}
+                  </span>
+                  <strong>{{ ann.title }}</strong>
+                </div>
+                <span class="jump-pill">
+                  第
+                  {{
+                    ann.line_end > ann.line_start
+                      ? `${ann.line_start}~${ann.line_end}`
+                      : ann.line_start
+                  }}
+                  行 →
+                </span>
+              </div>
+
+              <div class="ann-diag"><strong>客观诊断：</strong>{{ ann.diagnosis }}</div>
+              <div class="ann-hint"><strong>💡 启发引导：</strong>{{ ann.socratic_hint }}</div>
+
+              <div
+                v-if="ann.minimal_fix && ann.minimal_fix.suggested_snippet"
+                class="ann-fix"
+              >
+                <div class="fix-lbl">微修示意（≤3 行）：{{ ann.minimal_fix.rationale }}</div>
+                <pre class="fix-code">{{ ann.minimal_fix.suggested_snippet }}</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5. AI 总结报告区（安全 Markdown 渲染） -->
+          <div v-if="activeSummaryMarkdown" class="fb-section">
+            <div class="fb-sec-title">
+              <span>AI 综合评审总结</span>
+            </div>
+            <div
+              class="summary-prose-card ec-markdown-prose"
+              v-html="renderSafeMarkdown(activeSummaryMarkdown)"
+            ></div>
+          </div>
+
+          <!-- 6. 历史提交切换列表 + 版本 Diff 触发 -->
+          <div class="fb-section">
+            <div class="fb-sec-title">
+              <span>本题历史提交记录（{{ historyList.length }}）</span>
+              <button
+                v-if="historyList.length >= 2"
+                type="button"
+                class="ec-btn ec-btn-sm"
+                @click="openHistoryDiff()"
+              >
+                任选两版 Diff 对比
+              </button>
+            </div>
+
+            <div v-if="historyList.length === 0" class="hist-empty">
+              暂无正式提交版本记录
+            </div>
+
+            <div v-else class="hist-table-wrap">
+              <table class="hist-table">
+                <thead>
+                  <tr>
+                    <th>版本</th>
+                    <th>状态</th>
+                    <th>得分</th>
+                    <th>时间</th>
+                    <th style="text-align: right">回看</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="(h, idx) in historyList"
+                    :key="h.id"
+                    :class="{ 'active-hist': viewingSubmissionId === h.id }"
+                  >
+                    <td class="ec-mono">
+                      <strong>v{{ h.version_no }}</strong>
+                      <span v-if="idx === 0" class="latest-dot">最新</span>
+                    </td>
+                    <td>
+                      <span
+                        class="ec-badge"
+                        :class="getStudentStatusBadge(h.status).badgeClass"
+                      >
+                        {{
+                          h.short_circuited
+                            ? "语法秒退"
+                            : h.signature_gated
+                              ? "签名秒退"
+                              : getStudentStatusBadge(h.status).label
+                        }}
+                      </span>
+                    </td>
+                    <td class="num-cell">
+                      <strong v-if="h.status === 'correct' && h.final_score != null">
+                        {{ h.final_score }} 分
+                      </strong>
+                      <span v-else-if="h.ai_score != null">{{ h.ai_score }} 分</span>
+                      <span v-else>—</span>
+                    </td>
+                    <td class="muted-time">{{ formatShortDateTime(h.created_at) }}</td>
+                    <td style="text-align: right">
+                      <button
+                        type="button"
+                        class="ec-btn ec-btn-ghost ec-btn-sm link-primary"
+                        @click="handleInspectHistoryVersion(h)"
+                      >
+                        {{ viewingSubmissionId === h.id ? "当前查看" : "查看报告" }}
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 历史版本双栏 Monaco Diff 弹窗（严格释放模型防泄漏） -->
+    <VersionDiffModal
+      v-model="diffModalOpen"
+      :title="assignment ? `${assignment.title} · 历史版本差异对比` : '历史版本差异对比'"
+      :language="assignment?.language ?? 'python'"
+      :base-submission-id="diffBaseId"
+      :target-submission-id="diffTargetId"
+      :versions="historyList"
+      :theme="editorTheme"
+    />
+
+    <!-- 班级脱敏排行榜抽屉 -->
+    <LeaderboardDrawer
+      v-model="leaderboardOpen"
+      :assignment-id="assignment?.id ?? null"
+      :assignment-title="assignment?.title"
+    />
+  </div>
+</template>
+
+<style scoped>
+.wb-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #e8ecf1;
+  overflow: hidden;
+}
+
+.wb-topbar {
+  height: 48px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.wb-top-l {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.prob-switcher {
+  width: 220px;
+}
+
+.nav-arrow {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--text-2);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+}
+
+.nav-arrow:hover:not(:disabled) {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.nav-arrow:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.wb-top-c {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kbd-hint {
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.8;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.wb-top-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.8px;
+}
+
+.draft-tip {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.wb-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  background: var(--red-soft);
+  border-bottom: 1px solid #fecaca;
+  color: var(--red-text);
+  font-size: 13px;
+}
+
+.wb-main {
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: minmax(290px, 29%) minmax(360px, 39%) minmax(330px, 32%);
+  gap: 8px;
+}
+
+.wb-main.collapsed-left {
+  grid-template-columns: minmax(420px, 56%) minmax(360px, 44%);
+}
+
+/* 左栏：题面 */
+.pane-problem {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 18px 28px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.prob-pane-head {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.prob-pane-head h2 {
+  margin: 0 0 8px;
+  font-size: 17.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.prob-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dl-inline {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dl-inline.urgent {
+  color: var(--amber-text);
+  font-weight: 600;
+}
+
+.mode-spec-card {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  font-size: 12.8px;
+}
+
+.ms-title {
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.ms-body {
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+.sec-heading {
+  font-size: 13.2px;
+  font-weight: 700;
+  color: var(--text);
+  margin: 16px 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sec-sub-note {
+  font-size: 11.8px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.example-card {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 9px;
+}
+
+.example-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+
+.muted-id {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.example-io {
+  font-family: var(--mono);
+  font-size: 12.3px;
+  line-height: 1.6;
+  color: #1e293b;
+  word-break: break-all;
+}
+
+.io-k {
+  font-family: var(--sans);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.example-desc {
+  font-family: var(--sans);
+  font-size: 12.2px;
+  color: var(--text-2);
+  margin-top: 3px;
+}
+
+.rubric-spec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.rubric-spec-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 11px;
+  background: #fcfdff;
+}
+
+.rs-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.8px;
+  margin-bottom: 3px;
+}
+
+.rs-desc {
+  font-size: 12.2px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+/* 中栏：暗色代码编辑器 */
+.pane-editor {
+  background: var(--ed-bg);
+  border: 1px solid var(--ed-border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.editor-toolbar {
+  height: 38px;
+  padding: 0 12px;
+  background: var(--ed-bar);
+  border-bottom: 1px solid var(--ed-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ed-text);
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.ed-file-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.lang-tag {
+  font-family: var(--mono);
+  font-weight: 700;
+  color: #60a5fa;
+  white-space: nowrap;
+}
+
+.file-tag {
+  font-family: var(--mono);
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.mode-mini {
+  font-size: 11.5px;
+  color: var(--ed-ln);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ed-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ed-tool-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ed-text);
+  opacity: 0.82;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ed-tool-btn:hover:not(:disabled) {
+  background: rgba(128, 128, 128, 0.18);
+  opacity: 1;
+}
+
+.ed-tool-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.lock-banner {
+  padding: 6px 12px;
+  font-size: 12.3px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lock-banner.lb-correct {
+  background: var(--green-soft);
+  color: var(--green-text);
+  border-bottom: 1px solid #a7f3d0;
+}
+
+.lock-banner.lb-expired {
+  background: var(--red-soft);
+  color: var(--red-text);
+  border-bottom: 1px solid #fecaca;
+}
+
+.lock-banner.lb-snapshot {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+  border-bottom: 1px solid #fde68a;
+}
+
+.monaco-viewport {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.monaco-host {
+  width: 100%;
+  height: 100%;
+}
+
+/* 右栏：反馈面板 */
+.pane-feedback {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pipeline-box {
+  padding: 11px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.pipe-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.pipe-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pipe-badges {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pipe-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.pstep {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11.8px;
+  color: var(--muted);
+}
+
+.pstep .ps-dot {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--subtle);
+  display: grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.pstep.ps-active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.pstep.ps-active .ps-dot {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.pstep.ps-done {
+  border-color: #a7f3d0;
+  color: var(--text);
+}
+
+.pstep.ps-done .ps-dot {
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+
+.pstep.ps-error {
+  border-color: #fecaca;
+  color: var(--red-text);
+}
+
+.pstep.ps-error .ps-dot {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+
+.pstep.ps-skipped {
+  opacity: 0.58;
+}
+
+.ps-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pipe-msg {
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--primary);
+}
+
+.feedback-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.empty-feedback {
+  padding: 28px 14px;
+  text-align: center;
+  background: #f8fafc;
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.ef-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+
+.teacher-review-card {
+  padding: 11px 13px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.teacher-review-card.returned {
+  background: #fffdf5;
+  border: 1px solid #fde68a;
+  border-left: 4px solid var(--amber);
+}
+
+.teacher-review-card.correct {
+  background: #f4fdf8;
+  border: 1px solid #a7f3d0;
+  border-left: 4px solid var(--green);
+}
+
+.tr-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.tr-head span {
+  color: var(--muted);
+  font-size: 11.8px;
+}
+
+.tr-comment {
+  color: var(--text);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.verdict-banner {
+  padding: 12px 14px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.verdict-banner.v-red {
+  background: var(--red-soft);
+  border: 1px solid #fecaca;
+}
+
+.verdict-banner.v-green {
+  background: var(--green-soft);
+  border: 1px solid #a7f3d0;
+}
+
+.verdict-banner.v-blue {
+  background: var(--primary-soft);
+  border: 1px solid #bfdbfe;
+}
+
+.verdict-banner.v-amber {
+  background: var(--amber-soft);
+  border: 1px solid #fde68a;
+}
+
+.verdict-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+
+.verdict-banner.v-red .verdict-title {
+  color: var(--red-text);
+}
+
+.verdict-banner.v-green .verdict-title {
+  color: var(--green-text);
+}
+
+.verdict-banner.v-blue .verdict-title {
+  color: var(--primary);
+}
+
+.verdict-banner.v-amber .verdict-title {
+  color: var(--amber-text);
+}
+
+.verdict-sub {
+  font-size: 12.2px;
+  color: var(--text-2);
+}
+
+.verdict-score {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.verdict-score .num {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.verdict-score .lbl {
+  font-size: 11.5px;
+  color: var(--text-2);
+  margin-top: 3px;
+}
+
+.rubric-score-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 7px;
+}
+
+.rc-box {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  text-align: center;
+}
+
+.rc-name {
+  font-size: 11.8px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.rc-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-max {
+  font-size: 11.8px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.sig-err-box {
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: var(--red-soft);
+  border: 1px solid #fecaca;
+  color: var(--red-text);
+  font-size: 12.5px;
+}
+
+.fb-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fb-sec-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.fb-sec-meta {
+  font-size: 11.8px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.stderr-box {
+  background: #1e293b;
+  color: #fecaca;
+  padding: 9px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.stderr-lbl {
+  font-weight: 600;
+  color: #fca5a5;
+  margin-bottom: 4px;
+}
+
+.stderr-box pre {
+  margin: 0;
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.case-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.case-card.failed {
+  border-color: #fecaca;
+  background: #fffafa;
+}
+
+.cc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 5px;
+}
+
+.cc-io {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: #f8fafc;
+  padding: 6px 9px;
+  border-radius: 6px;
+  line-height: 1.55;
+  word-break: break-all;
+}
+
+.cc-io .k {
+  font-family: var(--sans);
+  color: var(--muted);
+}
+
+.cc-io .sep {
+  margin: 0 6px;
+  color: var(--border-strong);
+}
+
+.cc-err {
+  color: var(--red-text);
+  margin-top: 3px;
+}
+
+.hidden-case-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12.3px;
+}
+
+.hc-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.redacted-pill {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--hover);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.hc-err {
+  color: var(--red-text);
+  font-size: 12px;
+}
+
+.hidden-summary-strip {
+  padding: 8px 11px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.ann-card {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--primary);
+  border-radius: 8px;
+  padding: 11px 13px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.ann-card.sev-error {
+  border-left-color: var(--red);
+}
+
+.ann-card.sev-warning {
+  border-left-color: var(--amber);
+}
+
+.ann-card:hover {
+  border-color: var(--primary);
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08);
+}
+
+.ann-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 13.2px;
+}
+
+.ann-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.jump-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 2px 8px;
+  border-radius: 99px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ann-diag {
+  font-size: 12.8px;
+  color: var(--text-2);
+  line-height: 1.58;
+  margin-bottom: 7px;
+}
+
+.ann-hint {
+  font-size: 12.6px;
+  color: #1e3a8a;
+  background: #eff6ff;
+  padding: 8px 10px;
+  border-radius: 6px;
+  line-height: 1.58;
+}
+
+.ann-fix {
+  margin-top: 7px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+
+.fix-lbl {
+  font-size: 11.8px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.fix-code {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #0f172a;
+  white-space: pre-wrap;
+}
+
+.summary-prose-card {
+  padding: 11px 13px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13.2px;
+}
+
+.hist-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+  background: #f8fafc;
+  border-radius: 7px;
+}
+
+.hist-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.hist-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.hist-table th {
+  text-align: left;
+  padding: 8px 9px;
+  background: #f8fafc;
+  color: var(--muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+
+.hist-table td {
+  padding: 8px 9px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.hist-table tr:last-child td {
+  border-bottom: none;
+}
+
+.hist-table tr.active-hist td {
+  background: var(--primary-soft);
+}
+
+.latest-dot {
+  margin-left: 4px;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.muted-time {
+  color: var(--muted);
+  font-size: 11.8px;
+}
+
+.link-primary {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+@media (max-width: 1140px) {
+  .wb-shell {
+    height: auto;
+    overflow: visible;
+  }
+  .wb-main,
+  .wb-main.collapsed-left {
+    grid-template-columns: 1fr;
+  }
+  .pane-editor {
+    height: 460px;
+  }
+}
+</style>

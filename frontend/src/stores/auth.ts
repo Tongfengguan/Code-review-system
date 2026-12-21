@@ -1,0 +1,157 @@
+import { computed, ref } from "vue";
+import { defineStore } from "pinia";
+import type { LoginRequest, UserProfileResponse, UserRole } from "@/types/api";
+import { getMeApi, loginApi } from "@/api/endpoints";
+import { AUTH_TOKEN_STORAGE_KEY, AUTH_USER_STORAGE_KEY } from "@/api/http";
+
+function readInitialToken(): { token: string | null; remember: boolean } {
+  if (typeof window === "undefined") {
+    return { token: null, remember: true };
+  }
+  const localToken = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  if (localToken) {
+    return { token: localToken, remember: true };
+  }
+  const sessionToken = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  if (sessionToken) {
+    return { token: sessionToken, remember: false };
+  }
+  return { token: null, remember: true };
+}
+
+function readInitialUser(): UserProfileResponse | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const raw =
+    window.localStorage.getItem(AUTH_USER_STORAGE_KEY) ??
+    window.sessionStorage.getItem(AUTH_USER_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      const u = parsed as Record<string, unknown>;
+      if (
+        typeof u["id"] === "string" &&
+        typeof u["username"] === "string" &&
+        typeof u["display_name"] === "string" &&
+        (u["role"] === "student" || u["role"] === "teacher")
+      ) {
+        return {
+          id: u["id"],
+          username: u["username"],
+          display_name: u["display_name"],
+          student_no: typeof u["student_no"] === "string" ? u["student_no"] : null,
+          role: u["role"] as UserRole,
+          created_at: typeof u["created_at"] === "string" ? u["created_at"] : null,
+        };
+      }
+    }
+  } catch {
+    // 忽略损坏的本地缓存
+  }
+  return null;
+}
+
+export const useAuthStore = defineStore("auth", () => {
+  const initial = readInitialToken();
+  const token = ref<string | null>(initial.token);
+  const rememberMe = ref<boolean>(initial.remember);
+  const user = ref<UserProfileResponse | null>(readInitialUser());
+  const initialized = ref<boolean>(false);
+
+  let restorePromise: Promise<UserProfileResponse | null> | null = null;
+
+  const isAuthenticated = computed<boolean>(() => Boolean(token.value && user.value));
+  const role = computed<UserRole | null>(() => user.value?.role ?? null);
+
+  function persistSession(
+    nextToken: string,
+    nextUser: UserProfileResponse,
+    remember: boolean
+  ): void {
+    token.value = nextToken;
+    user.value = nextUser;
+    rememberMe.value = remember;
+    initialized.value = true;
+
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      window.sessionStorage.removeItem(AUTH_USER_STORAGE_KEY);
+
+      const targetStorage = remember ? window.localStorage : window.sessionStorage;
+      targetStorage.setItem(AUTH_TOKEN_STORAGE_KEY, nextToken);
+      targetStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(nextUser));
+    }
+  }
+
+  function clearSession(): void {
+    token.value = null;
+    user.value = null;
+    initialized.value = true;
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      window.sessionStorage.removeItem(AUTH_USER_STORAGE_KEY);
+    }
+  }
+
+  async function login(
+    payload: LoginRequest,
+    remember = true
+  ): Promise<UserProfileResponse> {
+    const res = await loginApi(payload);
+    persistSession(res.access_token, res.user, remember);
+    return res.user;
+  }
+
+  async function restoreSession(): Promise<UserProfileResponse | null> {
+    if (!token.value) {
+      user.value = null;
+      initialized.value = true;
+      return null;
+    }
+    if (restorePromise) {
+      return restorePromise;
+    }
+
+    restorePromise = (async () => {
+      try {
+        const profile = await getMeApi();
+        if (token.value) {
+          persistSession(token.value, profile, rememberMe.value);
+        }
+        return profile;
+      } catch {
+        clearSession();
+        return null;
+      } finally {
+        initialized.value = true;
+        restorePromise = null;
+      }
+    })();
+
+    return restorePromise;
+  }
+
+  function getHomePathForRole(targetRole?: UserRole | null): string {
+    const effectiveRole = targetRole ?? user.value?.role;
+    return effectiveRole === "teacher" ? "/teacher/queue" : "/hall";
+  }
+
+  return {
+    token,
+    user,
+    rememberMe,
+    initialized,
+    isAuthenticated,
+    role,
+    login,
+    restoreSession,
+    clearSession,
+    getHomePathForRole,
+  };
+});

@@ -1,0 +1,402 @@
+[
+  {
+    "slug": "py_locate_valid_slot",
+    "title": "机房预约有效时段二分定位",
+    "description_md": "## 题目描述\n\n学院开放机房提供按整点划分的候选预约起始时刻列表 `slots`（已按**严格递增**顺序排列，可能为空），同时教务系统维护了一组闭区间禁行维护时段 `forbidden`（每个元素为 `[start, end]`，满足 `start <= end`，区间可能无序、相邻或重叠）。\n\n请实现函数 `locate_valid_slot(slots, forbidden, min_start)`：\n1. 首先利用**二分查找**在 `slots` 中定位第一个满足 `t >= min_start` 的候选位置；\n2. 从该候选位置起按升序查找**最小的**、且**不落在任何 `forbidden` 闭区间 `[start, end]` 内**（即对任意禁行区间均不满足 `start <= t <= end`）的有效预约时刻 `t` 并返回该**时刻值**；\n3. 若不存在任何满足条件的有效时刻，返回 `-1`。\n\n## 函数签名\n\n```python\ndef locate_valid_slot(slots: list[int], forbidden: list[list[int]], min_start: int) -> int:\n```\n\n## 示例\n\n- 输入：`slots = [8, 10, 12, 14, 16]`, `forbidden = [[9, 11]]`, `min_start = 10`\n- 输出：`12`（时刻 `10` 落在禁行闭区间 `[9, 11]` 内，顺延至下一个有效时刻 `12`）",
+    "language": "python",
+    "starter_code": "def locate_valid_slot(slots: list[int], forbidden: list[list[int]], min_start: int) -> int:\n    \"\"\"返回大于等于 min_start 且不在任何 forbidden 闭区间内的最小候选时刻，不存在则返回 -1。\"\"\"\n    # TODO: 使用二分查找定位起始候选下标，并过滤禁行闭区间\n    return -1\n",
+    "entry_signature": {
+      "name": "locate_valid_slot",
+      "required_args": 3,
+      "total_args": 3
+    },
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "准确返回满足 t >= min_start 且避开全部禁行闭区间的最小有效时刻（非数组下标），无可用时段时返回 -1。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "正确处理空候选列表、单元素候选区间（left == right）、闭区间端点重合（start <= t <= end）以及乱序重叠禁行区间。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "采用二分查找定位起始候选位置（避免从头全量线性扫描），变量命名清晰，符合 PEP 8 规范且无冗余死代码。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "基础禁行顺延样例",
+        "is_public": true,
+        "input": {
+          "slots": [8, 10, 12, 14, 16],
+          "forbidden": [[9, 11]],
+          "min_start": 10
+        },
+        "expected": 12,
+        "description": "起始命中时刻 10 位于禁行区间 [9, 11] 内，应顺延返回 12"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "无禁行区间直接命中",
+        "is_public": true,
+        "input": {
+          "slots": [9, 11, 13, 15],
+          "forbidden": [],
+          "min_start": 11
+        },
+        "expected": 11,
+        "description": "禁行列表为空且精确命中候选时刻 11"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "后续时段全部禁行返回-1",
+        "is_public": true,
+        "input": {
+          "slots": [8, 10, 12],
+          "forbidden": [[9, 15]],
+          "min_start": 10
+        },
+        "expected": -1,
+        "description": ">= 10 的所有候选时刻均被禁行区间覆盖，应返回 -1"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "单元素左右指针重合边界",
+        "is_public": false,
+        "input": {
+          "slots": [15],
+          "forbidden": [],
+          "min_start": 15
+        },
+        "expected": 15,
+        "description": "隐藏边界：单元素列表检验二分查找 left <= right 闭合条件"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "空候选时段列表防御",
+        "is_public": false,
+        "input": {
+          "slots": [],
+          "forbidden": [[0, 5]],
+          "min_start": 0
+        },
+        "expected": -1,
+        "description": "隐藏边界：空 slots 输入不应触发下标越界"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "闭区间端点重合与乱序禁行区间",
+        "is_public": false,
+        "input": {
+          "slots": [10, 14, 18, 22, 25],
+          "forbidden": [[18, 22], [10, 10], [12, 18]],
+          "min_start": 10
+        },
+        "expected": 25,
+        "description": "隐藏边界：单点禁行 [10,10] 与乱序相连禁行区间端点判定"
+      },
+      {
+        "case_id": "TC_HID_4",
+        "name": "起始需求超出最大候选时刻",
+        "is_public": false,
+        "input": {
+          "slots": [8, 10, 12],
+          "forbidden": [],
+          "min_start": 20
+        },
+        "expected": -1,
+        "description": "隐藏边界：min_start 大于所有候选时刻时安全返回 -1"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": "2027-06-30T23:59:59Z",
+    "is_published": true,
+    "reference_solution": "def locate_valid_slot(\n    slots: list[int],\n    forbidden: list[list[int]],\n    min_start: int,\n) -> int:\n    if not slots:\n        return -1\n\n    merged_forbidden: list[list[int]] = []\n    if forbidden:\n        for start, end in sorted(forbidden, key=lambda item: (item[0], item[1])):\n            if not merged_forbidden or start > merged_forbidden[-1][1]:\n                merged_forbidden.append([start, end])\n            elif end > merged_forbidden[-1][1]:\n                merged_forbidden[-1][1] = end\n\n    left, right = 0, len(slots) - 1\n    first_idx = len(slots)\n    while left <= right:\n        mid = (left + right) // 2\n        if slots[mid] >= min_start:\n            first_idx = mid\n            right = mid - 1\n        else:\n            left = mid + 1\n\n    f_idx = 0\n    f_len = len(merged_forbidden)\n    for idx in range(first_idx, len(slots)):\n        candidate = slots[idx]\n        while f_idx < f_len and merged_forbidden[f_idx][1] < candidate:\n            f_idx += 1\n        if f_idx < f_len and merged_forbidden[f_idx][0] <= candidate <= merged_forbidden[f_idx][1]:\n            continue\n        return candidate\n    return -1\n"
+  },
+  {
+    "slug": "py_merge_intervals",
+    "title": "课程实验排课区间合并",
+    "description_md": "## 题目描述\n\n给定一组课程实验占用时间闭区间列表 `intervals`，其中每个区间表示为 `[start, end]`（满足 `start <= end`，列表可能无序，也可能为空）。\n\n请实现函数 `merge_intervals(intervals)`：合并所有**重叠或端点相接**（即后一区间 `start` 小于等于当前合并区间 `end`）的闭区间，并按区间起点升序返回互不重叠的新区间列表。\n\n## 函数签名\n\n```python\ndef merge_intervals(intervals: list[list[int]]) -> list[list[int]]:\n```\n\n## 示例\n\n- 输入：`intervals = [[1, 3], [2, 6], [8, 10], [15, 18]]`\n- 输出：`[[1, 6], [8, 10], [15, 18]]`\n- 输入：`intervals = [[1, 4], [4, 5]]`\n- 输出：`[[1, 5]]`（端点 `4` 相接同样需要合并）",
+    "language": "python",
+    "starter_code": "def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:\n    \"\"\"合并所有重叠或端点相接的闭区间，按起点升序返回结果列表。\"\"\"\n    # TODO: 先按区间起点排序，再线性扫描合并\n    return []\n",
+    "entry_signature": {
+      "name": "merge_intervals",
+      "required_args": 1,
+      "total_args": 1
+    },
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "正确排序并合并所有交叉重叠及端点相接（start <= last_end）的闭区间，输出按起点升序排列。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "妥善处理空列表输入、大区间完全包含小区间（如 [1, 10] 包含 [2, 5]）、单点区间 [x, x] 及负数坐标。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "时间复杂度控制在 O(n log n)，避免 O(n^2) 反复切片删除，不原地破坏输入元素引用，符合 PEP 8 规范。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "标准部分重叠区间",
+        "is_public": true,
+        "input": {
+          "intervals": [[1, 3], [2, 6], [8, 10], [15, 18]]
+        },
+        "expected": [[1, 6], [8, 10], [15, 18]],
+        "description": "[1,3] 与 [2,6] 合并为 [1,6]，其余保持独立"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "闭区间端点相接合并",
+        "is_public": true,
+        "input": {
+          "intervals": [[1, 4], [4, 5]]
+        },
+        "expected": [[1, 5]],
+        "description": "端点 4 相接的闭区间应当合并为 [1, 5]"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "乱序输入排序合并",
+        "is_public": true,
+        "input": {
+          "intervals": [[6, 8], [1, 3], [2, 4]]
+        },
+        "expected": [[1, 4], [6, 8]],
+        "description": "输入未按起点排序时须先排序再合并"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "空区间列表边界",
+        "is_public": false,
+        "input": {
+          "intervals": []
+        },
+        "expected": [],
+        "description": "隐藏边界：空列表输入应直接返回 [] 而非抛出 IndexError"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "完全包含子区间右端点取max",
+        "is_public": false,
+        "input": {
+          "intervals": [[1, 10], [2, 5], [7, 8], [12, 15]]
+        },
+        "expected": [[1, 10], [12, 15]],
+        "description": "隐藏边界：[1, 10] 完全包裹 [2, 5] 时右端点须保留 max(10, 5)=10"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "负数坐标与单点退化区间",
+        "is_public": false,
+        "input": {
+          "intervals": [[-5, -2], [-2, -2], [0, 0], [1, 3]]
+        },
+        "expected": [[-5, -2], [0, 0], [1, 3]],
+        "description": "隐藏边界：负区间与单点区间 [-2,-2]、[0,0] 合并"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": "2027-06-30T23:59:59Z",
+    "is_published": true,
+    "reference_solution": "def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:\n    if not intervals:\n        return []\n\n    ordered = sorted(intervals, key=lambda pair: (pair[0], pair[1]))\n    merged: list[list[int]] = [[ordered[0][0], ordered[0][1]]]\n    for start, end in ordered[1:]:\n        if start <= merged[-1][1]:\n            if end > merged[-1][1]:\n                merged[-1][1] = end\n        else:\n            merged.append([start, end])\n    return merged\n"
+  },
+  {
+    "slug": "cpp_bracket_tag_match",
+    "title": "嵌套括号与简明标签合法性校验",
+    "description_md": "## 题目描述\n\n在配置模板与富文本表达式解析中，需要同时校验**括号**与**尖括号小写字母标签**的嵌套合法性。\n\n请编写 C++17 程序（`main()` 标准输入输出模式）：\n1. 从标准输入读取**一整行**字符串（长度 `0 <= |s| <= 10000`，可能包含空格与普通文本字符，请使用 `std::getline` 读取）；\n2. 需同时校验以下两类成对结构，且两类结构之间也必须满足严格的后进先出（LIFO）嵌套顺序（例如 `<a>(</a>)` 为非法交叉嵌套）：\n   - 三种括号：`()`、`[]`、`{}`；\n   - 简明标签：开标签形如 `<tag>`，闭标签形如 `</tag>`，其中 `tag` 必须为长度 `1 ~ 16` 的**纯小写英文字母**（`a`~`z`）。任何孤立的 `<` 或 `>`、空标签 `<>`、含数字/大写/空格的非法标签（如 `<a1>`）或未闭合 `<abc` 均视为**不合法**；\n3. 若整行所有括号与标签均完全合法闭合，输出一行 `YES`，否则输出一行 `NO`。\n\n## 输入输出示例\n\n- 输入：`<code>{a[0]+(b*2)}</code>`\n- 输出：`YES`\n- 输入：`<div><span>hello</div></span>`\n- 输出：`NO`",
+    "language": "cpp",
+    "starter_code": "#include <iostream>\n#include <string>\n#include <vector>\n\nint main() {\n    std::string line;\n    std::getline(std::cin, line);\n    // TODO: 使用栈结构同时校验 ()[]{} 与 <tag>...</tag> 的 LIFO 嵌套合法性\n    std::cout << \"NO\" << std::endl;\n    return 0;\n}\n",
+    "entry_signature": {},
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "基于栈准确校验 ()[]{} 与 <tag>...</tag> 联合 LIFO 嵌套顺序，合法输出 YES，非法输出 NO。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "使用 getline 读取含空格整行输入；弹栈前检查栈非空防段错误/UB；拦截空标签 <>、孤立尖括号、超长或非小写标签及栈尾残留元素。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "单趟线性扫描 O(N) 时间复杂度，符合 C++17 现代容器用法，无编译器 -Wall 告警或内存越界隐患。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "括号与标签混合合法嵌套",
+        "is_public": true,
+        "input": "<code>{a[0]+(b*2)}</code>\n",
+        "expected": "YES",
+        "description": "标签内部嵌套花括号、方括号与圆括号均合法闭合"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "括号类型失配拦截",
+        "is_public": true,
+        "input": "<item>(1+2]</item>\n",
+        "expected": "NO",
+        "description": "圆括号 ( 与方括号 ] 失配应输出 NO"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "双标签交叉嵌套拦截",
+        "is_public": true,
+        "input": "<div><span>hello</div></span>\n",
+        "expected": "NO",
+        "description": "div 与 span 交叉闭合违反 LIFO 顺序，应输出 NO"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "首字符右括号防空栈弹栈",
+        "is_public": false,
+        "input": ")<a>text</a>\n",
+        "expected": "NO",
+        "description": "隐藏边界：开头即为右括号时须检查 st.empty() 防止未定义行为"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "含空格整行与末尾未闭合开标签",
+        "is_public": false,
+        "input": "<sec>hello world [1, 2]<subsec>ok</subsec>\n",
+        "expected": "NO",
+        "description": "隐藏边界：输入含空格且外层 <sec> 未闭合，检验 getline 与末尾栈清空检查"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "空标签与非法尖括号语法拦截",
+        "is_public": false,
+        "input": "prefix <> suffix\n",
+        "expected": "NO",
+        "description": "隐藏边界：空尖括号 <> 不符合 1~16 位纯小写标签定义"
+      },
+      {
+        "case_id": "TC_HID_4",
+        "name": "含空格多层嵌套合法文档",
+        "is_public": false,
+        "input": "<root><ul><li>(item 1)</li><li>{[ok] }</li></ul></root>\n",
+        "expected": "YES",
+        "description": "隐藏边界：含空格与多级并列标签/括号完整合法匹配"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": "2027-06-30T23:59:59Z",
+    "is_published": true,
+    "reference_solution": "#include <iostream>\n#include <string>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    std::string line;\n    if (!std::getline(std::cin, line)) {\n        line.clear();\n    }\n    if (!line.empty() && line.back() == '\\r') {\n        line.pop_back();\n    }\n\n    std::vector<std::string> st;\n    const std::size_t n = line.size();\n    std::size_t i = 0;\n\n    while (i < n) {\n        char ch = line[i];\n        if (ch == '(' || ch == '[' || ch == '{') {\n            st.emplace_back(1, ch);\n            ++i;\n        } else if (ch == ')' || ch == ']' || ch == '}') {\n            char expected_open = (ch == ')') ? '(' : (ch == ']' ? '[' : '{');\n            if (st.empty() || st.back().size() != 1 || st.back()[0] != expected_open) {\n                std::cout << \"NO\\n\";\n                return 0;\n            }\n            st.pop_back();\n            ++i;\n        } else if (ch == '>') {\n            std::cout << \"NO\\n\";\n            return 0;\n        } else if (ch == '<') {\n            std::size_t close_pos = line.find('>', i + 1);\n            if (close_pos == std::string::npos) {\n                std::cout << \"NO\\n\";\n                return 0;\n            }\n            bool is_closing = false;\n            std::size_t name_start = i + 1;\n            if (name_start < close_pos && line[name_start] == '/') {\n                is_closing = true;\n                ++name_start;\n            }\n            std::size_t tag_len = close_pos - name_start;\n            if (tag_len < 1 || tag_len > 16) {\n                std::cout << \"NO\\n\";\n                return 0;\n            }\n            for (std::size_t k = name_start; k < close_pos; ++k) {\n                unsigned char uch = static_cast<unsigned char>(line[k]);\n                if (uch < 'a' || uch > 'z') {\n                    std::cout << \"NO\\n\";\n                    return 0;\n                }\n            }\n            std::string tag_token = \"#\" + line.substr(name_start, tag_len);\n            if (!is_closing) {\n                st.push_back(tag_token);\n            } else {\n                if (st.empty() || st.back() != tag_token) {\n                    std::cout << \"NO\\n\";\n                    return 0;\n                }\n                st.pop_back();\n            }\n            i = close_pos + 1;\n        } else {\n            ++i;\n        }\n    }\n\n    std::cout << (st.empty() ? \"YES\\n\" : \"NO\\n\");\n    return 0;\n}\n"
+  },
+  {
+    "slug": "c_grid_boundary_paths",
+    "title": "网格障碍物受限可达路径计数",
+    "description_md": "## 题目描述\n\n一个巡检机器人位于 `m` 行 `n` 列网格（`1 <= m, n <= 30`）的左上角起点 `(0, 0)`，目标是移动到右下角终点 `(m - 1, n - 1)`。机器人每一步只能**向右**或**向下**移动一格。\n\n网格中的 `0` 表示可通行空地，`1` 表示障碍物（机器人不可进入任何标记为 `1` 的格子，注意起点或终点本身也可能为 `1`）。\n\n请编写 C11 程序（`main()` 标准输入输出模式）计算从起点到终点的不同合法路径总数。\n\n## 输入格式\n\n- 第一行包含两个正整数 `m` 和 `n`（`1 <= m, n <= 30`）；\n- 接下来 `m` 行，每行包含 `n` 个整数（`0` 或 `1`，以空格分隔）。\n\n## 输出格式\n\n- 输出一个整数，表示不同合法路径总数（结果可能超过 32 位 `int` 上限，请使用 64 位整数 `long long` 与 `%lld` 输出；若不可达则输出 `0`）。\n\n## 示例\n\n- 输入：\n  ```text\n  3 3\n  0 0 0\n  0 1 0\n  0 0 0\n  ```\n- 输出：`2`",
+    "language": "c",
+    "starter_code": "#include <stdio.h>\n\nint main(void) {\n    int m = 0, n = 0;\n    if (scanf(\"%d %d\", &m, &n) != 2) {\n        return 0;\n    }\n    // TODO: 读取 m x n 网格并使用动态规划统计可达路径数（注意边界阻断与 64 位整数溢出）\n    printf(\"0\\n\");\n    return 0;\n}\n",
+    "entry_signature": {},
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "动态规划状态转移正确，遇到障碍物格将路径数清零，准确输出从左上角到右下角的合法路径数。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "正确处理起点/终点即为障碍物、第一行或第一列中途出现障碍物阻断后续边缘格子，并使用 long long (%lld) 防止大网格 32 位整型溢出。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "采用 O(m*n) 动态规划而非指数级暴力 DFS 递归，数组尺寸与下标访问安全，符合 C11 规范且无未初始化内存读取。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "3x3中心单障碍标准网格",
+        "is_public": true,
+        "input": "3 3\n0 0 0\n0 1 0\n0 0 0\n",
+        "expected": "2",
+        "description": "绕过中心障碍共有上右与下右 2 条路径"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "2x3无障碍网格",
+        "is_public": true,
+        "input": "2 3\n0 0 0\n0 0 0\n",
+        "expected": "3",
+        "description": "2x3 无障碍网格共有 C(3,1)=3 条路径"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "终点前封死不可达网格",
+        "is_public": true,
+        "input": "3 3\n0 0 0\n0 0 1\n0 1 0\n",
+        "expected": "0",
+        "description": "终点左侧与上方均为障碍物，不可达返回 0"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "1x1起点即障碍物边界",
+        "is_public": false,
+        "input": "1 1\n1\n",
+        "expected": "0",
+        "description": "隐藏边界：起点本身为障碍物 1 时路径数必须为 0"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "单行首行障碍阻断后续格",
+        "is_public": false,
+        "input": "1 4\n0 1 0 0\n",
+        "expected": "0",
+        "description": "隐藏边界：首行中途遇到障碍物后，右侧所有边缘格均不可达"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "18x18大网格超32位int上限",
+        "is_public": false,
+        "input": "18 18\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        "expected": "2333606220",
+        "description": "隐藏边界：C(34,17)=2333606220 超过 INT_MAX，检验 long long 防溢出"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": "2027-06-30T23:59:59Z",
+    "is_published": true,
+    "reference_solution": "#include <stdio.h>\n\nint main(void) {\n    int m = 0;\n    int n = 0;\n    if (scanf(\"%d %d\", &m, &n) != 2 || m <= 0 || n <= 0 || m > 32 || n > 32) {\n        printf(\"0\\n\");\n        return 0;\n    }\n\n    int grid[32][32];\n    long long dp[32][32];\n\n    for (int i = 0; i < m; ++i) {\n        for (int j = 0; j < n; ++j) {\n            if (scanf(\"%d\", &grid[i][j]) != 1) {\n                grid[i][j] = 1;\n            }\n            dp[i][j] = 0;\n        }\n    }\n\n    if (grid[0][0] == 1 || grid[m - 1][n - 1] == 1) {\n        printf(\"0\\n\");\n        return 0;\n    }\n\n    dp[0][0] = 1;\n    for (int i = 0; i < m; ++i) {\n        for (int j = 0; j < n; ++j) {\n            if (grid[i][j] == 1 || (i == 0 && j == 0)) {\n                continue;\n            }\n            long long ways = 0;\n            if (i > 0) {\n                ways += dp[i - 1][j];\n            }\n            if (j > 0) {\n                ways += dp[i][j - 1];\n            }\n            dp[i][j] = ways;\n        }\n    }\n\n    printf(\"%lld\\n\", dp[m - 1][n - 1]);\n    return 0;\n}\n"
+  }
+]

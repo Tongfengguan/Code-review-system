@@ -1,0 +1,526 @@
+"""容器内零第三方依赖双语言只读执行器（打入 educode-sandbox:alpine /runner/ 只读层）。
+
+支持模式：
+1. Python 3 函数模式：加载 /workspace/<filename>，按 entry_name 调用目标函数，
+   使用 64KB 限长 BoundedStringIO 拦截刷屏输出，捕获 BaseException 并提取精确 1-based 行号。
+2. C11 / C++17 main() 标准输入输出模式：调用 gcc / g++ 编译至 /build/a.out（限时 5s，
+   -fmax-errors=5），逐条喂入 stdin（单条限时 2s，64KB 输出截断），精确映射异常信号退出码。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import inspect
+import io
+import json
+import math
+import os
+import subprocess
+import sys
+import threading
+import traceback
+from pathlib import Path
+from typing import Any
+
+SENTINEL_START = "__EDUCODE_RESULT_START__"
+SENTINEL_END = "__EDUCODE_RESULT_END__"
+MAX_CAPTURE_CHARS = 65536  # 64 KB 单流捕获上限
+_RUNNER_PID = os.getpid()
+_REAL_STDOUT = sys.__stdout__
+
+SIGNAL_HINTS: dict[int, str] = {
+    134: "SIGABRT (134) 异常中止（请排查 assert 断言失败或非法内存释放）",
+    136: "SIGFPE (136) 算术异常/除零（请排查整数除零或取模零）",
+    137: "OOM/SIGKILL (137) 内存超限或被强制终止",
+    139: "SIGSEGV (139) 段错误/非法内存访问（请排查数组越界、空指针解引用或栈溢出）",
+}
+
+
+def _normalize_newlines(text: str) -> str:
+    """统一将 CRLF / CR 归一化为 LF (\n)。"""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class BoundedStringIO(io.StringIO):
+    """限长内存字符流：拦截学生 print() 死循环刷屏，防止在超时前撑爆容器 256MB 内存。"""
+
+    def __init__(self, limit: int = MAX_CAPTURE_CHARS) -> None:
+        super().__init__()
+        self._limit = limit
+        self._written = 0
+        self.truncated = False
+
+    def write(self, s: str) -> int:
+        if not s:
+            return 0
+        norm = _normalize_newlines(s)
+        if self._written >= self._limit:
+            self.truncated = True
+            return len(s)
+        remain = self._limit - self._written
+        chunk = norm[:remain]
+        super().write(chunk)
+        self._written += len(chunk)
+        if len(norm) > remain:
+            self.truncated = True
+        return len(s)
+
+    def getvalue_bounded(self) -> str:
+        val = _normalize_newlines(super().getvalue())
+        if len(val) > self._limit:
+            return val[: self._limit]
+        return val
+
+
+def _to_json_safe(val: Any, depth: int = 0) -> Any:
+    """递归转换为严格符合 RFC 8259 JSON 标准的值，同时保持 bool 与 int 严格区分。"""
+    if depth > 64:
+        return repr(val)
+    if val is None:
+        return None
+    if type(val) is bool:
+        return val
+    if type(val) is int:
+        return val
+    if type(val) is float:
+        if math.isnan(val) or math.isinf(val):
+            return repr(val)
+        return val
+    if type(val) is str:
+        return _normalize_newlines(val)
+    if isinstance(val, (list, tuple)):
+        return [_to_json_safe(item, depth + 1) for item in val]
+    if isinstance(val, (set, frozenset)):
+        return [_to_json_safe(item, depth + 1) for item in val]
+    if isinstance(val, dict):
+        return {str(k): _to_json_safe(v, depth + 1) for k, v in val.items()}
+    return repr(val)
+
+
+def _extract_student_error_line(exc: BaseException, solution_path: Path) -> int | None:
+    """从异常回溯帧中过滤提取学生源文件的精确 1-based 行号。"""
+    resolved_target = solution_path.resolve()
+    if isinstance(exc, SyntaxError):
+        if exc.lineno is not None:
+            return int(exc.lineno)
+    tb = exc.__traceback__
+    if tb is None:
+        return None
+    frames = traceback.extract_tb(tb)
+    matched = []
+    for frame in frames:
+        try:
+            if Path(frame.filename).resolve() == resolved_target:
+                matched.append(frame)
+        except OSError:
+            if frame.filename == str(solution_path):
+                matched.append(frame)
+    if matched and matched[-1].lineno is not None:
+        return int(matched[-1].lineno)
+    return None
+
+
+def _invoke_student_function(fn: Any, case_input: Any) -> Any:
+    """按函数签名智能解包并调用学生入口函数。
+
+    调用约定：
+    1. 若 case_input 为 {"args": [...], "kwargs": {...}} 包装字典（且目标函数参数不含
+       args/kwargs），按 args/kwargs 解包；
+    2. 若 case_input 为非空 dict 且其 keys 是目标函数命名参数集合的子集，按 fn(**case_input) 调用；
+       若为空 dict {} 且目标函数无位置参数，按 fn() 调用；否则按单参数 fn(case_input) 调用；
+    3. 若目标函数 required_args > 1（或仅含 *args）且 case_input 为 list/tuple，按 * 解包调用；
+    4. 其余情况（如单列表参数 merge_intervals(intervals)）一律按单参数 fn(case_input) 调用。
+    """
+    sig = inspect.signature(fn)
+    params = list(sig.parameters.values())
+    named_params = {
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    pos_params = [
+        p
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    required_pos = sum(1 for p in pos_params if p.default is inspect.Parameter.empty)
+    total_pos = len(pos_params)
+    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+
+    if isinstance(case_input, dict):
+        keys = set(case_input.keys())
+        if (
+            keys
+            and keys.issubset({"args", "kwargs"})
+            and not keys.issubset(named_params)
+            and isinstance(case_input.get("args", []), (list, tuple))
+            and isinstance(case_input.get("kwargs", {}), dict)
+        ):
+            return fn(*case_input.get("args", []), **case_input.get("kwargs", {}))
+        if keys and named_params and keys.issubset(named_params):
+            return fn(**case_input)
+        if not keys and total_pos == 0 and not has_varargs:
+            return fn()
+        return fn(case_input)
+
+    if isinstance(case_input, (list, tuple)):
+        if required_pos > 1 or (total_pos == 0 and has_varargs):
+            return fn(*case_input)
+        return fn(case_input)
+
+    return fn(case_input)
+
+
+def _run_python_cases(
+    solution_path: Path,
+    entry_name: str | None,
+    inputs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """执行 Python 函数模式测试用例集。"""
+    load_out = BoundedStringIO()
+    load_err = BoundedStringIO()
+    results: dict[str, dict[str, Any]] = {}
+
+    spec = importlib.util.spec_from_file_location("student_solution", str(solution_path))
+    if spec is None or spec.loader is None:
+        return {
+            "status": "runtime_error",
+            "results": {},
+            "load_error": f"ImportError: 无法加载源文件 {solution_path.name}",
+            "load_error_line": None,
+            "student_stdout": "",
+            "student_stderr": f"ImportError: 无法加载源文件 {solution_path.name}",
+        }
+
+    module = importlib.util.module_from_spec(spec)
+    try:
+        with contextlib.redirect_stdout(load_out), contextlib.redirect_stderr(load_err):
+            spec.loader.exec_module(module)
+        if os.getpid() != _RUNNER_PID:
+            os._exit(1)
+    except MemoryError:
+        os._exit(137)
+    except BaseException as top_exc:
+        if os.getpid() != _RUNNER_PID:
+            os._exit(1)
+        err_line = _extract_student_error_line(top_exc, solution_path)
+        err_msg = f"{type(top_exc).__name__}: {top_exc}"
+        return {
+            "status": "runtime_error",
+            "results": {},
+            "load_error": err_msg,
+            "load_error_line": err_line,
+            "student_stdout": load_out.getvalue_bounded(),
+            "student_stderr": (load_err.getvalue_bounded() + "\n" + err_msg).strip(),
+        }
+
+    if not entry_name:
+        return {
+            "status": "runtime_error",
+            "results": {},
+            "load_error": "ValueError: Python 函数模式未指定 entry_name",
+            "load_error_line": None,
+            "student_stdout": load_out.getvalue_bounded(),
+            "student_stderr": load_err.getvalue_bounded(),
+        }
+
+    fn = getattr(module, entry_name, None)
+    if fn is None or not callable(fn):
+        msg = f"AttributeError: 未找到可调用的入口函数 '{entry_name}'"
+        return {
+            "status": "runtime_error",
+            "results": {},
+            "load_error": msg,
+            "load_error_line": 1,
+            "student_stdout": load_out.getvalue_bounded(),
+            "student_stderr": (load_err.getvalue_bounded() + "\n" + msg).strip(),
+        }
+
+    has_error = False
+    for item in inputs:
+        cid = str(item["case_id"])
+        case_out = BoundedStringIO()
+        case_err = BoundedStringIO()
+        try:
+            with contextlib.redirect_stdout(case_out), contextlib.redirect_stderr(case_err):
+                raw_val = _invoke_student_function(fn, item.get("input"))
+            if os.getpid() != _RUNNER_PID:
+                os._exit(1)
+            results[cid] = {
+                "output": _to_json_safe(raw_val),
+                "actual_type": type(raw_val).__name__,
+                "error": None,
+                "line": None,
+                "stdout": case_out.getvalue_bounded(),
+                "stderr": case_err.getvalue_bounded(),
+            }
+        except MemoryError:
+            os._exit(137)
+        except BaseException as exc:
+            if os.getpid() != _RUNNER_PID:
+                os._exit(1)
+            has_error = True
+            err_line = _extract_student_error_line(exc, solution_path)
+            err_text = f"{type(exc).__name__}: {exc}"
+            results[cid] = {
+                "output": None,
+                "actual_type": None,
+                "error": _normalize_newlines(err_text)[:2000],
+                "line": err_line,
+                "stdout": case_out.getvalue_bounded(),
+                "stderr": case_err.getvalue_bounded(),
+            }
+
+    return {
+        "status": "runtime_error" if has_error else "ok",
+        "results": results,
+        "load_error": None,
+        "load_error_line": None,
+        "student_stdout": load_out.getvalue_bounded(),
+        "student_stderr": load_err.getvalue_bounded(),
+    }
+
+
+def _run_binary_bounded(
+    bin_path: str,
+    stdin_text: str,
+    timeout_sec: float = 2.0,
+    max_bytes: int = MAX_CAPTURE_CHARS,
+) -> tuple[int | None, str, str, bool]:
+    """运行编译产物 /build/a.out，限制单条耗时与 stdout/stderr 内存捕获上限（64 KB）。"""
+    proc = subprocess.Popen(
+        [bin_path],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    out_len = 0
+    err_len = 0
+
+    def _drain_pipe(pipe: Any, sink: list[bytes], is_out: bool) -> None:
+        nonlocal out_len, err_len
+        try:
+            while True:
+                chunk = pipe.read(8192)
+                if not chunk:
+                    break
+                cur = out_len if is_out else err_len
+                if cur < max_bytes:
+                    keep = chunk[: max_bytes - cur]
+                    sink.append(keep)
+                    if is_out:
+                        out_len += len(keep)
+                    else:
+                        err_len += len(keep)
+        finally:
+            with contextlib.suppress(OSError):
+                pipe.close()
+
+    t_out = threading.Thread(target=_drain_pipe, args=(proc.stdout, out_chunks, True), daemon=True)
+    t_err = threading.Thread(target=_drain_pipe, args=(proc.stderr, err_chunks, False), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    if proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_text.encode("utf-8", errors="replace"))
+        except BrokenPipeError:
+            pass
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=1.0)
+
+    t_out.join(timeout=1.0)
+    t_err.join(timeout=1.0)
+
+    out_str = _normalize_newlines(b"".join(out_chunks).decode("utf-8", errors="replace"))
+    err_str = _normalize_newlines(b"".join(err_chunks).decode("utf-8", errors="replace"))
+    return proc.returncode, out_str[:max_bytes], err_str[:max_bytes], timed_out
+
+
+def _map_clike_exit_error(returncode: int, err_txt: str) -> tuple[int, str]:
+    """将 C/C++ 子进程信号/退出码精确映射为友好中文诊断消息。"""
+    norm_code = (128 - returncode) if returncode < 0 else returncode
+    if norm_code in SIGNAL_HINTS:
+        return norm_code, SIGNAL_HINTS[norm_code]
+    detail = err_txt.strip()[:400]
+    if detail:
+        return norm_code, f"非零退出码 ({norm_code}): {detail}"
+    return norm_code, f"非零退出码 ({norm_code})"
+
+
+def _run_clike_cases(
+    solution_path: Path,
+    language: str,
+    inputs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """编译并执行 C11 / C++17 main() 标准输入输出模式测试用例集。"""
+    bin_path = "/build/a.out"
+    if language == "c":
+        compiler_cmd = [
+            "gcc",
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-fmax-errors=5",
+            str(solution_path),
+            "-o",
+            bin_path,
+            "-lm",
+        ]
+    else:
+        compiler_cmd = [
+            "g++",
+            "-std=c++17",
+            "-O2",
+            "-Wall",
+            "-fmax-errors=5",
+            str(solution_path),
+            "-o",
+            bin_path,
+        ]
+
+    try:
+        comp = subprocess.run(
+            compiler_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired:
+        msg = "编译超过 5s 时限（请排查宏展开炸弹或深层模板递归）"
+        return {
+            "status": "compile_error",
+            "exit_code": 1,
+            "results": {},
+            "compile_stderr": msg,
+            "student_stdout": "",
+            "student_stderr": msg,
+        }
+
+    comp_stderr = _normalize_newlines(comp.stderr or "")[:MAX_CAPTURE_CHARS]
+    if comp.returncode != 0:
+        return {
+            "status": "compile_error",
+            "exit_code": int(comp.returncode),
+            "results": {},
+            "compile_stderr": comp_stderr,
+            "student_stdout": "",
+            "student_stderr": comp_stderr,
+        }
+
+    results: dict[str, dict[str, Any]] = {}
+    has_runtime_error = False
+    saw_oom = False
+
+    for item in inputs:
+        cid = str(item["case_id"])
+        raw_input = item.get("input", "")
+        stdin_str = _normalize_newlines(raw_input if isinstance(raw_input, str) else str(raw_input))
+
+        rc, out_txt, err_txt, timed_out = _run_binary_bounded(
+            bin_path,
+            stdin_str,
+            timeout_sec=2.0,
+            max_bytes=MAX_CAPTURE_CHARS,
+        )
+        if timed_out:
+            has_runtime_error = True
+            results[cid] = {
+                "output": None,
+                "actual_type": None,
+                "error": "单条用例运行超过 2s 时限（请排查死循环或输入读取阻塞）",
+                "line": None,
+                "stdout": out_txt,
+                "stderr": err_txt,
+            }
+            continue
+
+        exit_rc = 0 if rc is None else int(rc)
+        if exit_rc != 0:
+            has_runtime_error = True
+            norm_code, hint = _map_clike_exit_error(exit_rc, err_txt)
+            if norm_code == 137:
+                saw_oom = True
+            results[cid] = {
+                "output": None,
+                "actual_type": None,
+                "error": hint,
+                "exit_code": norm_code,
+                "line": None,
+                "stdout": out_txt,
+                "stderr": err_txt,
+            }
+        else:
+            results[cid] = {
+                "output": out_txt,
+                "actual_type": "str",
+                "error": None,
+                "exit_code": 0,
+                "line": None,
+                "stdout": out_txt,
+                "stderr": err_txt,
+            }
+
+    if saw_oom:
+        status = "oom"
+    elif has_runtime_error:
+        status = "runtime_error"
+    else:
+        status = "ok"
+
+    return {
+        "status": status,
+        "results": results,
+        "compile_stderr": comp_stderr,
+        "student_stdout": "",
+        "student_stderr": comp_stderr,
+    }
+
+
+def main() -> None:
+    if len(sys.argv) < 3:
+        sys.__stderr__.write("Usage: python3 /runner/exec_runner.py <source_file> <cases_json>\n")
+        sys.exit(2)
+
+    solution_path = Path(sys.argv[1]).resolve()
+    cases_path = Path(sys.argv[2]).resolve()
+
+    payload = json.loads(cases_path.read_text(encoding="utf-8"))
+    language = str(payload.get("language", "python")).lower()
+    entry_name = payload.get("entry_name")
+    inputs: list[dict[str, Any]] = list(payload.get("inputs", []))
+
+    if language in ("c", "cpp"):
+        envelope = _run_clike_cases(solution_path, language, inputs)
+    else:
+        envelope = _run_python_cases(solution_path, entry_name, inputs)
+
+    if os.getpid() != _RUNNER_PID:
+        os._exit(1)
+
+    serialized = json.dumps(envelope, ensure_ascii=False, allow_nan=False)
+    out_stream = _REAL_STDOUT or sys.__stdout__
+    out_stream.write(f"\n{SENTINEL_START}\n{serialized}\n{SENTINEL_END}\n")
+    out_stream.flush()
+
+
+if __name__ == "__main__":
+    main()

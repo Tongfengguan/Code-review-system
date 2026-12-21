@@ -4,8 +4,7 @@
 
 ## 当前阻塞项 (BLOCKERS)
 
-1. **Docker Desktop 尚未启动**：`sandbox/Dockerfile` 与 `docker-compose.yml` 已编写完毕，但下次定时运行进入 **Wave 1（沙箱构建跑测 & PostgreSQL 16 建库迁移）** 前，请先在宿主机启动 **Docker Desktop**（下一轮总控启动时将自动补跑 `docker build -t educode-sandbox:alpine ./sandbox` 与 `docker compose up -d`）。
-   - *注：`Code review system/.env` 已就绪并配置 `LLM_API_KEY`（已被 `.gitignore` 忽略保护）。*
+- 当前无外部阻塞项（Docker Desktop、`educode-sandbox:alpine` 只读沙箱镜像、PostgreSQL 16 容器 `educode-postgres16` 及本地 `.env` 均已连通就绪）。
 
 ---
 
@@ -17,17 +16,17 @@
 - [x] `backend/pyproject.toml` 与 `.venv` 虚拟环境依赖安装
 - [x] `frontend/package.json`、Vite `/api` 不缓冲 SSE 代理配置与 `npm install`
 - [x] 核心契约冻结：`backend/review_engine/schemas.py`、`backend/app/schemas/`、`frontend/src/types/api.ts` 及 L1/L2 边界单元测试（`tests/test_schemas.py`，49 passed）
-- [ ] **待 Docker Desktop 启动后首步自动补跑**：构建并冒烟验证 `educode-sandbox:alpine` 镜像（`docker build -t educode-sandbox:alpine ./sandbox`）
+- [x] 构建并冒烟验证 `educode-sandbox:alpine` 镜像（含 `/runner/exec_runner.py` 只读层打包）与 `educode-postgres16` 容器编排启动
 
-### Wave 1：四轨零冲突并行开发（对应 Phase 1~5 解耦模块）— **【下一轮待执行】**
-- [ ] **Track A（沙箱与题库样本）**：`sandbox/exec_runner.py`、`backend/review_engine/sandbox_runner.py`、`datasets/seed_assignments.json`、`datasets/eval_20_samples.jsonl`、`SEC-01`~`SEC-06` 安全基线测试
-- [ ] **Track B（AI 护栏与客户端）**：`truncator.py`、`guardrails.py`（双语防泄露扫描器 + 安全模板）、真实 DeepSeek `llm_client.py` 及确定性单测
-- [ ] **Track C（5 表数据库与 12 个常规 API）**：5 表 ORM + 3 个部分唯一索引、Alembic 异步迁移、`pwdlib`+JWT、种子导入脚本、12 个非 SSE 接口与测试
-- [ ] **Track D（前端底座与双端页面）**：`http.ts`、`sseClient.ts`、Pinia/Router、按需懒加载 Monaco + `MonacoAnnotationBridge`、`markdown-it`+`DOMPurify`、双端 5 大核心页面 + 单题学情统计子页
+### Wave 1：四轨零冲突并行开发（对应 Phase 1~5 解耦模块）— **【已完成】**
+- [x] **Track A（沙箱与题库样本）**：`sandbox/exec_runner.py`、`backend/review_engine/sandbox_runner.py`、`datasets/seed_assignments.json`（4 道 Python/C/C++ 课程作业）、`datasets/eval_20_samples.jsonl`（20 份对比评测样本）、`SEC-01`~`SEC-06` 安全基线测试（24 passed，容器 0 残留）
+- [x] **Track B（AI 护栏与客户端）**：`truncator.py`（头 600 + 尾 450 截断）、`guardrails.py`（L1 解析 + `ASTLeakageScanner` / `CLikeLeakageScanner` 双语防泄露扫描器 + 安全模板替换）、真实 DeepSeek `llm_client.py` 及确定性单测（38 passed）
+- [x] **Track C（5 表数据库与常规 API）**：5 表 ORM + 3 个部分唯一索引、Alembic 异步迁移、`pwdlib`+JWT、幂等种子导入脚本 `seed_db.py`、13 个非 SSE/非 dry-run 常规 REST 接口与隔离库集成测试（5 passed）
+- [x] **Track D（前端底座与双端页面）**：`http.ts`、`sseClient.ts`、Pinia/Router、按需懒加载 Monaco + `MonacoAnnotationBridge`、`markdown-it`+`DOMPurify`、师生双端 5 大核心页面 + 单题学情统计子页（`vue-tsc` 0 errors，`vite build` 通过）
 
-### Wave 2：4 步流水线总装与两段短事务流式接口（对应 Phase 2~3 收口）
+### Wave 2：4 步流水线总装与两段短事务流式接口（对应 Phase 2~3 收口）— **【下一轮待执行】**
 - [ ] `static_analyzer.py`（Python `ast+ruff` + 容器内 C/C++ `-fsyntax-only`）与 `pipeline.py` 4 步单向流水线总装 + 真实 DeepSeek 冒烟验证
-- [ ] `dry-run`（0 LLM）与两段短事务 POST-SSE（流式期 0 DB 连接、15s 心跳、`SELECT ... FOR UPDATE` 置 `superseded`、3 分钟僵尸态巡检）+ `FN-01`~`FN-08`
+- [ ] `dry-run`（0 LLM）与两段短事务 POST-SSE（前置限流防 200 后无法返 429、流式期 0 DB 连接、15s 心跳、`SELECT ... FOR UPDATE` 置 `superseded` 并 `flush()`、3 分钟 UTC 僵尸态巡检）+ `FN-01`~`FN-08`
 
 ### Wave 3：双端全链路联调与 20 份轻量对比评测收口（对应 Phase 5~6）
 - [ ] 前后端全链路回归（`FN-01`~`FN-08` + `SEC-01`~`SEC-06` + 沙箱容器 0 残留 + 前端构建）
@@ -37,6 +36,22 @@
 
 ## 历史运行记录
 
+### 2026-12-20（第二轮 · Wave 1 四轨并行收口）
+- **完成内容**：
+  - 完成 `educode-sandbox:alpine` 镜像首次构建及 `/runner/exec_runner.py` 只读层集成，启动 PostgreSQL 16 容器 `educode-postgres16` 并完成 `0001_initial_5_tables` 迁移与 4 名演示用户 + 4 道课程题库幂等种子落库。
+  - **Track A**：实现双语言容器内只读执行器 `sandbox/exec_runner.py` 与宿主机加固调度器 `backend/review_engine/sandbox_runner.py`（全 `asyncio.to_thread` 非阻塞包装、物理剥离 `expected`、隐藏用例强制 `[HIDDEN_CASE_REDACTED]`、Python `bool`/`int` 严格断言、UTC 孤儿容器清理），建成 `datasets/seed_assignments.json` 与 `datasets/eval_20_samples.jsonl`。
+  - **Track B**：实现 `truncator.py`、`guardrails.py`（`parse_l1_errors`、`ASTLeakageScanner`、`CLikeLeakageScanner`、`sanitize_with_safe_template`）与面向真实 DeepSeek API 的 `llm_client.py`（`max_retries=0` + 外层 Full Jitter 指数退避）。
+  - **Track C**：落地 5 张核心物理表 ORM（含 `submissions` 3 个部分唯一索引与 `review_reports` GIN 索引）、`pwdlib`+PyJWT 双角色鉴权、`seed_db.py` 以及除 `dry-run` 与 `POST-SSE` 外的全部 13 个常规 REST 接口。
+  - **Track D**：对齐 `原型预览/*.html` 落地 Element Plus 紧凑主题、`http.ts`、原生 `sseClient.ts`、安全 Markdown 渲染、懒加载 `MonacoAnnotationBridge`、`VersionDiffModal` 以及师生双端 5 大核心页面 + 单题学情统计子页。
+- **验收门禁结果**：
+  - `ruff check . ..\tests ..\sandbox\exec_runner.py`：`All checks passed!`
+  - `alembic upgrade head` & `python -m app.scripts.seed_db`：迁移与种子幂等写入成功
+  - `pytest -m "not live_llm"`：`116 passed in 34.59s`（含 `SEC-01`~`SEC-06`、题库真值校验、双语护栏单测、5 表部分唯一索引与 13 接口集成测试）
+  - `docker ps -a -f label=educode.sandbox=true`：残留容器数为 `0`
+  - `npx vue-tsc --noEmit`：0 errors
+  - `npm run build`：`✓ 2621 modules transformed` 构建通过（Monaco 路由级懒加载分包生效）
+- **下一步计划**：下一轮定时唤醒执行 **Wave 2**，分两步完成 `static_analyzer.py` + `pipeline.py` 4 步流水线总装（含真实 DeepSeek 冒烟）以及 `dry-run` + 两段短事务 POST-SSE 流式接口（跑通 `FN-01`~`FN-08`）。
+
 ### 2026-12-15（试跑首轮 · Wave 0）
 - **完成内容**：初始化 Monorepo 骨架、`.env.example`、`docker-compose.yml`、`sandbox/Dockerfile`；安装前后端依赖；冻结 `backend/review_engine/schemas.py`、`backend/app/schemas/` 与 `frontend/src/types/api.ts`。
 - **验收门禁结果**：
@@ -44,4 +59,4 @@
   - `pytest`：`49 passed`
   - `npx vue-tsc --noEmit`：0 errors
   - `npm run build`：构建通过
-- **下一步计划**：启动 Docker Desktop 后，下一轮先补跑 `educode-sandbox:alpine` 镜像构建冒烟，随即并行推进 Wave 1 四轨开发（即使 Docker 未开，Track B 与 Track D 也可先行无阻塞推进）。
+- **下一步计划**：启动 Docker Desktop 后，下一轮先补跑 `educode-sandbox:alpine` 镜像构建冒烟，随即并行推进 Wave 1 四轨开发。

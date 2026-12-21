@@ -1,0 +1,543 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import type { UserRole } from "@/types/api";
+import { ApiHttpError } from "@/api/http";
+import { useAuthStore } from "@/stores/auth";
+
+const router = useRouter();
+const route = useRoute();
+const authStore = useAuthStore();
+
+const activeRole = ref<UserRole>("student");
+const username = ref<string>("2023300057");
+const password = ref<string>("123456");
+const showPassword = ref<boolean>(false);
+const rememberMe = ref<boolean>(true);
+const capsLockOn = ref<boolean>(false);
+const submitting = ref<boolean>(false);
+const errorMessage = ref<string>("");
+
+const accountInputRef = ref<HTMLInputElement | null>(null);
+const passwordInputRef = ref<HTMLInputElement | null>(null);
+
+const accountLabel = computed<string>(() =>
+  activeRole.value === "student" ? "学生学号" : "教师工号"
+);
+
+const accountPlaceholder = computed<string>(() =>
+  activeRole.value === "student" ? "请输入 10 位学号" : "请输入教师工号"
+);
+
+const submitButtonText = computed<string>(() => {
+  if (submitting.value) return "正在验证身份...";
+  return activeRole.value === "student" ? "进入学生题库" : "进入教师工作台";
+});
+
+function switchRole(nextRole: UserRole): void {
+  activeRole.value = nextRole;
+  if (nextRole === "teacher" && username.value === "2023300057") {
+    username.value = "T2018042";
+  } else if (nextRole === "student" && username.value === "T2018042") {
+    username.value = "2023300057";
+  }
+  errorMessage.value = "";
+}
+
+function clearAccount(): void {
+  username.value = "";
+  errorMessage.value = "";
+  accountInputRef.value?.focus();
+}
+
+function togglePasswordVisibility(): void {
+  showPassword.value = !showPassword.value;
+  passwordInputRef.value?.focus();
+}
+
+function handlePasswordKeyEvent(event: KeyboardEvent): void {
+  if (typeof event.getModifierState === "function") {
+    capsLockOn.value = event.getModifierState("CapsLock");
+  }
+}
+
+function clearAlert(): void {
+  if (errorMessage.value) {
+    errorMessage.value = "";
+  }
+}
+
+function quickFillDemo(demoRole: UserRole): void {
+  activeRole.value = demoRole;
+  username.value = demoRole === "student" ? "2023300057" : "T2018042";
+  password.value = "123456";
+  errorMessage.value = "";
+}
+
+async function quickEnterDemo(demoRole: UserRole): Promise<void> {
+  quickFillDemo(demoRole);
+  await handleLoginSubmit();
+}
+
+async function handleLoginSubmit(): Promise<void> {
+  if (submitting.value) return;
+
+  const trimmedUsername = username.value.trim();
+  const trimmedPassword = password.value.trim();
+
+  if (!trimmedUsername) {
+    errorMessage.value = "请输入学号或教师工号";
+    accountInputRef.value?.focus();
+    return;
+  }
+  if (!trimmedPassword) {
+    errorMessage.value = "请输入登录密码";
+    passwordInputRef.value?.focus();
+    return;
+  }
+
+  submitting.value = true;
+  errorMessage.value = "";
+
+  try {
+    const profile = await authStore.login(
+      {
+        username: trimmedUsername,
+        password: trimmedPassword,
+      },
+      rememberMe.value
+    );
+
+    const redirectQuery =
+      typeof route.query.redirect === "string" ? route.query.redirect : "";
+
+    if (
+      redirectQuery &&
+      ((profile.role === "teacher" && redirectQuery.startsWith("/teacher")) ||
+        (profile.role === "student" && !redirectQuery.startsWith("/teacher")))
+    ) {
+      await router.replace(redirectQuery);
+    } else {
+      await router.replace(authStore.getHomePathForRole(profile.role));
+    }
+  } catch (err: unknown) {
+    errorMessage.value =
+      err instanceof ApiHttpError
+        ? err.detail
+        : "无法连接后端鉴权服务，请确认后端已启动（127.0.0.1:8000）";
+  } finally {
+    submitting.value = false;
+  }
+}
+</script>
+
+<template>
+  <div class="login-page-wrap">
+    <main class="login-card">
+      <div class="brand">
+        <div class="logo">&lt;/&gt;</div>
+        <h1>EduCode 代码作业平台</h1>
+        <p>《数据结构与程序设计实践》课程系统</p>
+      </div>
+
+      <div class="role-switch" role="tablist">
+        <button
+          type="button"
+          class="role-btn"
+          :class="{ active: activeRole === 'student' }"
+          @click="switchRole('student')"
+        >
+          我是学生
+        </button>
+        <button
+          type="button"
+          class="role-btn"
+          :class="{ active: activeRole === 'teacher' }"
+          @click="switchRole('teacher')"
+        >
+          我是教师
+        </button>
+      </div>
+
+      <div v-if="errorMessage" class="alert-msg err" role="alert">
+        {{ errorMessage }}
+      </div>
+
+      <form @submit.prevent="handleLoginSubmit">
+        <div class="field">
+          <label for="educode-account">
+            <span>{{ accountLabel }}</span>
+          </label>
+          <div class="input-box">
+            <input
+              id="educode-account"
+              ref="accountInputRef"
+              v-model="username"
+              type="text"
+              :placeholder="accountPlaceholder"
+              autocomplete="username"
+              @input="clearAlert"
+            />
+            <button
+              v-if="username.length > 0"
+              type="button"
+              class="input-action"
+              title="清空账号"
+              @click="clearAccount"
+            >
+              清空
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="educode-password">
+            <span>登录密码</span>
+            <span v-show="capsLockOn" class="caps-tip">⇪ 大写锁定已开启</span>
+          </label>
+          <div class="input-box">
+            <input
+              id="educode-password"
+              ref="passwordInputRef"
+              v-model="password"
+              :type="showPassword ? 'text' : 'password'"
+              placeholder="请输入登录密码"
+              autocomplete="current-password"
+              @input="clearAlert"
+              @keydown="handlePasswordKeyEvent"
+              @keyup="handlePasswordKeyEvent"
+            />
+            <button
+              type="button"
+              class="input-action"
+              @click="togglePasswordVisibility"
+            >
+              {{ showPassword ? "隐藏" : "显示" }}
+            </button>
+          </div>
+        </div>
+
+        <div class="aux-row">
+          <label class="remember-lbl">
+            <input v-model="rememberMe" type="checkbox" />
+            <span>记住登录状态</span>
+          </label>
+          <span class="forgot-hint">忘记密码请联系任课教师</span>
+        </div>
+
+        <button type="submit" class="submit-btn" :disabled="submitting">
+          {{ submitButtonText }}
+        </button>
+      </form>
+
+      <div class="demo-section">
+        <div class="demo-caption">
+          <span>体验账号（单击自动填入，双击直接登录进入）</span>
+        </div>
+        <div class="demo-cards">
+          <button
+            type="button"
+            class="demo-card"
+            :class="{ selected: activeRole === 'student' && username === '2023300057' }"
+            @click="quickFillDemo('student')"
+            @dblclick="quickEnterDemo('student')"
+          >
+            <div class="dc-title">学生 · 郑俊杰</div>
+            <div class="dc-sub">2023300057 / 123456</div>
+          </button>
+          <button
+            type="button"
+            class="demo-card"
+            :class="{ selected: activeRole === 'teacher' && username === 'T2018042' }"
+            @click="quickFillDemo('teacher')"
+            @dblclick="quickEnterDemo('teacher')"
+          >
+            <div class="dc-title">教师 · 戴伟敏</div>
+            <div class="dc-sub">T2018042 / 123456</div>
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <div class="foot-note">支持 Python 3 / C 11 / C++ 17 在线练习与智能辅导</div>
+  </div>
+</template>
+
+<style scoped>
+.login-page-wrap {
+  min-height: 100vh;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.login-card {
+  width: 404px;
+  max-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 36px 34px 30px;
+  box-shadow:
+    0 10px 30px -10px rgba(15, 23, 42, 0.08),
+    0 2px 8px rgba(15, 23, 42, 0.03);
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-bottom: 26px;
+}
+
+.logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: var(--primary);
+  color: #ffffff;
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  margin-bottom: 12px;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+}
+
+.brand h1 {
+  margin: 0 0 5px;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.brand p {
+  margin: 0;
+  font-size: 13.5px;
+  color: #475569;
+}
+
+.role-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--subtle);
+  padding: 4px;
+  border-radius: 10px;
+  margin-bottom: 20px;
+}
+
+.role-btn {
+  border: none;
+  background: transparent;
+  height: 36px;
+  border-radius: 7px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.role-btn:hover {
+  color: var(--text);
+}
+
+.role-btn.active {
+  background: var(--surface);
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.alert-msg {
+  font-size: 13px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+}
+
+.alert-msg.err {
+  background: var(--red-soft);
+  color: #dc2626;
+  border: 1px solid #fecaca;
+}
+
+.field {
+  margin-bottom: 16px;
+}
+
+.field label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 7px;
+}
+
+.caps-tip {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--amber-text);
+}
+
+.input-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input-box input {
+  width: 100%;
+  height: 42px;
+  padding: 0 52px 0 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--surface);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.input-box input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.input-action {
+  position: absolute;
+  right: 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.input-action:hover {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.aux-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 2px 0 18px;
+  font-size: 13px;
+  color: #475569;
+}
+
+.remember-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.remember-lbl input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.forgot-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.submit-btn {
+  width: 100%;
+  height: 42px;
+  border: none;
+  border-radius: 9px;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 14.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    transform 0.06s;
+}
+
+.submit-btn:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.submit-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.submit-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.demo-section {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.demo-caption {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
+.demo-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.demo-card {
+  text-align: left;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  border-radius: 9px;
+  padding: 9px 11px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.demo-card:hover,
+.demo-card.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.dc-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+
+.dc-sub {
+  font-size: 11.8px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.foot-note {
+  margin-top: 20px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+</style>

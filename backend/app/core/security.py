@@ -1,0 +1,146 @@
+"""基于 pwdlib (Argon2/Bcrypt) 与 PyJWT 的双角色认证鉴权模块。"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
+from uuid import UUID
+
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pwdlib import PasswordHash
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import get_db_session
+from app.models.user import User
+from app.schemas.enums import UserRole
+
+password_hasher = PasswordHash.recommended()
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def hash_password(password: str) -> str:
+    """使用 pwdlib 推荐算法（Argon2）对明文密码进行加盐哈希。"""
+    return password_hasher.hash(password)
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """校验明文密码与密码哈希是否匹配。"""
+    try:
+        return password_hasher.verify(plain_password, hashed_password)
+    except Exception:
+        return False
+
+
+def create_access_token(
+    user_id: UUID | str,
+    role: UserRole | str,
+    expires_delta: timedelta | None = None,
+) -> tuple[str, int]:
+    """签发包含 sub (user.id)、role、exp 的 JWT Bearer Token，返回 (token, expires_in_sec)。"""
+    now = datetime.now(UTC)
+    delta = (
+        expires_delta
+        if expires_delta is not None
+        else timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES)
+    )
+    expire_at = now + delta
+    role_val = role.value if isinstance(role, UserRole) else str(role)
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "role": role_val,
+        "iat": int(now.timestamp()),
+        "exp": int(expire_at.timestamp()),
+    }
+    encoded = jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+    return encoded, int(delta.total_seconds())
+
+
+def decode_access_token(token: str) -> dict[str, Any]:
+    """解析并校验 JWT Token，失败统一抛出 401 HTTPException。"""
+    try:
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        if not isinstance(payload, dict) or "sub" not in payload or "role" not in payload:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="无效的认证令牌载荷",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return payload
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录凭证已过期，请重新登录",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的认证令牌",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+
+async def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> User:
+    """校验 Bearer Token 并加载当前登录用户实体。"""
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="未提供有效的 Bearer 认证令牌",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    payload = decode_access_token(credentials.credentials)
+    try:
+        user_uuid = UUID(str(payload["sub"]))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="认证令牌用户标识格式非法",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    stmt = select(User).where(User.id == user_uuid)
+    result = await db.execute(stmt)
+    user = result.scalar_one_or_none()
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="当前认证用户不存在或已被移除",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+async def get_current_student(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """强制要求当前用户角色为 student，非学生角色一律返回 403 Forbidden。"""
+    if current_user.role != UserRole.STUDENT.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：该接口仅允许学生角色访问",
+        )
+    return current_user
+
+
+async def get_current_teacher(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """强制要求当前用户角色为 teacher，非教师角色一律返回 403 Forbidden。"""
+    if current_user.role != UserRole.TEACHER.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：该接口仅允许教师角色访问",
+        )
+    return current_user

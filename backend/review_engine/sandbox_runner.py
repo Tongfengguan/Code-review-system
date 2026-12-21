@@ -1,0 +1,896 @@
+"""宿主机单容器加固 Docker 沙箱调度器、外置断言与隐藏用例脱敏模块（Step 2）。
+
+模块边界红线：本模块严禁导入 fastapi、sqlalchemy 或 app 下任何模块。
+安全红线：
+1. 容器运行强制 network_mode="none"、cap_drop=["ALL"]、no-new-privileges、read_only=True、
+   user="1000:1000"、pids_limit=64、mem_limit="256m"、memswap_limit="256m"、nano_cpus=500_000_000。
+2. 严禁向容器透传宿主机 os.environ（绝不泄露 LLM_API_KEY / JWT_SECRET / DATABASE_URL）。
+3. 所有 docker-py 同步 SDK 调用 100% 通过 asyncio.to_thread() 异步非阻塞包装，受全局信号量保护。
+4. 写入容器的 cases.json 通过 StrippedCaseInput (extra="forbid") 物理剥离全部 expected 真值；
+   隐藏用例在返回结果中强制脱敏为 [HIDDEN_CASE_REDACTED]。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import math
+import os
+import re
+import shutil
+import tempfile
+import time
+import uuid
+import weakref
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import docker
+from docker.errors import APIError, NotFound
+
+from review_engine.schemas import (
+    HIDDEN_CASE_REDACTED,
+    SENTINEL_END,
+    SENTINEL_START,
+    CaseExecutionResult,
+    ContainerInputEnvelope,
+    EntrySignatureSpec,
+    PathTraversalError,
+    ProgrammingLanguage,
+    SandboxRunResult,
+    SandboxStatus,
+    SandboxTestCaseSpec,
+    StrippedCaseInput,
+)
+
+SANDBOX_IMAGE = os.getenv("EDUCODE_SANDBOX_IMAGE", "educode-sandbox:alpine")
+MAX_OUTPUT_CHARS = 65536
+SANDBOX_CONCURRENCY_LIMIT = max(1, int(os.getenv("SANDBOX_CONCURRENCY_LIMIT", "4")))
+SANDBOX_CONCURRENCY_SEM = asyncio.Semaphore(SANDBOX_CONCURRENCY_LIMIT)
+
+__all__ = [
+    "MAX_OUTPUT_CHARS",
+    "RawContainerExecResult",
+    "SANDBOX_CONCURRENCY_LIMIT",
+    "SANDBOX_CONCURRENCY_SEM",
+    "SANDBOX_IMAGE",
+    "build_hardened_container_kwargs",
+    "cleanup_orphan_containers",
+    "execute_in_hardened_container",
+    "get_runtime_dir",
+    "run_command_on_source_in_sandbox",
+    "run_tests_in_sandbox",
+    "validate_safe_filename",
+]
+
+_LOOP_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+_DOCKER_CLIENT: docker.DockerClient | None = None
+
+_SENTINEL_RE = re.compile(
+    rf"{re.escape(SENTINEL_START)}\s*\n(.*?)\n{re.escape(SENTINEL_END)}",
+    re.DOTALL,
+)
+_ISO_NANO_RE = re.compile(r"\.(\d{6})\d+")
+
+
+@dataclass(frozen=True, slots=True)
+class RawContainerExecResult:
+    """通用加固容器单次执行原始结果（可供 C/C++ 容器化 -fsyntax-only 静态检查复用）。"""
+
+    run_id: str
+    timed_out: bool
+    oom_killed: bool
+    exit_code: int
+    duration_ms: int
+    stdout: str
+    stderr: str
+
+
+def get_runtime_dir() -> Path:
+    """获取跨平台宿主机沙箱临时运行根目录（优先读取 EDUCODE_RUNTIME_DIR 环境变量）。"""
+    configured = os.getenv("EDUCODE_RUNTIME_DIR", "").strip()
+    base = Path(configured) if configured else (Path(tempfile.gettempdir()) / "educode_runtime")
+    return base.resolve()
+
+
+def _normalize_newlines(text: str) -> str:
+    """统一将 Windows CRLF / CR 换行符归一化为 LF (\n)。"""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _get_sandbox_semaphore() -> asyncio.Semaphore:
+    """按当前运行事件循环获取沙箱并发信号量，兼容生产单循环与 pytest 多事件循环。"""
+    loop = asyncio.get_running_loop()
+    sem = _LOOP_SEMAPHORES.get(loop)
+    if sem is None:
+        limit = max(1, int(os.getenv("SANDBOX_CONCURRENCY_LIMIT", str(SANDBOX_CONCURRENCY_LIMIT))))
+        sem = asyncio.Semaphore(limit)
+        _LOOP_SEMAPHORES[loop] = sem
+    return sem
+
+
+async def _get_docker_client() -> docker.DockerClient:
+    """懒加载并缓存 docker-py 客户端（通过 asyncio.to_thread 避免阻塞事件循环）。"""
+    global _DOCKER_CLIENT
+    if _DOCKER_CLIENT is None:
+        _DOCKER_CLIENT = await asyncio.to_thread(docker.from_env)
+    return _DOCKER_CLIENT
+
+
+def validate_safe_filename(filename: str) -> str:
+    """校验源码文件名不含任何目录分隔符或路径穿越特征。"""
+    cleaned = filename.strip()
+    if (
+        not cleaned
+        or cleaned in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or ".." in filename
+        or ":" in filename
+        or "\x00" in filename
+    ):
+        raise PathTraversalError(f"ERR_PATH_TRAVERSAL: 非法源码文件名 {filename!r}")
+    return cleaned
+
+
+_validate_safe_filename = validate_safe_filename
+
+
+def _safe_prepare_files(
+    source_code: str,
+    filename: str,
+    active_cases: Sequence[SandboxTestCaseSpec],
+    language: ProgrammingLanguage,
+    entry_name: str | None,
+    runtime_dir: Path | None = None,
+) -> tuple[str, Path, Path, Path]:
+    """在宿主机安全准备隔离运行目录、只读源码文件与物理剥离 expected 后的 cases.json。
+
+    返回 (run_id, run_dir, src_file, cases_file)，所有写入强制 UTF-8 + LF 且立即关闭文件句柄。
+    """
+    safe_name = _validate_safe_filename(filename)
+    runtime_root = (runtime_dir or get_runtime_dir()).resolve()
+    runtime_root.mkdir(parents=True, exist_ok=True)
+
+    run_id = uuid.uuid4().hex
+    run_dir = (runtime_root / f"run_{run_id}").resolve()
+    work_dir = (run_dir / "workspace").resolve()
+    input_dir = (run_dir / "input").resolve()
+    src_file = (work_dir / safe_name).resolve()
+    cases_file = (input_dir / "cases.json").resolve()
+
+    if (
+        not run_dir.is_relative_to(runtime_root)
+        or not work_dir.is_relative_to(run_dir)
+        or not src_file.is_relative_to(work_dir)
+        or src_file.parent != work_dir
+        or not cases_file.is_relative_to(run_dir)
+    ):
+        raise PathTraversalError("ERR_PATH_TRAVERSAL: 临时挂载文件路径越界")
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    input_dir.mkdir(parents=True, exist_ok=True)
+
+    # 关键物理防作弊：通过 StrippedCaseInput (extra="forbid") 彻底剥离 expected 真值
+    stripped_inputs = [
+        StrippedCaseInput(case_id=c.case_id, input=c.input)
+        for c in active_cases
+    ]
+    envelope = ContainerInputEnvelope(
+        language=language,
+        entry_name=entry_name,
+        inputs=stripped_inputs,
+    )
+
+    normalized_source = _normalize_newlines(source_code)
+    with open(src_file, "w", encoding="utf-8", newline="\n") as src_fh:
+        src_fh.write(normalized_source)
+
+    with open(cases_file, "w", encoding="utf-8", newline="\n") as cases_fh:
+        cases_fh.write(envelope.model_dump_json())
+
+    # 确保非特权容器用户 1000:1000 对宿主机只读挂载文件具备可读权限
+    with contextlib.suppress(OSError):
+        os.chmod(src_file, 0o644)
+        os.chmod(cases_file, 0o644)
+
+    return run_id, run_dir, src_file, cases_file
+
+
+def build_hardened_container_kwargs(
+    *,
+    command: list[str],
+    volumes: dict[str, dict[str, str]],
+    language: ProgrammingLanguage,
+    run_id: str,
+    image: str = SANDBOX_IMAGE,
+) -> dict[str, Any]:
+    """构造不可妥协的单容器安全加固参数字典（严禁注入宿主机环境变量）。"""
+    tmpfs_mounts: dict[str, str] = {
+        "/tmp": "rw,noexec,nosuid,nodev,size=32m",
+    }
+    if language in ("c", "cpp"):
+        tmpfs_mounts["/build"] = "rw,exec,nosuid,nodev,size=32m,uid=1000,gid=1000"
+
+    return {
+        "image": image,
+        "command": command,
+        "network_mode": "none",
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "read_only": True,
+        "user": "1000:1000",
+        "pids_limit": 64,
+        "mem_limit": "256m",
+        "memswap_limit": "256m",
+        "nano_cpus": 500_000_000,
+        "tmpfs": tmpfs_mounts,
+        "volumes": volumes,
+        "environment": {},
+        "labels": {
+            "educode.sandbox": "true",
+            "educode.run_id": run_id,
+        },
+        "detach": True,
+    }
+
+
+async def _force_remove_container(container: Any) -> None:
+    """无条件强制销毁沙箱容器，对瞬态冲突做极短退避重试以确保 0 容器残留。"""
+    for attempt in range(3):
+        try:
+            await asyncio.to_thread(container.remove, force=True)
+            return
+        except NotFound:
+            return
+        except APIError:
+            if attempt < 2:
+                await asyncio.sleep(0.1)
+
+
+async def execute_in_hardened_container(
+    command: list[str],
+    volumes: dict[str, dict[str, str]],
+    *,
+    language: ProgrammingLanguage = "python",
+    timeout_sec: float = 5.0,
+    run_id: str | None = None,
+    image: str = SANDBOX_IMAGE,
+) -> RawContainerExecResult:
+    """在加固单容器中异步非阻塞执行命令，start() 后开始挂钟计时并在 finally 无条件销毁容器。"""
+    actual_run_id = run_id or uuid.uuid4().hex
+    create_kwargs = build_hardened_container_kwargs(
+        command=command,
+        volumes=volumes,
+        language=language,
+        run_id=actual_run_id,
+        image=image,
+    )
+
+    sem = _get_sandbox_semaphore()
+    async with sem:
+        client = await _get_docker_client()
+        container = None
+        try:
+            container = await asyncio.to_thread(client.containers.create, **create_kwargs)
+            await asyncio.to_thread(container.start)
+
+            # 严格在 container.start() 完成后开始挂钟超时计时，消除 Windows 跨盘挂载启动抖动
+            t0 = time.perf_counter()
+            try:
+                wait_res = await asyncio.wait_for(
+                    asyncio.to_thread(container.wait),
+                    timeout=float(timeout_sec),
+                )
+                duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                exit_code = int(wait_res.get("StatusCode", -1))
+            except TimeoutError:
+                duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                with contextlib.suppress(NotFound, APIError):
+                    await asyncio.to_thread(container.kill)
+                timeout_err = (
+                    f"代码执行超过 {timeout_sec}s 时限触发挂钟强杀（请排查死循环或阻塞等待）"
+                )
+                return RawContainerExecResult(
+                    run_id=actual_run_id,
+                    timed_out=True,
+                    oom_killed=False,
+                    exit_code=-1,
+                    duration_ms=duration_ms,
+                    stdout="",
+                    stderr=timeout_err,
+                )
+
+            oom_killed = exit_code == 137
+            if not oom_killed:
+                with contextlib.suppress(NotFound, APIError):
+                    await asyncio.to_thread(container.reload)
+                    state = container.attrs.get("State", {})
+                    if isinstance(state, dict) and state.get("OOMKilled"):
+                        oom_killed = True
+
+            raw_stdout: bytes = await asyncio.to_thread(container.logs, stdout=True, stderr=False)
+            raw_stderr: bytes = await asyncio.to_thread(container.logs, stdout=False, stderr=True)
+            stdout_str = _normalize_newlines(raw_stdout.decode("utf-8", errors="replace"))
+            stderr_str = _normalize_newlines(raw_stderr.decode("utf-8", errors="replace"))
+
+            return RawContainerExecResult(
+                run_id=actual_run_id,
+                timed_out=False,
+                oom_killed=oom_killed,
+                exit_code=exit_code,
+                duration_ms=duration_ms,
+                stdout=stdout_str,
+                stderr=stderr_str,
+            )
+        finally:
+            if container is not None:
+                await _force_remove_container(container)
+
+
+async def run_command_on_source_in_sandbox(
+    source_code: str,
+    filename: str,
+    command: list[str],
+    *,
+    language: ProgrammingLanguage = "c",
+    timeout_sec: float = 5.0,
+    run_id: str | None = None,
+    runtime_dir: Path | None = None,
+    image: str = SANDBOX_IMAGE,
+) -> RawContainerExecResult:
+    """将单份学生源码以只读 UTF-8+LF 挂载至 /workspace/<filename> 并在加固容器内执行命令。
+
+    专供 C/C++ 容器化 -fsyntax-only 编译语法检查等零宿主执行场景复用同一套安全限额与信号量。
+    """
+    safe_name = validate_safe_filename(filename)
+    runtime_root = (runtime_dir or get_runtime_dir()).resolve()
+    runtime_root.mkdir(parents=True, exist_ok=True)
+
+    actual_run_id = run_id or uuid.uuid4().hex
+    run_dir = (runtime_root / f"syntax_{actual_run_id}").resolve()
+    work_dir = (run_dir / "workspace").resolve()
+    src_file = (work_dir / safe_name).resolve()
+
+    if (
+        not run_dir.is_relative_to(runtime_root)
+        or not work_dir.is_relative_to(run_dir)
+        or not src_file.is_relative_to(work_dir)
+        or src_file.parent != work_dir
+    ):
+        raise PathTraversalError("ERR_PATH_TRAVERSAL: 临时挂载文件路径越界")
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(src_file, "w", encoding="utf-8", newline="\n") as src_fh:
+            src_fh.write(_normalize_newlines(source_code))
+        with contextlib.suppress(OSError):
+            os.chmod(src_file, 0o644)
+
+        volumes = {
+            str(src_file.resolve()): {
+                "bind": f"/workspace/{safe_name}",
+                "mode": "ro",
+            }
+        }
+        return await execute_in_hardened_container(
+            command=command,
+            volumes=volumes,
+            language=language,
+            timeout_sec=timeout_sec,
+            run_id=actual_run_id,
+            image=image,
+        )
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def _normalize_clike_output(text: Any) -> str:
+    """规范化 C/C++ 标准输出：统一 LF、去除首尾多余空行并逐行 rstrip()。"""
+    raw = _normalize_newlines(text if isinstance(text, str) else str(text))
+    lines = [ln.rstrip() for ln in raw.splitlines()]
+    while lines and lines[0] == "":
+        lines.pop(0)
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _python_values_equal(actual: Any, expected: Any, depth: int = 0) -> bool:
+    """Python 返回值递归严格等价断言：严格隔离 bool 与 int（防 True == 1 误判），支持浮点近似。"""
+    if depth > 64:
+        return False
+
+    # 1. 严格区分 bool 与 int / float（Python 中 isinstance(True, int) 为 True，必须用 type() 隔离）
+    if (type(actual) is bool) or (type(expected) is bool):
+        return (type(actual) is bool) and (type(expected) is bool) and (actual is expected)
+
+    if actual is None or expected is None:
+        return actual is None and expected is None
+
+    # 2. 整数与浮点数比对（大整数保持精确相等，涉及 float 时启用 rel_tol=1e-6, abs_tol=1e-9）
+    if type(actual) is int and type(expected) is int:
+        return actual == expected
+
+    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+        fa, fb = float(actual), float(expected)
+        if not (math.isfinite(fa) and math.isfinite(fb)):
+            return False
+        return math.isclose(fa, fb, rel_tol=1e-6, abs_tol=1e-9)
+
+    # 3. 序列递归比对（JSON 反序列化后 tuple 变为 list，统一按有序序列逐项递归校验）
+    if isinstance(actual, (list, tuple)) and isinstance(expected, (list, tuple)):
+        if len(actual) != len(expected):
+            return False
+        return all(
+            _python_values_equal(a, b, depth + 1)
+            for a, b in zip(actual, expected, strict=True)
+        )
+
+    # 4. 字典递归比对
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        if len(actual) != len(expected):
+            return False
+        norm_expected = {str(k): v for k, v in expected.items()}
+        if set(actual.keys()) != set(norm_expected.keys()):
+            return False
+        return all(
+            _python_values_equal(actual[k], norm_expected[k], depth + 1)
+            for k in actual
+        )
+
+    if type(actual) is str and type(expected) is str:
+        return _normalize_newlines(actual) == _normalize_newlines(expected)
+
+    return (type(actual) is type(expected)) and (actual == expected)
+
+
+def _outputs_equal(actual: Any, expected: Any, language: ProgrammingLanguage = "python") -> bool:
+    """宿主机外置等价性断言分发入口。"""
+    if language in ("c", "cpp"):
+        if actual is None:
+            return False
+        return _normalize_clike_output(actual) == _normalize_clike_output(expected)
+    return _python_values_equal(actual, expected)
+
+
+def _collect_sensitive_tokens(value: Any, out: set[str]) -> None:
+    """提取隐藏用例输入/期望中的敏感字面量，防止异常消息回显隐藏数据。"""
+    if value is None or type(value) is bool:
+        return
+    if isinstance(value, (int, float)):
+        token = str(value)
+        if len(token) >= 2:
+            out.add(token)
+        return
+    if isinstance(value, str):
+        stripped = value.strip()
+        if len(stripped) >= 2:
+            out.add(stripped)
+        for line in stripped.splitlines():
+            part = line.strip()
+            if len(part) >= 2:
+                out.add(part)
+        return
+    if isinstance(value, (list, tuple, set)):
+        if value:
+            dumped = json.dumps(list(value), ensure_ascii=False)
+            if len(dumped) >= 3:
+                out.add(dumped)
+            out.add(repr(value))
+        for item in value:
+            _collect_sensitive_tokens(item, out)
+        return
+    if isinstance(value, dict):
+        if value:
+            out.add(json.dumps(value, ensure_ascii=False))
+            out.add(repr(value))
+        for v in value.values():
+            _collect_sensitive_tokens(v, out)
+
+
+def _redact_hidden_error(error_msg: str | None, case: SandboxTestCaseSpec) -> str | None:
+    """脱敏隐藏用例报错文本，避免学生通过 raise Exception(str(inp)) 套取隐藏测试输入。"""
+    if not error_msg:
+        return None
+    tokens: set[str] = set()
+    _collect_sensitive_tokens(case.input, tokens)
+    _collect_sensitive_tokens(case.expected, tokens)
+
+    sanitized = error_msg
+    for tok in sorted(tokens, key=len, reverse=True):
+        if tok in sanitized:
+            sanitized = sanitized.replace(tok, HIDDEN_CASE_REDACTED)
+    return sanitized
+
+
+def _normalize_test_cases(
+    test_cases: Sequence[SandboxTestCaseSpec | dict[str, Any]],
+) -> list[SandboxTestCaseSpec]:
+    return [
+        c if isinstance(c, SandboxTestCaseSpec) else SandboxTestCaseSpec.model_validate(c)
+        for c in test_cases
+    ]
+
+
+def _extract_entry_name(
+    language: ProgrammingLanguage,
+    entry_signature: EntrySignatureSpec | dict[str, Any] | None,
+) -> str | None:
+    if language != "python" or not entry_signature:
+        return None
+    if isinstance(entry_signature, EntrySignatureSpec):
+        return entry_signature.name
+    if isinstance(entry_signature, dict):
+        name = entry_signature.get("name")
+        return str(name) if name else None
+    return None
+
+
+def _build_aborted_result(
+    *,
+    active_cases: Sequence[SandboxTestCaseSpec],
+    status: SandboxStatus,
+    exit_code: int,
+    duration_ms: int,
+    stderr_msg: str,
+    stdout_msg: str = "",
+) -> SandboxRunResult:
+    """构造超时、OOM 或编译失败时的标准化脱敏 SandboxRunResult。"""
+    pub_total = sum(1 for c in active_cases if c.is_public)
+    hid_total = len(active_cases) - pub_total
+    case_results = [
+        CaseExecutionResult(
+            case_id=c.case_id,
+            is_public=c.is_public,
+            passed=False,
+            input=c.input if c.is_public else HIDDEN_CASE_REDACTED,
+            expected=c.expected if c.is_public else HIDDEN_CASE_REDACTED,
+            actual=None if c.is_public else HIDDEN_CASE_REDACTED,
+            error=stderr_msg[:500] if c.is_public else _redact_hidden_error(stderr_msg[:500], c),
+            error_line=None,
+        )
+        for c in active_cases
+    ]
+    return SandboxRunResult(
+        ok=False,
+        status=status,
+        exit_code=exit_code,
+        duration_ms=duration_ms,
+        passed_count=0,
+        total_count=len(active_cases),
+        pass_rate=0.0,
+        public_passed=0,
+        public_total=pub_total,
+        hidden_passed=0,
+        hidden_total=hid_total,
+        stdout=stdout_msg[:MAX_OUTPUT_CHARS],
+        stderr=stderr_msg[:MAX_OUTPUT_CHARS],
+        case_results=case_results,
+    )
+
+
+def _evaluate_and_redact_on_host(
+    active_cases: Sequence[SandboxTestCaseSpec],
+    raw_exec: RawContainerExecResult,
+    language: ProgrammingLanguage,
+) -> SandboxRunResult:
+    """在宿主机内存解析哨兵结果、执行外置断言，并对所有隐藏用例强制脱敏。"""
+    match = _SENTINEL_RE.search(raw_exec.stdout)
+    if not match:
+        err_msg = (
+            raw_exec.stderr.strip()
+            or "沙箱执行器未返回合法哨兵输出（可能进程异常终止）"
+        )
+        return _build_aborted_result(
+            active_cases=active_cases,
+            status="runtime_error",
+            exit_code=raw_exec.exit_code if raw_exec.exit_code != 0 else 1,
+            duration_ms=raw_exec.duration_ms,
+            stderr_msg=err_msg,
+        )
+
+    envelope: dict[str, Any] = json.loads(match.group(1))
+    env_status = str(envelope.get("status", "ok"))
+
+    if env_status == "compile_error":
+        comp_err = str(
+            envelope.get("compile_stderr") or envelope.get("student_stderr") or "编译失败"
+        )
+        comp_code = int(envelope.get("exit_code", 1)) or 1
+        return _build_aborted_result(
+            active_cases=active_cases,
+            status="compile_error",
+            exit_code=comp_code,
+            duration_ms=raw_exec.duration_ms,
+            stderr_msg=comp_err,
+        )
+
+    if env_status == "oom":
+        return _build_aborted_result(
+            active_cases=active_cases,
+            status="oom",
+            exit_code=137,
+            duration_ms=raw_exec.duration_ms,
+            stderr_msg="触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归",
+        )
+
+    load_error: str | None = envelope.get("load_error")
+    load_error_line: int | None = envelope.get("load_error_line")
+    raw_case_map: dict[str, dict[str, Any]] = envelope.get("results", {})
+
+    public_stdout_parts: list[str] = []
+    public_stderr_parts: list[str] = []
+
+    top_out = str(envelope.get("student_stdout") or "")
+    top_err = str(envelope.get("student_stderr") or "")
+    if top_out:
+        public_stdout_parts.append(top_out)
+    if top_err:
+        public_stderr_parts.append(top_err)
+    if raw_exec.stderr.strip():
+        public_stderr_parts.append(raw_exec.stderr.strip())
+
+    case_results: list[CaseExecutionResult] = []
+    passed_count = 0
+    pub_passed = 0
+    pub_total = 0
+    hid_passed = 0
+    hid_total = 0
+    any_runtime_error = load_error is not None
+
+    for case in active_cases:
+        is_pub = bool(case.is_public)
+        rec = raw_case_map.get(case.case_id)
+
+        if load_error is not None:
+            actual_val = None
+            err_msg: str | None = load_error
+            err_line = load_error_line
+            passed = False
+        elif rec is None:
+            actual_val = None
+            err_msg = "未获取到该用例运行结果"
+            err_line = None
+            passed = False
+            any_runtime_error = True
+        else:
+            actual_val = rec.get("output")
+            err_msg = rec.get("error")
+            err_line = rec.get("line")
+            if is_pub:
+                c_out = str(rec.get("stdout") or "")
+                c_err = str(rec.get("stderr") or "")
+                if c_out:
+                    public_stdout_parts.append(c_out)
+                if c_err:
+                    public_stderr_parts.append(c_err)
+
+            if err_msg is not None:
+                passed = False
+                any_runtime_error = True
+            else:
+                passed = _outputs_equal(actual_val, case.expected, language=language)
+
+        if passed:
+            passed_count += 1
+        if is_pub:
+            pub_total += 1
+            if passed:
+                pub_passed += 1
+        else:
+            hid_total += 1
+            if passed:
+                hid_passed += 1
+
+        if is_pub:
+            display_actual = (
+                _normalize_clike_output(actual_val)
+                if (language in ("c", "cpp") and actual_val is not None)
+                else actual_val
+            )
+            case_results.append(
+                CaseExecutionResult(
+                    case_id=case.case_id,
+                    is_public=True,
+                    passed=passed,
+                    input=case.input,
+                    expected=case.expected,
+                    actual=display_actual if err_msg is None else None,
+                    error=err_msg,
+                    error_line=err_line,
+                )
+            )
+        else:
+            # 隐藏用例强制三重脱敏：input / expected / actual 一律置为 [HIDDEN_CASE_REDACTED]
+            case_results.append(
+                CaseExecutionResult(
+                    case_id=case.case_id,
+                    is_public=False,
+                    passed=passed,
+                    input=HIDDEN_CASE_REDACTED,
+                    expected=HIDDEN_CASE_REDACTED,
+                    actual=HIDDEN_CASE_REDACTED,
+                    error=_redact_hidden_error(err_msg, case),
+                    error_line=err_line,
+                )
+            )
+
+    total_count = len(active_cases)
+    pass_rate = round(passed_count / total_count, 4) if total_count > 0 else 0.0
+    final_status: SandboxStatus = (
+        "runtime_error" if (any_runtime_error or raw_exec.exit_code != 0) else "ok"
+    )
+
+    agg_stdout = "\n".join(p for p in public_stdout_parts if p)[:MAX_OUTPUT_CHARS]
+    agg_stderr = "\n".join(p for p in public_stderr_parts if p)[:MAX_OUTPUT_CHARS]
+
+    return SandboxRunResult(
+        ok=(final_status == "ok"),
+        status=final_status,
+        exit_code=raw_exec.exit_code,
+        duration_ms=raw_exec.duration_ms,
+        passed_count=passed_count,
+        total_count=total_count,
+        pass_rate=pass_rate,
+        public_passed=pub_passed,
+        public_total=pub_total,
+        hidden_passed=hid_passed,
+        hidden_total=hid_total,
+        stdout=agg_stdout,
+        stderr=agg_stderr,
+        case_results=case_results,
+    )
+
+
+async def run_tests_in_sandbox(
+    source_code: str,
+    filename: str,
+    test_cases: Sequence[SandboxTestCaseSpec | dict[str, Any]],
+    language: ProgrammingLanguage = "python",
+    entry_signature: EntrySignatureSpec | dict[str, Any] | None = None,
+    public_only: bool = False,
+    timeout_sec: int | float = 5,
+) -> SandboxRunResult:
+    """在单容器加固 Docker 沙箱中执行测试集，并在宿主机内存中完成外置断言与隐藏用例脱敏。"""
+    normalized_cases = _normalize_test_cases(test_cases)
+    active_cases = [c for c in normalized_cases if c.is_public] if public_only else normalized_cases
+    entry_name = _extract_entry_name(language, entry_signature)
+
+    run_id, run_dir, src_file, cases_file = _safe_prepare_files(
+        source_code=source_code,
+        filename=filename,
+        active_cases=active_cases,
+        language=language,
+        entry_name=entry_name,
+    )
+
+    try:
+        if not active_cases:
+            return SandboxRunResult(
+                ok=True,
+                status="ok",
+                exit_code=0,
+                duration_ms=0,
+                passed_count=0,
+                total_count=0,
+                pass_rate=0.0,
+                public_passed=0,
+                public_total=0,
+                hidden_passed=0,
+                hidden_total=0,
+                stdout="",
+                stderr="",
+                case_results=[],
+            )
+
+        safe_name = src_file.name
+        volumes = {
+            str(src_file.resolve()): {
+                "bind": f"/workspace/{safe_name}",
+                "mode": "ro",
+            },
+            str(cases_file.resolve()): {
+                "bind": "/runner_input/cases.json",
+                "mode": "ro",
+            },
+        }
+        command = [
+            "python3",
+            "/runner/exec_runner.py",
+            f"/workspace/{safe_name}",
+            "/runner_input/cases.json",
+        ]
+
+        raw_res = await execute_in_hardened_container(
+            command=command,
+            volumes=volumes,
+            language=language,
+            timeout_sec=float(timeout_sec),
+            run_id=run_id,
+        )
+
+        if raw_res.timed_out:
+            return _build_aborted_result(
+                active_cases=active_cases,
+                status="timeout",
+                exit_code=-1,
+                duration_ms=raw_res.duration_ms,
+                stderr_msg=raw_res.stderr,
+            )
+
+        if raw_res.oom_killed:
+            oom_msg = (
+                "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
+            )
+            return _build_aborted_result(
+                active_cases=active_cases,
+                status="oom",
+                exit_code=137,
+                duration_ms=raw_res.duration_ms,
+                stderr_msg=oom_msg,
+            )
+
+        return _evaluate_and_redact_on_host(
+            active_cases=active_cases,
+            raw_exec=raw_res,
+            language=language,
+        )
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def _parse_docker_created_utc(created_raw: str) -> datetime | None:
+    """解析 Docker 容器 Created ISO-8601 时间戳并严格归一化为 UTC aware datetime。"""
+    if not created_raw:
+        return None
+    cleaned = created_raw.strip()
+    if cleaned.endswith("Z"):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    cleaned = _ISO_NANO_RE.sub(r".\1", cleaned)
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+async def cleanup_orphan_containers(
+    max_age_sec: int = 60,
+    *,
+    run_id: str | None = None,
+    now_utc: datetime | None = None,
+) -> int:
+    """清理存活时间超过 max_age_sec 的 educode.sandbox=true 孤儿容器（严格基于 UTC 时间差计算）。"""
+    client = await _get_docker_client()
+    labels: list[str] = ["educode.sandbox=true"]
+    if run_id:
+        labels.append(f"educode.run_id={run_id}")
+    containers = await asyncio.to_thread(
+        client.containers.list,
+        all=True,
+        filters={"label": labels},
+    )
+    ref_utc = now_utc.astimezone(UTC) if now_utc is not None else datetime.now(UTC)
+    removed_count = 0
+
+    for container in containers:
+        attrs = getattr(container, "attrs", None) or {}
+        created_raw = str(attrs.get("Created", ""))
+        created_utc = _parse_docker_created_utc(created_raw)
+        if created_utc is None:
+            continue
+        age_sec = (ref_utc - created_utc).total_seconds()
+        if age_sec > float(max_age_sec):
+            await _force_remove_container(container)
+            removed_count += 1
+
+    return removed_count

@@ -1,0 +1,935 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, shallowRef, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
+import type {
+  AssignmentLanguage,
+  AssignmentListItemResponse,
+  ReviewReportDetailResponse,
+  SubmissionStatus,
+  TeacherAssignmentDetailResponse,
+  TeacherQueueItemDTO,
+  TeacherReviewDecisionRequest,
+} from "@/types/api";
+import {
+  getSubmissionReportApi,
+  getTeacherAssignmentDetailApi,
+  getTeacherReviewQueueApi,
+  listAssignmentsApi,
+  submitTeacherReviewDecisionApi,
+} from "@/api/endpoints";
+import { ApiHttpError } from "@/api/http";
+import VersionDiffModal from "@/components/VersionDiffModal.vue";
+import ReviewWorkspacePanel from "@/components/teacher/ReviewWorkspacePanel.vue";
+import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
+import { formatLanguageLabel, formatShortDateTime } from "@/utils/format";
+
+type QueueStatusTab = "pending_teacher" | "correct" | "returned";
+
+const route = useRoute();
+const router = useRouter();
+
+const assignments = ref<AssignmentListItemResponse[]>([]);
+const assignmentDetailCache = new Map<string, TeacherAssignmentDetailResponse>();
+const activeAssignmentDetail = shallowRef<TeacherAssignmentDetailResponse | null>(null);
+
+const selectedAssignmentId = ref<string>("");
+const activeStatus = ref<QueueStatusTab>("pending_teacher");
+const searchKeyword = ref<string>("");
+const sortLowScoreFirst = ref<boolean>(false);
+
+const page = ref<number>(1);
+const pageSize = ref<number>(20);
+const totalItems = ref<number>(0);
+const pendingTotalCount = ref<number>(0);
+
+const loadingQueue = ref<boolean>(false);
+const queueError = ref<string>("");
+const queueItems = ref<TeacherQueueItemDTO[]>([]);
+
+// 当从学情页直跳某个不在当前分页内的提交时，保留固定目标项以便右侧精确渲染
+const pinnedDirectItem = ref<TeacherQueueItemDTO | null>(null);
+const selectedSubmissionId = ref<string | null>(null);
+
+const loadingReport = ref<boolean>(false);
+const reportError = ref<string>("");
+const activeReport = ref<ReviewReportDetailResponse | null>(null);
+let reportFetchSeq = 0;
+
+const submittingDecision = ref<boolean>(false);
+
+// 版本对比弹窗状态
+const diffModalOpen = ref<boolean>(false);
+const diffBaseId = ref<string | null>(null);
+const diffTargetId = ref<string | null>(null);
+const diffLanguage = ref<AssignmentLanguage>("python");
+const diffTitle = ref<string>("代码历史版本差异对比");
+
+const STATUS_TABS: readonly { key: QueueStatusTab; label: string }[] = [
+  { key: "pending_teacher", label: "待终审" },
+  { key: "correct", label: "已通过" },
+  { key: "returned", label: "已退回" },
+];
+
+const displayedItems = computed<TeacherQueueItemDTO[]>(() => {
+  const kw = searchKeyword.value.trim().toLowerCase();
+  const baseList = [...queueItems.value];
+
+  if (
+    pinnedDirectItem.value &&
+    !baseList.some((x) => x.submission_id === pinnedDirectItem.value?.submission_id)
+  ) {
+    baseList.unshift(pinnedDirectItem.value);
+  }
+
+  const filtered = baseList.filter((item) => {
+    if (!kw) return true;
+    const matchName = item.student_display_name.toLowerCase().includes(kw);
+    const matchNo = (item.student_no ?? "").toLowerCase().includes(kw);
+    const matchTitle = item.assignment_title.toLowerCase().includes(kw);
+    return matchName || matchNo || matchTitle;
+  });
+
+  if (sortLowScoreFirst.value) {
+    filtered.sort((a, b) => a.ai_score - b.ai_score);
+  }
+
+  return filtered;
+});
+
+const selectedQueueItem = computed<TeacherQueueItemDTO | null>(
+  () =>
+    displayedItems.value.find((item) => item.submission_id === selectedSubmissionId.value) ??
+    null
+);
+
+const currentIndexInList = computed<number>(() =>
+  displayedItems.value.findIndex((item) => item.submission_id === selectedSubmissionId.value)
+);
+
+const canStepPrev = computed<boolean>(() => currentIndexInList.value > 0);
+const canStepNext = computed<boolean>(
+  () =>
+    currentIndexInList.value >= 0 &&
+    currentIndexInList.value < displayedItems.value.length - 1
+);
+
+function parseValidStatusTab(raw: unknown): QueueStatusTab | null {
+  if (raw === "pending_teacher" || raw === "correct" || raw === "returned") {
+    return raw;
+  }
+  return null;
+}
+
+async function loadAssignmentOptions(): Promise<void> {
+  try {
+    assignments.value = await listAssignmentsApi();
+  } catch {
+    // 题目下拉加载失败不阻塞待审队列主列表
+  }
+}
+
+async function ensureAssignmentDetailLoaded(assignmentId: string): Promise<void> {
+  if (!assignmentId) {
+    activeAssignmentDetail.value = null;
+    return;
+  }
+  const cached = assignmentDetailCache.get(assignmentId);
+  if (cached) {
+    activeAssignmentDetail.value = cached;
+    return;
+  }
+  try {
+    const detail = await getTeacherAssignmentDetailApi(assignmentId);
+    assignmentDetailCache.set(assignmentId, detail);
+    if (
+      selectedQueueItem.value?.assignment_id === assignmentId ||
+      activeReport.value?.assignment_id === assignmentId
+    ) {
+      activeAssignmentDetail.value = detail;
+    }
+  } catch {
+    // 详情非强阻塞
+  }
+}
+
+async function loadSubmissionReport(submissionId: string): Promise<void> {
+  const seq = ++reportFetchSeq;
+  loadingReport.value = true;
+  reportError.value = "";
+
+  try {
+    const detail = await getSubmissionReportApi(submissionId);
+    if (seq !== reportFetchSeq) return;
+    activeReport.value = detail;
+    void ensureAssignmentDetailLoaded(detail.assignment_id);
+  } catch (err: unknown) {
+    if (seq !== reportFetchSeq) return;
+    activeReport.value = null;
+    reportError.value =
+      err instanceof ApiHttpError ? err.detail : "加载该次提交的评审报告失败，请重试";
+  } finally {
+    if (seq === reportFetchSeq) {
+      loadingReport.value = false;
+    }
+  }
+}
+
+function buildFallbackQueueItemFromReport(
+  rep: ReviewReportDetailResponse
+): TeacherQueueItemDTO {
+  const hitAsg = assignments.value.find((a) => a.id === rep.assignment_id);
+  return {
+    submission_id: rep.submission_id,
+    assignment_id: rep.assignment_id,
+    assignment_title: hitAsg?.title ?? "目标课程作业",
+    language: rep.language,
+    ai_pass_threshold: rep.ai_pass_threshold,
+    student_id: rep.student_id,
+    student_display_name: "定位提交记录",
+    student_no: null,
+    version_no: rep.version_no,
+    prev_submission_id: null,
+    status: rep.status,
+    ai_score: rep.ai_score,
+    test_pass_rate: rep.test_pass_rate,
+    public_passed_count: rep.public_passed_count,
+    public_total_count: rep.public_total_count,
+    hidden_passed_count: rep.hidden_passed_count,
+    hidden_total_count: rep.hidden_total_count,
+    is_degraded: rep.is_degraded,
+    guardrail_triggered: rep.guardrail_audit.l1_l2_triggered,
+    final_score: rep.teacher_review?.final_score ?? null,
+    teacher_comment: rep.teacher_review?.teacher_comment ?? null,
+    submitted_at: rep.created_at,
+    reviewed_at: rep.teacher_review?.reviewed_at ?? null,
+  };
+}
+
+async function fetchQueue(preferredNextSubmissionId?: string | null): Promise<void> {
+  loadingQueue.value = true;
+  queueError.value = "";
+
+  try {
+    const query: {
+      assignment_id?: string;
+      status?: SubmissionStatus;
+      page?: number;
+      page_size?: number;
+    } = {
+      status: activeStatus.value,
+      page: page.value,
+      page_size: pageSize.value,
+    };
+    if (selectedAssignmentId.value) {
+      query.assignment_id = selectedAssignmentId.value;
+    }
+
+    const res = await getTeacherReviewQueueApi(query);
+    queueItems.value = res.items;
+    totalItems.value = res.total;
+    pendingTotalCount.value = res.pending_total_count;
+
+    const targetId = preferredNextSubmissionId ?? selectedSubmissionId.value;
+    if (targetId && res.items.some((x) => x.submission_id === targetId)) {
+      pinnedDirectItem.value = null;
+      selectSubmission(targetId);
+      return;
+    }
+
+    if (preferredNextSubmissionId) {
+      // 从 URL query 指定直跳但不在当前页，直接拉取该提交报告进行定位
+      try {
+        const directReport = await getSubmissionReportApi(preferredNextSubmissionId);
+        const tabForReport = parseValidStatusTab(directReport.status);
+        if (tabForReport && tabForReport !== activeStatus.value) {
+          activeStatus.value = tabForReport;
+          const retryRes = await getTeacherReviewQueueApi({
+            assignment_id: selectedAssignmentId.value || undefined,
+            status: tabForReport,
+            page: 1,
+            page_size: pageSize.value,
+          });
+          queueItems.value = retryRes.items;
+          totalItems.value = retryRes.total;
+          pendingTotalCount.value = retryRes.pending_total_count;
+          if (retryRes.items.some((x) => x.submission_id === preferredNextSubmissionId)) {
+            pinnedDirectItem.value = null;
+            selectSubmission(preferredNextSubmissionId);
+            return;
+          }
+        }
+        pinnedDirectItem.value = buildFallbackQueueItemFromReport(directReport);
+        selectedSubmissionId.value = directReport.submission_id;
+        activeReport.value = directReport;
+        void ensureAssignmentDetailLoaded(directReport.assignment_id);
+        return;
+      } catch {
+        pinnedDirectItem.value = null;
+      }
+    }
+
+    pinnedDirectItem.value = null;
+    if (res.items.length > 0) {
+      selectSubmission(res.items[0].submission_id);
+    } else {
+      selectedSubmissionId.value = null;
+      activeReport.value = null;
+      activeAssignmentDetail.value = null;
+    }
+  } catch (err: unknown) {
+    queueError.value =
+      err instanceof ApiHttpError ? err.detail : "加载待核验队列失败，请检查网络连接";
+  } finally {
+    loadingQueue.value = false;
+  }
+}
+
+function selectSubmission(submissionId: string): void {
+  selectedSubmissionId.value = submissionId;
+  const hit = displayedItems.value.find((x) => x.submission_id === submissionId);
+  if (hit) {
+    void ensureAssignmentDetailLoaded(hit.assignment_id);
+  }
+  void loadSubmissionReport(submissionId);
+}
+
+function handleStatusTabChange(nextTab: QueueStatusTab): void {
+  if (activeStatus.value === nextTab) return;
+  activeStatus.value = nextTab;
+  page.value = 1;
+  pinnedDirectItem.value = null;
+  selectedSubmissionId.value = null;
+  clearSubmissionIdFromQuery();
+  void fetchQueue();
+}
+
+function handleAssignmentFilterChange(): void {
+  page.value = 1;
+  pinnedDirectItem.value = null;
+  selectedSubmissionId.value = null;
+  clearSubmissionIdFromQuery();
+  void fetchQueue();
+}
+
+function handlePageChange(nextPage: number): void {
+  page.value = nextPage;
+  pinnedDirectItem.value = null;
+  selectedSubmissionId.value = null;
+  void fetchQueue();
+}
+
+function handleStep(delta: -1 | 1): void {
+  const nextIdx = currentIndexInList.value + delta;
+  const target = displayedItems.value[nextIdx];
+  if (target) {
+    selectSubmission(target.submission_id);
+  }
+}
+
+function handleOpenDiff(payload: {
+  baseId: string;
+  targetId: string;
+  language: AssignmentLanguage;
+  title: string;
+}): void {
+  diffBaseId.value = payload.baseId;
+  diffTargetId.value = payload.targetId;
+  diffLanguage.value = payload.language;
+  diffTitle.value = payload.title;
+  diffModalOpen.value = true;
+}
+
+function clearSubmissionIdFromQuery(): void {
+  if (!route.query.submission_id) return;
+  const nextQuery = { ...route.query };
+  delete nextQuery.submission_id;
+  void router.replace({ path: route.path, query: nextQuery });
+}
+
+async function handleSubmitDecision(payload: TeacherReviewDecisionRequest): Promise<void> {
+  const currentItem = selectedQueueItem.value;
+  const targetSubmissionId = currentItem?.submission_id ?? activeReport.value?.submission_id;
+  if (!targetSubmissionId || submittingDecision.value) return;
+
+  // 记录当前队列中的下一条候选待审记录，以便终审完成后平滑自动切换
+  const curIdx = currentIndexInList.value;
+  const nextCandidate =
+    displayedItems.value[curIdx + 1]?.submission_id ??
+    displayedItems.value[curIdx - 1]?.submission_id ??
+    null;
+
+  submittingDecision.value = true;
+  try {
+    const res = await submitTeacherReviewDecisionApi(targetSubmissionId, payload);
+    const stuName = currentItem?.student_display_name ?? "该学生";
+    if (res.decision === "correct") {
+      ElMessage.success(
+        `✓ 已核定通过 ${stuName}（${res.final_score ?? 0} 分），成绩已锁定并计入排行榜`
+      );
+    } else {
+      ElMessage.success(`↩ 已退回 ${stuName} 修改，学生端工作台可即时查看您的指导意见`);
+    }
+
+    pinnedDirectItem.value = null;
+    clearSubmissionIdFromQuery();
+    selectedSubmissionId.value = nextCandidate;
+    await fetchQueue(nextCandidate);
+  } catch (err: unknown) {
+    if (err instanceof ApiHttpError && err.status === 409) {
+      ElMessage.warning(
+        "该提交已被学生重交的新版本覆盖（superseded）或状态已变更，正在为您自动刷新最新队列..."
+      );
+      pinnedDirectItem.value = null;
+      clearSubmissionIdFromQuery();
+      selectedSubmissionId.value = null;
+      await fetchQueue();
+      return;
+    }
+    ElMessage.error(
+      err instanceof ApiHttpError ? err.detail : "提交人工终审裁决失败，请稍后再试"
+    );
+  } finally {
+    submittingDecision.value = false;
+  }
+}
+
+function syncFiltersFromRouteQuery(): string | null {
+  const qAssignmentId =
+    typeof route.query.assignment_id === "string" ? route.query.assignment_id : "";
+  const qSubmissionId =
+    typeof route.query.submission_id === "string" ? route.query.submission_id : null;
+  const qStatus = parseValidStatusTab(route.query.status);
+
+  selectedAssignmentId.value = qAssignmentId;
+  if (qStatus) {
+    activeStatus.value = qStatus;
+  } else {
+    activeStatus.value = "pending_teacher";
+  }
+  page.value = 1;
+  return qSubmissionId;
+}
+
+watch(
+  () => [route.query.assignment_id, route.query.submission_id, route.query.status] as const,
+  ([newAsg, newSub, newSt], [oldAsg, oldSub, oldSt]) => {
+    if (newAsg === oldAsg && newSub === oldSub && newSt === oldSt) return;
+    const targetSubId = syncFiltersFromRouteQuery();
+    void fetchQueue(targetSubId);
+  }
+);
+
+onMounted(async () => {
+  const targetSubId = syncFiltersFromRouteQuery();
+  await loadAssignmentOptions();
+  await fetchQueue(targetSubId);
+});
+</script>
+
+<template>
+  <div class="queue-page">
+    <TeacherTopbar active-tab="queue" :pending-count="pendingTotalCount">
+      <template #actions>
+        <button
+          type="button"
+          class="ec-btn ec-btn-ghost ec-btn-sm"
+          :disabled="loadingQueue"
+          @click="fetchQueue()"
+        >
+          刷新队列
+        </button>
+      </template>
+    </TeacherTopbar>
+
+    <main class="review-layout">
+      <!-- ==================== 左列：待审 / 已审提交队列面板 ==================== -->
+      <aside class="col-list">
+        <div class="list-filter">
+          <select
+            v-model="selectedAssignmentId"
+            class="list-select"
+            aria-label="按课程作业筛选"
+            @change="handleAssignmentFilterChange"
+          >
+            <option value="">全部课程作业</option>
+            <option v-for="asg in assignments" :key="asg.id" :value="asg.id">
+              {{ asg.title }} ({{ formatLanguageLabel(asg.language) }})
+            </option>
+          </select>
+
+          <div class="status-tabs" role="tablist">
+            <button
+              v-for="tab in STATUS_TABS"
+              :key="tab.key"
+              type="button"
+              class="ltab"
+              :class="{ active: activeStatus === tab.key }"
+              @click="handleStatusTabChange(tab.key)"
+            >
+              <span>{{ tab.label }}</span>
+              <span
+                v-if="tab.key === 'pending_teacher'"
+                class="ltab-cnt"
+              >
+                {{ pendingTotalCount }}
+              </span>
+            </button>
+          </div>
+
+          <div class="filter-subrow">
+            <input
+              v-model="searchKeyword"
+              class="list-search"
+              type="text"
+              placeholder="搜索姓名 / 学号..."
+            />
+            <button
+              type="button"
+              class="sort-btn"
+              :title="sortLowScoreFirst ? '当前按 AI 低分优先排序' : '当前按提交时间排序'"
+              @click="sortLowScoreFirst = !sortLowScoreFirst"
+            >
+              {{ sortLowScoreFirst ? "低分优先 ↑" : "时间顺序 ⇅" }}
+            </button>
+          </div>
+
+          <div class="superseded-hint">
+            ⇄ 已自动屏蔽学生重交覆盖的 <code>superseded</code> 旧版，仅展示最新有效版本
+          </div>
+        </div>
+
+        <div v-if="queueError" class="queue-err-box">
+          <span>{{ queueError }}</span>
+          <button type="button" class="ec-btn ec-btn-sm" @click="fetchQueue()">重试</button>
+        </div>
+
+        <div v-loading="loadingQueue" class="stu-items">
+          <div
+            v-if="!loadingQueue && displayedItems.length === 0"
+            class="empty-queue-box"
+          >
+            当前筛选条件下暂无提交记录
+          </div>
+
+          <div
+            v-for="item in displayedItems"
+            :key="item.submission_id"
+            class="stu-item"
+            :class="{ active: item.submission_id === selectedSubmissionId }"
+            @click="selectSubmission(item.submission_id)"
+          >
+            <div class="si-top">
+              <div class="si-stu">
+                <span>{{ item.student_display_name }}</span>
+                <span v-if="item.student_no" class="si-no">{{ item.student_no }}</span>
+                <span class="ver-chip">v{{ item.version_no }}</span>
+              </div>
+
+              <span
+                v-if="item.status === 'correct'"
+                class="ec-badge b-green"
+              >
+                ✓ {{ item.final_score ?? item.ai_score }} 分
+              </span>
+              <span
+                v-else-if="item.status === 'returned'"
+                class="ec-badge b-amber"
+              >
+                ↩ 已退回
+              </span>
+              <span
+                v-else
+                class="ai-score-tag"
+                :class="{ low: item.ai_score < item.ai_pass_threshold + 10 }"
+              >
+                初审 {{ item.ai_score }} 分
+              </span>
+            </div>
+
+            <div class="si-sub">
+              <span class="si-prob" :title="item.assignment_title">
+                {{ item.assignment_title }}
+              </span>
+              <span
+                class="si-pass"
+                :class="{
+                  all:
+                    item.public_passed_count + item.hidden_passed_count ===
+                      item.public_total_count + item.hidden_total_count &&
+                    item.public_total_count + item.hidden_total_count > 0,
+                }"
+              >
+                {{ item.public_passed_count + item.hidden_passed_count }}/{{
+                  item.public_total_count + item.hidden_total_count
+                }}
+                通过
+              </span>
+            </div>
+
+            <div class="si-foot">
+              <div class="si-flags">
+                <span class="lang-mini ec-mono">{{ formatLanguageLabel(item.language) }}</span>
+                <span v-if="item.prev_submission_id" class="flag-mini diff">可对比前版</span>
+                <span v-if="item.guardrail_triggered" class="flag-mini warn">护栏触发</span>
+                <span v-if="item.is_degraded" class="flag-mini warn">降级</span>
+              </div>
+              <span class="si-time">{{ formatShortDateTime(item.submitted_at) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="totalItems > pageSize" class="queue-pagination">
+          <el-pagination
+            small
+            background
+            layout="prev, pager, next"
+            :current-page="page"
+            :page-size="pageSize"
+            :total="totalItems"
+            :pager-count="5"
+            @current-change="handlePageChange"
+          />
+        </div>
+      </aside>
+
+      <!-- ==================== 右侧双栏同屏核验工作区 ==================== -->
+      <ReviewWorkspacePanel
+        :queue-item="selectedQueueItem"
+        :report="activeReport"
+        :assignment-detail="activeAssignmentDetail"
+        :loading-report="loadingReport"
+        :report-error="reportError"
+        :submitting-decision="submittingDecision"
+        :can-prev="canStepPrev"
+        :can-next="canStepNext"
+        @step="handleStep"
+        @open-diff="handleOpenDiff"
+        @submit-decision="handleSubmitDecision"
+        @retry-report="
+          selectedSubmissionId ? loadSubmissionReport(selectedSubmissionId) : undefined
+        "
+      />
+    </main>
+
+    <!-- 历史版本代码对比弹窗（关闭时严格释放 DiffEditor 与临时 ITextModel） -->
+    <VersionDiffModal
+      v-model="diffModalOpen"
+      :title="diffTitle"
+      :language="diffLanguage"
+      :base-submission-id="diffBaseId"
+      :target-submission-id="diffTargetId"
+    />
+  </div>
+</template>
+
+<style scoped>
+.queue-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.review-layout {
+  height: calc(100vh - 54px);
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  background: var(--surface);
+}
+
+.col-list {
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #f8fafc;
+}
+
+.list-filter {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.list-select,
+.list-search {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font-size: 12.8px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.list-select:focus,
+.list-search:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.status-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--hover);
+  padding: 3px;
+  border-radius: 7px;
+  gap: 2px;
+}
+
+.ltab {
+  border: none;
+  background: transparent;
+  padding: 5px 4px;
+  border-radius: 5px;
+  font-size: 12.3px;
+  color: var(--text-2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.ltab.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
+}
+
+.ltab-cnt {
+  font-size: 11px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  padding: 0 5px;
+  border-radius: 99px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-subrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sort-btn {
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sort-btn:hover {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.superseded-hint {
+  font-size: 11.4px;
+  color: var(--muted);
+  background: #f1f5f9;
+  padding: 5px 8px;
+  border-radius: 6px;
+  line-height: 1.45;
+}
+
+.superseded-hint code {
+  font-size: 11px;
+  padding: 0 3px;
+}
+
+.queue-err-box {
+  margin: 8px 10px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--red-soft);
+  border: 1px solid #fecaca;
+  color: var(--red-text);
+  font-size: 12.2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.stu-items {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.empty-queue-box {
+  padding: 40px 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.stu-item {
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  background: var(--surface);
+  transition: background 0.12s;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stu-item:hover {
+  background: #f8fbff;
+}
+
+.stu-item.active {
+  background: var(--primary-soft);
+  border-left: 4px solid var(--primary);
+  padding-left: 9px;
+}
+
+.si-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.si-stu {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  font-size: 13.6px;
+  color: var(--text);
+  min-width: 0;
+}
+
+.si-no {
+  font-weight: 400;
+  font-size: 11.8px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.ver-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary);
+  background: rgba(37, 99, 235, 0.1);
+  padding: 0 5px;
+  border-radius: 4px;
+}
+
+.ai-score-tag {
+  font-size: 12.6px;
+  font-weight: 700;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ai-score-tag.low {
+  color: var(--amber-text);
+}
+
+.si-sub {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.2px;
+  color: var(--text-2);
+  gap: 6px;
+}
+
+.si-prob {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.si-pass {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--red-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.si-pass.all {
+  font-weight: 500;
+  color: var(--green-text);
+}
+
+.si-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 1px;
+}
+
+.si-flags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.lang-mini {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.flag-mini {
+  font-size: 10.8px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.flag-mini.diff {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.flag-mini.warn {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+
+.si-time {
+  font-size: 11.4px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-pagination {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  justify-content: center;
+}
+
+@media (max-width: 1100px) {
+  .review-layout {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+  .col-list {
+    max-height: 360px;
+  }
+}
+</style>

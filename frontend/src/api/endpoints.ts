@@ -1,0 +1,157 @@
+import type {
+  AssignmentCreateRequest,
+  AssignmentListItemResponse,
+  AssignmentUpdateRequest,
+  DryRunRequest,
+  DryRunResponse,
+  LeaderboardResponse,
+  LoginRequest,
+  ReviewReportDetailResponse,
+  StudentAssignmentDetailResponse,
+  SubmissionDiffResponse,
+  SubmissionHistoryItemResponse,
+  SubmissionStatus,
+  TeacherAssignmentDetailResponse,
+  TeacherAssignmentStatsResponse,
+  TeacherReviewDecisionRequest,
+  TeacherReviewDecisionResponse,
+  TeacherReviewQueueResponse,
+  TokenResponse,
+  UserProfileResponse,
+} from "@/types/api";
+import { httpGet, httpPost, httpPut } from "@/api/http";
+
+/** 接口 1: POST /api/v1/auth/login */
+export function loginApi(payload: LoginRequest): Promise<TokenResponse> {
+  return httpPost<TokenResponse, LoginRequest>("/api/v1/auth/login", payload);
+}
+
+/** 接口 2: GET /api/v1/auth/me */
+export function getMeApi(): Promise<UserProfileResponse> {
+  return httpGet<UserProfileResponse>("/api/v1/auth/me");
+}
+
+/** 接口 3: GET /api/v1/assignments */
+export function listAssignmentsApi(): Promise<AssignmentListItemResponse[]> {
+  return httpGet<AssignmentListItemResponse[]>("/api/v1/assignments");
+}
+
+/** 接口 4 (学生视角): GET /api/v1/assignments/{id} */
+export function getStudentAssignmentDetailApi(
+  assignmentId: string
+): Promise<StudentAssignmentDetailResponse> {
+  return httpGet<StudentAssignmentDetailResponse>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}`
+  );
+}
+
+/** 接口 4 (教师视角): GET /api/v1/assignments/{id} */
+export function getTeacherAssignmentDetailApi(
+  assignmentId: string
+): Promise<TeacherAssignmentDetailResponse> {
+  return httpGet<TeacherAssignmentDetailResponse>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}`
+  );
+}
+
+/** 接口 5: GET /api/v1/assignments/{id}/leaderboard */
+export function getAssignmentLeaderboardApi(
+  assignmentId: string
+): Promise<LeaderboardResponse> {
+  return httpGet<LeaderboardResponse>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/leaderboard`
+  );
+}
+
+/** 接口 6: POST /api/v1/teacher/assignments */
+export function createTeacherAssignmentApi(
+  payload: AssignmentCreateRequest
+): Promise<TeacherAssignmentDetailResponse> {
+  return httpPost<TeacherAssignmentDetailResponse, AssignmentCreateRequest>(
+    "/api/v1/teacher/assignments",
+    payload
+  );
+}
+
+/** 接口 7: PUT /api/v1/teacher/assignments/{id} */
+export function updateTeacherAssignmentApi(
+  assignmentId: string,
+  payload: AssignmentUpdateRequest
+): Promise<TeacherAssignmentDetailResponse> {
+  return httpPut<TeacherAssignmentDetailResponse, AssignmentUpdateRequest>(
+    `/api/v1/teacher/assignments/${encodeURIComponent(assignmentId)}`,
+    payload
+  );
+}
+
+/** 接口 8: GET /api/v1/teacher/assignments/{id}/stats */
+export function getTeacherAssignmentStatsApi(
+  assignmentId: string,
+  query?: { status?: string; keyword?: string }
+): Promise<TeacherAssignmentStatsResponse> {
+  return httpGet<TeacherAssignmentStatsResponse>(
+    `/api/v1/teacher/assignments/${encodeURIComponent(assignmentId)}/stats`,
+    query
+  );
+}
+
+/** 接口 9: POST /api/v1/assignments/{id}/dry-run */
+export function dryRunAssignmentApi(
+  assignmentId: string,
+  payload: DryRunRequest
+): Promise<DryRunResponse> {
+  return httpPost<DryRunResponse, DryRunRequest>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/dry-run`,
+    payload
+  );
+}
+
+/** 接口 11: GET /api/v1/assignments/{id}/submissions/mine */
+export function listMySubmissionsApi(
+  assignmentId: string
+): Promise<SubmissionHistoryItemResponse[]> {
+  return httpGet<SubmissionHistoryItemResponse[]>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/submissions/mine`
+  );
+}
+
+/** 接口 12: GET /api/v1/submissions/diff */
+export function getSubmissionDiffApi(
+  baseId: string,
+  targetId: string
+): Promise<SubmissionDiffResponse> {
+  return httpGet<SubmissionDiffResponse>("/api/v1/submissions/diff", {
+    base_id: baseId,
+    target_id: targetId,
+  });
+}
+
+/** 接口 13: GET /api/v1/submissions/{id}/report */
+export function getSubmissionReportApi(
+  submissionId: string
+): Promise<ReviewReportDetailResponse> {
+  return httpGet<ReviewReportDetailResponse>(
+    `/api/v1/submissions/${encodeURIComponent(submissionId)}/report`
+  );
+}
+
+/** 接口 14: GET /api/v1/teacher/reviews/queue */
+export function getTeacherReviewQueueApi(query?: {
+  assignment_id?: string;
+  status?: SubmissionStatus;
+  page?: number;
+  page_size?: number;
+}): Promise<TeacherReviewQueueResponse> {
+  return httpGet<TeacherReviewQueueResponse>("/api/v1/teacher/reviews/queue", query);
+}
+
+/** 接口 15: POST /api/v1/teacher/reviews/{submission_id} */
+export function submitTeacherReviewDecisionApi(
+  submissionId: string,
+  payload: TeacherReviewDecisionRequest
+): Promise<TeacherReviewDecisionResponse> {
+  return httpPost<TeacherReviewDecisionResponse, TeacherReviewDecisionRequest>(
+    `/api/v1/teacher/reviews/${encodeURIComponent(submissionId)}`,
+    payload
+  );
+}
