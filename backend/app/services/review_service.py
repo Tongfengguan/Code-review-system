@@ -1,0 +1,818 @@
+"""0 LLM 公开用例试运行、两段短事务 POST-SSE 流式初审编排与后台僵尸态巡检服务。
+
+核心工程与安全红线：
+1. 接口 9 (dry-run)：严格 0 LLM 调用、不写入 submissions 表、强制 public_only=True 仅跑公开用例；
+   即使作业已过 deadline，只要 is_published=True 仍允许学生在线自测公开用例。
+2. 接口 10 (submissions/stream)：
+   - 并发信号量前置：在开启短事务 1 与创建 StreamingResponse 前带超时获取 REVIEW_CONCURRENCY_SEM，
+     满载直接抛 429，不产生任何脏提交记录；
+   - 短事务 1：校验已发布、扩展名、UTC 截止时间、行锁校验 correct 锁定与 ai_reviewing 并发冲突，
+     落库 status='ai_reviewing' 后立即关闭 AsyncSession 释放连接；
+   - 流式运行期：严格 0 DB 连接占用，后台运行 ReviewPipeline.execute，每 15s 无事件发送
+     ': keep-alive\\n\\n' 心跳，高频检测 request.is_disconnected() 及时取消任务；
+   - 短事务 2：落库 review_reports；若过审达标，必须先对旧 pending_teacher 行加
+     SELECT ... FOR UPDATE 置为 superseded 并执行 await db.flush()，再将当前提交更新为
+     pending_teacher，否则置 ai_rejected；
+   - 异常与断连补偿：finally 块通过 asyncio.shield 补偿短事务确保异常或中断的
+     ai_reviewing 复位为 failed，并 100% 归还并发信号量。
+3. 后台巡检：按 UTC 时间精准回收超过 3 分钟的僵尸 ai_reviewing 记录并清理超 60s 的沙箱孤儿容器。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import logging
+import time
+import weakref
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from fastapi import HTTPException, Request, status
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal
+from app.models.assignment import Assignment
+from app.models.review_report import ReviewReport
+from app.models.submission import Submission
+from app.models.user import User
+from app.schemas.enums import AssignmentLanguage, SubmissionStatus
+from app.schemas.submissions import (
+    DryRunRequest,
+    DryRunResponse,
+    SSEDonePayload,
+    SSEErrorPayload,
+    SSEEventFrame,
+    SSEStageProgressPayload,
+    SubmissionStreamRequest,
+)
+from review_engine.llm_client import AsyncLLMClient
+from review_engine.pipeline import ReviewPipeline
+from review_engine.sandbox_runner import cleanup_orphan_containers, run_tests_in_sandbox
+from review_engine.schemas import (
+    EntrySignatureSpec,
+    PipelineExecutionOutput,
+    PipelineStepName,
+    PolicyLevel,
+    ProgrammingLanguage,
+    ReviewContext,
+    RubricDimensionSpec,
+    SandboxRunResult,
+    SandboxTestCaseSpec,
+    StageEvent,
+    StageEventType,
+)
+from review_engine.static_analyzer import analyze_static
+
+logger = logging.getLogger(__name__)
+
+# 可在离线单测中通过 monkeypatch 快速调整的时序阈值（生产保持默认常量）
+REVIEW_CONCURRENCY_ACQUIRE_TIMEOUT_SEC: float = 1.5
+SSE_HEARTBEAT_INTERVAL_SEC: float = 15.0
+SSE_POLL_INTERVAL_SEC: float = 0.25
+
+_EXPECTED_EXTENSIONS: dict[str, tuple[str, ...]] = {
+    AssignmentLanguage.PYTHON.value: (".py",),
+    AssignmentLanguage.C.value: (".c",),
+    AssignmentLanguage.CPP.value: (".cpp",),
+}
+
+_LOOP_REVIEW_SEMAPHORES: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop,
+    tuple[int, asyncio.Semaphore],
+] = weakref.WeakKeyDictionary()
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedStreamReview:
+    """短事务 1 提交并关闭会话后传递给零占库流式阶段的纯内存快照。"""
+
+    submission_id: UUID
+    assignment_id: UUID
+    student_id: UUID
+    version_no: int
+    ai_pass_threshold: float
+    review_context: ReviewContext
+
+
+def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
+    """可覆盖的异步数据库会话工厂依赖（流式接口严禁使用长生命周期 yield AsyncSession）。"""
+    return AsyncSessionLocal
+
+
+def get_review_pipeline() -> ReviewPipeline:
+    """可覆盖的 4 步 AI 评审流水线依赖（生产环境直连真实 DeepSeek API，严禁内置伪造模型）。"""
+    llm_client = AsyncLLMClient(
+        api_key=settings.LLM_API_KEY if settings.LLM_API_KEY else None,
+        base_url=settings.LLM_BASE_URL,
+        model=settings.LLM_MODEL,
+        timeout=settings.LLM_TIMEOUT_SEC,
+        max_retries=settings.LLM_MAX_RETRIES,
+    )
+    return ReviewPipeline(llm_client=llm_client)
+
+
+def get_review_concurrency_semaphore() -> asyncio.Semaphore:
+    """按当前事件循环获取全局流式初审并发限流信号量（兼容生产单循环与 pytest 多循环）。"""
+    loop = asyncio.get_running_loop()
+    limit = max(1, int(settings.REVIEW_CONCURRENCY_LIMIT))
+    cached = _LOOP_REVIEW_SEMAPHORES.get(loop)
+    if cached is None or cached[0] != limit:
+        sem = asyncio.Semaphore(limit)
+        _LOOP_REVIEW_SEMAPHORES[loop] = (limit, sem)
+        return sem
+    return cached[1]
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """将 datetime 安全归一化为 UTC aware 时间戳。"""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _validate_filename_matches_language(filename: str, language: str) -> None:
+    """校验请求源码文件扩展名与作业目标编程语言严格一致，不匹配返回 400。"""
+    allowed_exts = _EXPECTED_EXTENSIONS.get(language)
+    if not allowed_exts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的作业编程语言: {language}",
+        )
+    lower_name = filename.strip().lower()
+    if not any(lower_name.endswith(ext) for ext in allowed_exts):
+        expected_str = " / ".join(allowed_exts)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"源码文件名 '{filename}' 的扩展名与作业语言 '{language}' 不匹配"
+                f"（期望扩展名: {expected_str}）"
+            ),
+        )
+
+
+def _parse_entry_signature(
+    language: str,
+    raw_sig: dict[str, Any] | EntrySignatureSpec | None,
+) -> EntrySignatureSpec | None:
+    """仅当语言为 python 且配置非空时构造 EntrySignatureSpec，C/C++ 一律返回 None。"""
+    if language != AssignmentLanguage.PYTHON.value or not raw_sig:
+        return None
+    if isinstance(raw_sig, EntrySignatureSpec):
+        return raw_sig
+    if isinstance(raw_sig, dict) and raw_sig.get("name"):
+        return EntrySignatureSpec.model_validate(raw_sig)
+    return None
+
+
+def _parse_test_cases(raw_cases: list[dict[str, Any]] | None) -> list[SandboxTestCaseSpec]:
+    return [
+        tc if isinstance(tc, SandboxTestCaseSpec) else SandboxTestCaseSpec.model_validate(tc)
+        for tc in (raw_cases or [])
+    ]
+
+
+def _parse_rubric_specs(raw_rubric: list[dict[str, Any]] | None) -> list[RubricDimensionSpec]:
+    return [
+        item
+        if isinstance(item, RubricDimensionSpec)
+        else RubricDimensionSpec.model_validate(item)
+        for item in (raw_rubric or [])
+    ]
+
+
+def encode_sse_frame(
+    *,
+    seq: int,
+    event_type: StageEventType,
+    step_name: PipelineStepName,
+    payload: dict[str, Any],
+    duration_ms: int = 0,
+    timestamp: datetime | None = None,
+) -> str:
+    """将标准 SSEEventFrame 序列化为符合 EventSource / POST-SSE 规范的文本帧。"""
+    frame = SSEEventFrame(
+        id=str(seq),
+        event_type=event_type,
+        step_name=step_name,
+        payload=payload,
+        duration_ms=max(0, int(duration_ms)),
+        timestamp=timestamp if timestamp is not None else datetime.now(UTC),
+    )
+    return f"id: {seq}\nevent: {event_type}\ndata: {frame.model_dump_json()}\n\n"
+
+
+# ==============================================================================
+# 1. 接口 9：0 LLM 公开用例一键试运行 (POST /api/v1/assignments/{id}/dry-run)
+# ==============================================================================
+
+
+async def run_assignment_dry_run(
+    db: AsyncSession,
+    assignment_id: UUID,
+    req: DryRunRequest,
+) -> DryRunResponse:
+    """执行 0 LLM 公开用例一键试运行（不写 submissions 表，过截止时间但已发布仍允许自测）。"""
+    asg_res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
+    asg = asg_res.scalar_one_or_none()
+    if asg is None or not asg.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="作业不存在或尚未发布",
+        )
+
+    lang_str = asg.language
+    _validate_filename_matches_language(req.filename, lang_str)
+
+    lang: ProgrammingLanguage = (
+        "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
+    )
+    entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
+    test_cases = _parse_test_cases(asg.test_cases_config)
+    asg_uuid = asg.id
+
+    # 提取纯内存配置后立即释放连接回池，避免容器执行期白占数据库连接
+    await db.close()
+
+    static_res = await analyze_static(
+        source_code=req.source_code,
+        language=lang,
+        entry_signature=entry_sig,
+        filename=req.filename,
+        timeout_sec=float(settings.SANDBOX_TIMEOUT_SEC),
+    )
+
+    if not static_res.syntax_valid or static_res.signature_mismatch:
+        return DryRunResponse(
+            assignment_id=asg_uuid,
+            language=AssignmentLanguage(lang_str),
+            static_check=static_res,
+            sandbox_result=None,
+            short_circuited=not static_res.syntax_valid,
+            signature_gated=bool(static_res.signature_mismatch),
+            total_tokens=0,
+        )
+
+    sandbox_res = await run_tests_in_sandbox(
+        source_code=req.source_code,
+        filename=req.filename,
+        test_cases=test_cases,
+        language=lang,
+        entry_signature=entry_sig,
+        public_only=True,
+        timeout_sec=settings.SANDBOX_TIMEOUT_SEC,
+    )
+
+    is_link_compile_err = sandbox_res.status == "compile_error"
+    return DryRunResponse(
+        assignment_id=asg_uuid,
+        language=AssignmentLanguage(lang_str),
+        static_check=static_res,
+        sandbox_result=sandbox_res,
+        short_circuited=is_link_compile_err,
+        signature_gated=False,
+        total_tokens=0,
+    )
+
+
+# ==============================================================================
+# 2. 接口 10：两段短事务 POST-SSE 流式初审编排
+# ==============================================================================
+
+
+async def create_reviewing_submission_tx1(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    assignment_id: UUID,
+    student: User,
+    req: SubmissionStreamRequest,
+) -> PreparedStreamReview:
+    """短事务 1：校验作业截止与状态锁，写入 submissions(status='ai_reviewing') 后立即关闭连接。"""
+    async with session_factory() as db:
+        asg = (
+            await db.execute(select(Assignment).where(Assignment.id == assignment_id))
+        ).scalar_one_or_none()
+        if asg is None or not asg.is_published:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="作业不存在或尚未发布",
+            )
+
+        _validate_filename_matches_language(req.filename, asg.language)
+
+        now_utc = datetime.now(UTC)
+        deadline_utc = _ensure_utc(asg.deadline)
+        if now_utc > deadline_utc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="作业已过截止时间，现仅支持试运行公开用例",
+            )
+
+        existing_stmt = (
+            select(Submission)
+            .where(
+                Submission.assignment_id == assignment_id,
+                Submission.student_id == student.id,
+            )
+            .order_by(Submission.version_no.asc())
+            .with_for_update()
+        )
+        existing_subs = (await db.execute(existing_stmt)).scalars().all()
+
+        if any(s.status == SubmissionStatus.CORRECT.value for s in existing_subs):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="本题已通过教师人工终审锁定，不可重复提交",
+            )
+
+        if any(s.status == SubmissionStatus.AI_REVIEWING.value for s in existing_subs):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="当前已有正在进行的 AI 初审任务，请勿重复提交",
+            )
+
+        next_version = max((s.version_no for s in existing_subs), default=0) + 1
+        code_sha256 = hashlib.sha256(req.source_code.encode("utf-8")).hexdigest()
+
+        sub = Submission(
+            assignment_id=asg.id,
+            student_id=student.id,
+            version_no=next_version,
+            filename=req.filename,
+            source_code=req.source_code,
+            code_sha256=code_sha256,
+            status=SubmissionStatus.AI_REVIEWING.value,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        db.add(sub)
+
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="检测到并发重复提交或终审已锁定，请刷新后重试",
+            ) from exc
+
+        lang: ProgrammingLanguage = (
+            "python"
+            if asg.language == "python"
+            else ("c" if asg.language == "c" else "cpp")
+        )
+        policy: PolicyLevel = (
+            "guided_hint" if asg.policy_level == "guided_hint" else "strict_socratic"
+        )
+        review_ctx = ReviewContext(
+            assignment_title=asg.title,
+            description_md=asg.description_md,
+            language=lang,
+            filename=req.filename,
+            source_code=req.source_code,
+            entry_signature=_parse_entry_signature(asg.language, asg.entry_signature),
+            rubric_config=_parse_rubric_specs(asg.rubric_config),
+            test_cases=_parse_test_cases(asg.test_cases_config),
+            max_score=float(asg.max_score),
+            policy_level=policy,
+            sandbox_timeout_sec=max(1, min(30, int(settings.SANDBOX_TIMEOUT_SEC))),
+        )
+
+        return PreparedStreamReview(
+            submission_id=sub.id,
+            assignment_id=asg.id,
+            student_id=student.id,
+            version_no=sub.version_no,
+            ai_pass_threshold=float(asg.ai_pass_threshold),
+            review_context=review_ctx,
+        )
+
+
+async def finalize_submission_review_tx2(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    prepared: PreparedStreamReview,
+    output: PipelineExecutionOutput,
+    model_name: str,
+) -> SSEDonePayload:
+    """短事务 2：落库 review_reports，按 FOR UPDATE + flush() 顺序更新 superseded 并流转。"""
+    report = output.report
+    tool_evidence = output.tool_evidence
+
+    raw_passed_ai_gate = (
+        (not report.short_circuited)
+        and (not report.signature_gated)
+        and (float(report.overall_score) >= float(prepared.ai_pass_threshold))
+    )
+
+    tests_res = tool_evidence.tests
+    if isinstance(tests_res, SandboxRunResult):
+        pub_passed = tests_res.public_passed
+        pub_total = tests_res.public_total
+        hid_passed = tests_res.hidden_passed
+        hid_total = tests_res.hidden_total
+    elif isinstance(tests_res, dict):
+        pub_passed = int(tests_res.get("public_passed", 0) or 0)
+        pub_total = int(tests_res.get("public_total", 0) or 0)
+        hid_passed = int(tests_res.get("hidden_passed", 0) or 0)
+        hid_total = int(tests_res.get("hidden_total", 0) or 0)
+    else:
+        pub_passed = pub_total = hid_passed = hid_total = 0
+
+    superseded_submission_id: UUID | None = None
+
+    async with session_factory() as db:
+        sub_stmt = (
+            select(Submission)
+            .where(Submission.id == prepared.submission_id)
+            .with_for_update()
+        )
+        sub = (await db.execute(sub_stmt)).scalar_one_or_none()
+        if sub is None:
+            raise RuntimeError(f"目标提交记录不存在: {prepared.submission_id}")
+
+        # 检查流式执行期间教师是否已将该生同题另一条记录核定为 correct
+        correct_exists = (
+            await db.execute(
+                select(Submission.id)
+                .where(
+                    Submission.assignment_id == prepared.assignment_id,
+                    Submission.student_id == prepared.student_id,
+                    Submission.status == SubmissionStatus.CORRECT.value,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        effective_passed_ai_gate = raw_passed_ai_gate and (correct_exists is None)
+        now_utc = datetime.now(UTC)
+
+        report_row = ReviewReport(
+            submission_id=sub.id,
+            model_name=(model_name or settings.LLM_MODEL)[:64],
+            ai_score=round(float(report.overall_score), 2),
+            passed_ai_gate=effective_passed_ai_gate,
+            test_pass_rate=round(float(report.pass_rate), 3),
+            public_passed_count=pub_passed,
+            public_total_count=pub_total,
+            hidden_passed_count=hid_passed,
+            hidden_total_count=hid_total,
+            rubric_scores=[item.model_dump(mode="json") for item in report.rubric_scores],
+            annotations=[ann.model_dump(mode="json") for ann in report.annotations],
+            tool_evidence=tool_evidence.model_dump(mode="json"),
+            guardrail_audit=report.guardrail_audit.model_dump(mode="json"),
+            summary_markdown=report.summary_markdown,
+            short_circuited=bool(report.short_circuited),
+            signature_gated=bool(report.signature_gated),
+            is_degraded=bool(report.is_degraded),
+            total_tokens=int(report.total_tokens),
+            latency_ms=int(report.latency_ms),
+            created_at=now_utc,
+        )
+        db.add(report_row)
+
+        if effective_passed_ai_gate:
+            old_pending_stmt = (
+                select(Submission)
+                .where(
+                    Submission.assignment_id == prepared.assignment_id,
+                    Submission.student_id == prepared.student_id,
+                    Submission.status == SubmissionStatus.PENDING_TEACHER.value,
+                    Submission.id != sub.id,
+                )
+                .with_for_update()
+            )
+            old_pending_subs = (await db.execute(old_pending_stmt)).scalars().all()
+            for old_sub in old_pending_subs:
+                old_sub.status = SubmissionStatus.SUPERSEDED.value
+                old_sub.updated_at = now_utc
+                superseded_submission_id = old_sub.id
+
+            if old_pending_subs:
+                # 关键红线顺序：先 flush 释放部分唯一索引 uq_sub_one_pending_per_stu 槽位
+                await db.flush()
+
+            final_status = SubmissionStatus.PENDING_TEACHER
+            sub.status = final_status.value
+            sub.updated_at = now_utc
+        else:
+            final_status = (
+                SubmissionStatus.SUPERSEDED
+                if (correct_exists is not None and raw_passed_ai_gate)
+                else SubmissionStatus.AI_REJECTED
+            )
+            sub.status = final_status.value
+            sub.updated_at = now_utc
+
+        await db.commit()
+
+    if effective_passed_ai_gate:
+        done_msg = (
+            f"AI 初审达标（{report.overall_score:.1f} >= {prepared.ai_pass_threshold:.1f}），"
+            "已自动流转至教师人工终审队列"
+        )
+    elif correct_exists is not None and raw_passed_ai_gate:
+        done_msg = "本题在评审期间已通过教师人工终审锁定，当前提交已归档为被覆盖版本"
+    elif report.short_circuited or report.signature_gated:
+        done_msg = "命中前置语法或入口函数签名门控（0 Token 短路），请修复后重新提交"
+    else:
+        done_msg = (
+            f"AI 初审得分 {report.overall_score:.1f} 未达过审门槛 "
+            f"({prepared.ai_pass_threshold:.1f})，请根据行级启发引导修改后重新提交"
+        )
+
+    return SSEDonePayload(
+        submission_id=prepared.submission_id,
+        version_no=prepared.version_no,
+        status=final_status,
+        overall_score=float(report.overall_score),
+        ai_pass_threshold=float(prepared.ai_pass_threshold),
+        passed_ai_gate=effective_passed_ai_gate,
+        pass_rate=float(report.pass_rate),
+        rubric_scores=report.rubric_scores,
+        short_circuited=bool(report.short_circuited),
+        signature_gated=bool(report.signature_gated),
+        is_degraded=bool(report.is_degraded),
+        superseded_submission_id=superseded_submission_id,
+        total_tokens=int(report.total_tokens),
+        latency_ms=int(report.latency_ms),
+        message=done_msg,
+    )
+
+
+async def mark_submission_failed_tx(
+    session_factory: async_sessionmaker[AsyncSession],
+    submission_id: UUID,
+) -> bool:
+    """异常或客户端断连取消补偿短事务：将仍停留在 ai_reviewing 的记录安全复位为 failed。"""
+    async with session_factory() as db:
+        stmt = (
+            select(Submission)
+            .where(
+                Submission.id == submission_id,
+                Submission.status == SubmissionStatus.AI_REVIEWING.value,
+            )
+            .with_for_update()
+        )
+        sub = (await db.execute(stmt)).scalar_one_or_none()
+        if sub is None:
+            return False
+        sub.status = SubmissionStatus.FAILED.value
+        sub.updated_at = datetime.now(UTC)
+        await db.commit()
+        return True
+
+
+async def _shielded_mark_failed(
+    session_factory: async_sessionmaker[AsyncSession],
+    submission_id: UUID,
+) -> None:
+    """在独立屏蔽任务中执行失败补偿事务，避免受流式生成器取消信号打断。"""
+    task = asyncio.create_task(mark_submission_failed_tx(session_factory, submission_id))
+    await asyncio.shield(task)
+
+
+async def stream_submission_review_events(
+    *,
+    request: Request,
+    prepared: PreparedStreamReview,
+    session_factory: async_sessionmaker[AsyncSession],
+    pipeline: ReviewPipeline,
+    release_semaphore: Callable[[], None],
+) -> AsyncGenerator[str, None]:
+    """零数据库占库 POST-SSE 事件流异步生成器（含 15s 心跳、断连取消、短事务 2 与异常兜底）。"""
+    t0 = time.perf_counter()
+    seq = 0
+    terminal_committed = False
+    compensated = False
+    current_step: PipelineStepName = "pre_check"
+    pipeline_task: asyncio.Task[PipelineExecutionOutput] | None = None
+    queue: asyncio.Queue[StageEvent | None] = asyncio.Queue()
+
+    async def _on_stage_event(ev: StageEvent) -> None:
+        await queue.put(ev)
+
+    async def _run_pipeline_bg() -> PipelineExecutionOutput:
+        try:
+            return await pipeline.execute(prepared.review_context, emit=_on_stage_event)
+        finally:
+            await queue.put(None)
+
+    try:
+        seq += 1
+        init_payload = SSEStageProgressPayload(
+            message="提交已创建，正在启动 4 步确定性初审流水线...",
+            submission_id=prepared.submission_id,
+            version_no=prepared.version_no,
+        )
+        yield encode_sse_frame(
+            seq=seq,
+            event_type="stage_progress",
+            step_name="pre_check",
+            payload=init_payload.model_dump(mode="json"),
+            duration_ms=0,
+        )
+
+        pipeline_task = asyncio.create_task(_run_pipeline_bg())
+        last_activity = time.monotonic()
+        client_disconnected = False
+
+        while True:
+            if await request.is_disconnected():
+                client_disconnected = True
+                pipeline_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pipeline_task
+                break
+
+            elapsed_idle = time.monotonic() - last_activity
+            wait_sec = min(
+                SSE_POLL_INTERVAL_SEC,
+                max(0.01, SSE_HEARTBEAT_INTERVAL_SEC - elapsed_idle),
+            )
+            try:
+                ev = await asyncio.wait_for(queue.get(), timeout=wait_sec)
+            except TimeoutError:
+                if (time.monotonic() - last_activity) >= SSE_HEARTBEAT_INTERVAL_SEC:
+                    yield ": keep-alive\n\n"
+                    last_activity = time.monotonic()
+                continue
+
+            if ev is None:
+                break
+
+            current_step = ev.step_name
+            seq += 1
+            yield encode_sse_frame(
+                seq=seq,
+                event_type=ev.event_type,
+                step_name=ev.step_name,
+                payload=ev.payload,
+                duration_ms=ev.duration_ms,
+                timestamp=ev.timestamp,
+            )
+            last_activity = time.monotonic()
+
+        if client_disconnected:
+            await _shielded_mark_failed(session_factory, prepared.submission_id)
+            compensated = True
+            return
+
+        output = await pipeline_task
+        model_name = str(
+            getattr(getattr(pipeline, "llm_client", None), "model", None) or settings.LLM_MODEL
+        )
+        done_payload = await finalize_submission_review_tx2(
+            session_factory=session_factory,
+            prepared=prepared,
+            output=output,
+            model_name=model_name,
+        )
+        terminal_committed = True
+
+        seq += 1
+        total_ms = max(0, int((time.perf_counter() - t0) * 1000))
+        yield encode_sse_frame(
+            seq=seq,
+            event_type="done",
+            step_name="done",
+            payload=done_payload.model_dump(mode="json"),
+            duration_ms=total_ms,
+        )
+    except (asyncio.CancelledError, GeneratorExit):
+        if pipeline_task is not None and not pipeline_task.done():
+            pipeline_task.cancel()
+            with contextlib.suppress(BaseException):
+                await pipeline_task
+        if not terminal_committed and not compensated:
+            with contextlib.suppress(BaseException):
+                await _shielded_mark_failed(session_factory, prepared.submission_id)
+            compensated = True
+        raise
+    except Exception as exc:
+        logger.exception(
+            "POST-SSE 评审流水线异常 (submission_id=%s): %s",
+            prepared.submission_id,
+            exc,
+        )
+        if not terminal_committed and not compensated:
+            with contextlib.suppress(BaseException):
+                await _shielded_mark_failed(session_factory, prepared.submission_id)
+            compensated = True
+
+        with contextlib.suppress(BaseException):
+            if not await request.is_disconnected():
+                seq += 1
+                err_payload = SSEErrorPayload(
+                    code="ERR_PIPELINE_FAILED",
+                    message="评审流水线执行异常，提交状态已安全复位为失败，请稍后重试",
+                    submission_id=prepared.submission_id,
+                )
+                total_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                yield encode_sse_frame(
+                    seq=seq,
+                    event_type="error",
+                    step_name=current_step,
+                    payload=err_payload.model_dump(mode="json"),
+                    duration_ms=total_ms,
+                )
+    finally:
+        try:
+            if pipeline_task is not None and not pipeline_task.done():
+                pipeline_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await pipeline_task
+            if not terminal_committed and not compensated:
+                with contextlib.suppress(BaseException):
+                    await _shielded_mark_failed(session_factory, prepared.submission_id)
+                compensated = True
+        finally:
+            release_semaphore()
+
+
+# ==============================================================================
+# 3. Lifespan 3 分钟 UTC 僵尸态回收与 60s 沙箱孤儿容器后台巡检
+# ==============================================================================
+
+
+async def recover_zombie_reviews(
+    session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
+    max_age_sec: int | None = None,
+    *,
+    now_utc: datetime | None = None,
+) -> int:
+    """严格按 UTC 时间差批量回收超过 max_age_sec（默认 180s）的僵尸 ai_reviewing 记录。"""
+    effective_age = (
+        int(settings.ZOMBIE_REVIEW_TIMEOUT_SEC) if max_age_sec is None else int(max_age_sec)
+    )
+    ref_utc = _ensure_utc(now_utc) if now_utc is not None else datetime.now(UTC)
+    cutoff = ref_utc - timedelta(seconds=effective_age)
+
+    async with session_factory() as db:
+        stmt = (
+            update(Submission)
+            .where(
+                Submission.status == SubmissionStatus.AI_REVIEWING.value,
+                Submission.created_at < cutoff,
+            )
+            .values(
+                status=SubmissionStatus.FAILED.value,
+                updated_at=ref_utc,
+            )
+            .returning(Submission.id)
+        )
+        recovered_ids = (await db.execute(stmt)).scalars().all()
+        await db.commit()
+        count = len(recovered_ids)
+
+    if count > 0:
+        logger.warning("已自动回收 %d 条超时僵尸 ai_reviewing 提交记录（置为 failed）", count)
+    return count
+
+
+async def run_periodic_maintenance_loop(
+    *,
+    session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
+    interval_sec: float = 60.0,
+    zombie_max_age_sec: int | None = None,
+    orphan_max_age_sec: int | None = None,
+) -> None:
+    """后台定时巡检协程：周期性回收僵尸评审记录与存活超限的 educode.sandbox=true 孤儿容器。"""
+    sleep_sec = max(0.05, float(interval_sec))
+    effective_orphan_age = (
+        int(settings.ORPHAN_CONTAINER_MAX_AGE_SEC)
+        if orphan_max_age_sec is None
+        else int(orphan_max_age_sec)
+    )
+
+    try:
+        while True:
+            await asyncio.sleep(sleep_sec)
+            try:
+                await recover_zombie_reviews(
+                    session_factory=session_factory,
+                    max_age_sec=zombie_max_age_sec,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("后台巡检回收僵尸评审记录失败: %s", exc)
+
+            try:
+                removed = await cleanup_orphan_containers(max_age_sec=effective_orphan_age)
+                if removed > 0:
+                    logger.warning("后台巡检已强制清理 %d 个超时沙箱孤儿容器", removed)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("后台巡检清理沙箱孤儿容器失败: %s", exc)
+    except asyncio.CancelledError:
+        logger.debug("后台维护巡检协程已优雅停止")
+        raise

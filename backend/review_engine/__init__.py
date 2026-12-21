@@ -1,5 +1,6 @@
 """独立轻量 AI 评审内核子包（进程内直调，严格零 Web/ORM 依赖）。"""
 
+from review_engine.pipeline import EventEmitter, ReviewPipeline, run_review_pipeline
 from review_engine.schemas import (
     HIDDEN_CASE_REDACTED,
     MAX_SOURCE_BYTES,
@@ -36,6 +37,7 @@ from review_engine.schemas import (
     ToolEvidenceBundle,
     UpstreamLLMError,
 )
+from review_engine.static_analyzer import analyze_static
 
 __all__ = [
     "AnnotationCategory",
@@ -45,6 +47,7 @@ __all__ = [
     "ContainerInputEnvelope",
     "DetectedFunctionSignature",
     "EntrySignatureSpec",
+    "EventEmitter",
     "GuardrailAudit",
     "GuardrailLayer",
     "GuardrailViolation",
@@ -57,6 +60,7 @@ __all__ = [
     "PolicyLevel",
     "ProgrammingLanguage",
     "ReviewContext",
+    "ReviewPipeline",
     "ReviewResultSchema",
     "RubricDimensionSpec",
     "RubricItemScore",
@@ -72,4 +76,6 @@ __all__ = [
     "StrippedCaseInput",
     "ToolEvidenceBundle",
     "UpstreamLLMError",
+    "analyze_static",
+    "run_review_pipeline",
 ]

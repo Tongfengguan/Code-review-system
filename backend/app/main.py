@@ -1,5 +1,11 @@
-"""EduCode AI 代码评审系统 FastAPI 业务网关主入口。"""
+"""EduCode AI 代码评审系统 FastAPI 业务网关主入口（含 lifespan 僵尸态与沙箱孤儿容器巡检）。"""
 
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -8,16 +14,69 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import api_v1_router
 from app.core.config import settings
+from app.services.review_service import (
+    get_db_session_factory,
+    recover_zombie_reviews,
+    run_periodic_maintenance_loop,
+)
+from review_engine.sandbox_runner import cleanup_orphan_containers
+
+logger = logging.getLogger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """应用生命周期钩子（Wave 2 将在此扩展沙箱孤儿容器与僵尸评审巡检协程）。"""
-    yield
+def _resolve_bg_tasks_enabled(explicit_flag: bool | None) -> bool:
+    if explicit_flag is not None:
+        return bool(explicit_flag)
+    raw = os.getenv("EDUCODE_DISABLE_BG_TASKS", "").strip().lower()
+    return raw not in {"1", "true", "yes"}
 
 
-def create_app() -> FastAPI:
-    """构建并配置 FastAPI 应用实例。"""
+def create_app(
+    *,
+    enable_background_tasks: bool | None = None,
+    maintenance_interval_sec: float = 60.0,
+) -> FastAPI:
+    """构建并配置 FastAPI 应用实例（支持按需开关后台僵尸评审回收与沙箱孤儿巡检任务）。"""
+    bg_enabled = _resolve_bg_tasks_enabled(enable_background_tasks)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        """应用生命周期钩子：启动时回收历史僵尸记录与孤儿容器，并维护 60s 周期后台巡检。"""
+        maintenance_task: asyncio.Task[None] | None = None
+        if bg_enabled:
+            factory_provider = application.dependency_overrides.get(
+                get_db_session_factory,
+                get_db_session_factory,
+            )
+            active_session_factory = factory_provider()
+
+            try:
+                await recover_zombie_reviews(session_factory=active_session_factory)
+            except Exception as exc:
+                logger.warning("启动期回收僵尸评审记录失败（不影响网关启动）: %s", exc)
+
+            try:
+                await cleanup_orphan_containers(
+                    max_age_sec=settings.ORPHAN_CONTAINER_MAX_AGE_SEC,
+                )
+            except Exception as exc:
+                logger.warning("启动期清理沙箱孤儿容器失败（不影响网关启动）: %s", exc)
+
+            maintenance_task = asyncio.create_task(
+                run_periodic_maintenance_loop(
+                    session_factory=active_session_factory,
+                    interval_sec=maintenance_interval_sec,
+                )
+            )
+
+        try:
+            yield
+        finally:
+            if maintenance_task is not None and not maintenance_task.done():
+                maintenance_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await maintenance_task
+
     application = FastAPI(
         title=settings.APP_NAME,
         version="0.1.0",
