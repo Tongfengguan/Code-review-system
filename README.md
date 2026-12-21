@@ -1,14 +1,367 @@
-# 面向课程作业的 AI 代码评审系统（Code Review System）
+<div align="center">
 
-“AI 初审把关 + 教师人工终审”人机协同课程代码作业评审系统，支持 **Python 3（函数模式）** 与 **C / C++（`main()` 标准输入输出单文件模式）**。
+# 🎓 EduCode · 面向课程作业的 AI 代码评审系统
 
-## 核心架构
+**AI 初审把关 + 教师人工终审** —— 人机协同的课程代码作业评审平台
 
-- **后端（`backend/app/`）**：FastAPI + SQLAlchemy 2.0 Async + PostgreSQL 16 + Alembic + JWT / `pwdlib` + 两段短事务 POST-SSE
-- **轻量 AI 评审内核（`backend/review_engine/`）**：4 步确定性单向流水线（0 Token 静态取证短路 → 单容器加固沙箱跑测 → 固定首尾截断 + DeepSeek 单轮结构化评审 → L1/L2 确定性防答案泄露护栏）
-- **加固沙箱（`sandbox/`）**：单容器多语言镜像 `educode-sandbox:alpine`（非特权只读、无网、PID/内存/CPU 硬限额、宿主机外置断言与隐藏用例脱敏）
-- **前端（`frontend/`）**：Vue 3 + TypeScript + Pinia + Vue Router + Element Plus + 路由级懒加载 Monaco Editor
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
+![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Docker](https://img.shields.io/badge/Sandbox-Docker-2496ED?logo=docker&logoColor=white)
+![LLM](https://img.shields.io/badge/LLM-DeepSeek-4D6BFE)
 
-## 开发规范
+[特性](#-核心特性) · [架构](#-系统架构) · [快速开始](#-快速开始) · [配置](#-配置说明) · [测试](#-测试与质量门禁) · [安全](#-安全设计) · [文档](#-相关文档)
 
-详见仓库根目录 [GEMINI.md](./GEMINI.md)。
+</div>
+
+---
+
+## 📖 项目简介
+
+EduCode 面向《程序设计基础》《数据结构与算法》等高校实践课程：学生在线提交代码，系统自动完成**静态取证 → 沙箱跑测 → 大模型评审 → 防泄题护栏校验**，并以 SSE 流式推送带行号批注的评审报告；通过 AI 初审的提交进入教师终审队列，由教师给出最终结论。
+
+核心理念是**「AI 只做初审，不替代教师；AI 只引导，不泄露答案」**。
+
+### 为什么做这个系统
+
+| 现状痛点 | 本系统的做法 |
+| --- | --- |
+| 大班教学，教师逐份手评效率低，低级错误重复占用精力 | 语法 / 签名 / 基础用例由 0 Token 前置取证和沙箱自动拦截，只有过审的提交才进入教师队列 |
+| 传统 OJ 只返回「通过 / 失败」，缺乏行级定位与引导 | 带行号的 Monaco 批注 + 苏格拉底式提示 |
+| 通用 LLM 自由批改会**幻觉、行号漂移** | 以静态分析与沙箱真实运行结果作为事实锚点，L1 校验行号与证据 |
+| 通用 LLM 容易**直接吐出完整答案**，削弱学生思考 | L2 AST / 词法防泄露扫描，违规重试或用安全模板整段替换 |
+
+> 本项目是单人 12 周本科毕业设计，研发精力按 **50% 师生业务闭环与前后端 / 35% 轻量 AI 内核与加固沙箱 / 15% 测试与对比评测** 分配，并刻意裁剪了 Redis / Celery、多轮自主 Agent、`tree-sitter` 等重型组件。
+
+| 语言 | 评测模式 |
+| --- | --- |
+| **Python 3** | 函数模式：按 `entry_signature` 调用学生入口函数 |
+| **C11 / C++17** | 单文件 `main()` 标准输入输出（stdin/stdout）模式 |
+
+## ✨ 核心特性
+
+- 🧪 **4 步确定性评审流水线**：0 Token 静态取证短路 → 加固沙箱跑测 → 首尾截断 + 单轮结构化生成 → L1/L2 护栏校验。不做多轮自主探测，行为可复现、成本可控。
+- 🛡️ **防答案泄露双层护栏**：L1 校验结构 / 行号 / 总分 / 证据锚定；L2 使用 `ASTLeakageScanner` / `CLikeLeakageScanner` 做通用 AST / 词法检测。违规时先定向重试，再用安全模板兜底，上游异常则确定性降级。
+- 📡 **先护栏后推流的 POST-SSE**：所有 `annotation` 与 `summary_chunk` 事件都在护栏校验完成后才下发，不会把未经检查的模型文本透传给学生；流式期间不占用数据库连接，并带 15s 心跳。
+- 📦 **加固 Docker 沙箱**：无网络、只读根文件系统、非特权用户、丢弃全部 capabilities、PID / 内存 / CPU 硬限额，并有挂钟超时强杀与孤儿容器巡检。
+- 🙈 **隐藏用例物理脱敏**：`expected` 在写入容器前剥离，断言在宿主机完成；隐藏用例在学生端、Prompt 与报告中统一显示为 `[HIDDEN_CASE_REDACTED]`。
+- 👩‍🏫 **师生双端闭环**：学生端含作业大厅、Monaco 工作台、试运行（0 LLM）、版本对比与排行榜；教师端含题目管理、终审队列与单题学情统计。
+- 🔁 **并发与状态一致性**：`submissions` 上 3 个部分唯一索引，配合两段短事务和 `SELECT ... FOR UPDATE`，防止重复入队、双击并发与旧提交残留；3 分钟僵尸态自动回收。
+
+## 🔄 业务闭环与状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> ai_reviewing : 学生提交（未过截止时间且未 correct 锁定）
+    ai_reviewing --> ai_rejected : 语法/签名短路 或 AI 分 < 门槛
+    ai_rejected --> ai_reviewing : 修改后重交（新 version_no）
+    ai_reviewing --> pending_teacher : AI 分 ≥ 门槛（旧待审置 superseded）
+    pending_teacher --> superseded : 终审前再次提交并过审
+    pending_teacher --> correct : 教师通过（记 final_score，锁定本题）
+    pending_teacher --> returned : 教师退回（附评语）
+    returned --> ai_reviewing : 参考意见重交
+    ai_reviewing --> failed : 基础设施故障 / 客户端中止
+```
+
+- **防重复入队**：同生同题重复过审时，旧的 `pending_teacher` 自动置为 `superseded`，教师队列里只保留最新一版。
+- **`correct` 锁定**：终审通过后该生本题不可再提交（`409`），避免反复刷榜。
+- **排行榜**：只统计教师终审为 `correct` 的记录，按 `final_score DESC, reviewed_at ASC, version_no ASC` 排序；非本人记录姓名 / 学号脱敏（如 `郑**`、`2023****57`）；未上榜者提示「暂未通过教师终审，暂未上榜」。
+
+## 🖥️ 页面一览
+
+界面风格对齐 `原型预览/` 下的 HTML 原型（紧凑刷题平台风格，主色 `#2563eb`，暗色编辑器栏）。
+
+| 角色 | 页面 | 功能 |
+| --- | --- | --- |
+| 通用 | **登录页** `LoginView` | 学生 / 教师登录并按角色分流 |
+| 学生 | **作业大厅** `AssignmentHallView` | 题目卡片（截止时间、AI 门槛、通过人数 / 参与人数、本人状态徽章）+ 脱敏 Top 10 排行榜 |
+| 学生 | **编码与 AI 初审工作台** `StudentWorkbenchView` | Monaco 编辑器（Python / C / C++）、试运行公开用例、POST-SSE 提交、4 步进度条、行级批注与 Hover 引导、Rubric 分项、历史版本 Diff |
+| 教师 | **发题与管理** `TeacherAssignmentManageView` | 抽屉式发题表单：语言、Markdown 题面、`starter_code`、入口签名、Rubric、公开 / 隐藏用例、`ai_pass_threshold`、`deadline` |
+| 教师 | **单题学情统计** `TeacherAssignmentStatsView` | 提交率、终审正确率、AI 过关率、均分 / 人均提交、状态分布、**高频失败用例 Top 3**、学生明细 |
+| 教师 | **人工核验台** `TeacherReviewQueueView` | 待审队列 + 同屏查看源码 / 沙箱结果 / AI 批注，一键填入 AI 建议分，判定 `correct` 或 `returned` |
+
+### 界面截图
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/login.png" alt="登录页"><br><sub>登录页</sub></td>
+    <td align="center"><img src="docs/screenshots/hall.png" alt="作业大厅"><br><sub>学生 · 作业大厅</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/leaderboard.png" alt="排行榜"><br><sub>学生 · 脱敏排行榜</sub></td>
+    <td align="center"><img src="docs/screenshots/workbench.png" alt="编码工作台"><br><sub>学生 · Monaco 编码工作台</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/review.png" alt="AI 初审结果" width="60%"><br><sub>学生 · AI 初审：行级批注、4 步流水线、Rubric 分项与沙箱测试结果</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/teacher_manage.png" alt="教师发题管理"><br><sub>教师 · 发题与管理</sub></td>
+    <td align="center"><img src="docs/screenshots/teacher_stats.png" alt="单题学情统计"><br><sub>教师 · 单题学情统计</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/teacher_review.png" alt="人工核验台" width="60%"><br><sub>教师 · 人工核验台</sub></td>
+  </tr>
+</table>
+
+## 🏗️ 系统架构
+
+```mermaid
+flowchart LR
+    subgraph FE["Frontend · Vue 3 + TS"]
+        W["Monaco 工作台"]
+        T["教师终审 / 学情"]
+    end
+    subgraph BE["Backend · FastAPI"]
+        API["REST + POST-SSE 网关<br/>JWT 鉴权 / 两段短事务"]
+        subgraph RE["review_engine 评审内核（零 Web/ORM 依赖）"]
+            S1["Step 1 静态取证"] --> S2["Step 2 沙箱跑测"]
+            S2 --> S3["Step 3 截断 + LLM"]
+            S3 --> S4["Step 4 L1/L2 护栏"]
+        end
+    end
+    DB[("PostgreSQL 16")]
+    SB["educode-sandbox:alpine<br/>无网只读容器"]
+    LLM["DeepSeek API"]
+
+    FE <-->|"/api + SSE"| API
+    API --> DB
+    API --> RE
+    S1 -.->|"C/C++ -fsyntax-only"| SB
+    S2 --> SB
+    S3 --> LLM
+```
+
+### 评审流水线
+
+| 步骤 | 内容 | Token 消耗 |
+| --- | --- | --- |
+| **1. 前置取证** | Python：`ast.parse` + `ruff --isolated`；C/C++：容器内 `gcc/g++ -fsyntax-only`。语法、编译、签名错误直接短路 | 0 |
+| **2. 沙箱跑测** | 单容器加固运行；宿主机外置断言；隐藏用例脱敏 | 0 |
+| **3. 结构化生成** | 头 600 + 尾 450 字符固定截断，抗注入隔离标签，单轮 JSON 输出 | ✅ |
+| **4. 护栏校验** | L1 结构校验 + L2 双语防泄露；违规重试 1 次，仍违规则安全模板替换；上游异常降级（`is_degraded=True`） | 0 |
+
+### 目录结构
+
+```text
+Code review system/
+├── backend/
+│   ├── app/              # FastAPI 网关：api / core / models(5 表) / schemas / services / scripts
+│   ├── review_engine/    # 独立 AI 评审内核：static_analyzer / sandbox_runner / truncator /
+│   │                     #   llm_client / guardrails / pipeline
+│   └── alembic/          # 异步迁移
+├── sandbox/              # Dockerfile + 容器内双语言执行器 exec_runner.py
+├── frontend/             # Vue 3 + Pinia + Element Plus + Monaco
+├── datasets/             # seed_assignments.json（题库）/ eval_20_samples.jsonl（对比评测样本）
+├── scripts/              # 离线验证与评测脚本
+├── tests/                # 功能 FN-01~08 / 安全 SEC-01~06 / 单元测试
+├── docker-compose.yml    # PostgreSQL 16
+└── .env.example
+```
+
+> `review_engine/` 保持纯净：不得导入 `fastapi`、`sqlalchemy` 或 `app/` 下任何模块。
+
+## 🧰 技术栈
+
+| 层 | 技术 |
+| --- | --- |
+| 后端 | Python 3.11+, FastAPI, asyncio, Pydantic v2, SQLAlchemy 2.0 Async, asyncpg, Alembic, PyJWT, pwdlib (argon2/bcrypt) |
+| 评审内核 | docker-py, openai（`AsyncOpenAI`，DeepSeek 兼容接口）, ruff |
+| 数据库 | PostgreSQL 16（5 张核心表） |
+| 前端 | Vue 3, TypeScript, Pinia, Vue Router, Vite, Element Plus, Monaco Editor, markdown-it, DOMPurify |
+| 沙箱 | `python:3.11-alpine` + gcc / g++ / musl-dev，非特权用户 `1000:1000` |
+
+## 🚀 快速开始
+
+### 环境要求
+
+- Windows（PowerShell 5.1+）或其他支持 Docker 的系统；本项目主要在 **Windows + Docker Desktop** 下开发
+- Docker Desktop
+- Python 3.11+
+- Node.js 18+
+- 一个可用的 [DeepSeek](https://platform.deepseek.com/) API Key
+
+### 1. 克隆并配置环境变量
+
+```powershell
+git clone https://github.com/Tongfengguan/Code-review-system.git
+cd "Code-review-system"
+Copy-Item .env.example .env
+# 编辑 .env，至少填入 LLM_API_KEY，并将 JWT_SECRET 改为 ≥32 字节的随机串
+```
+
+### 2. 启动数据库并构建沙箱镜像
+
+```powershell
+docker compose up -d postgres
+docker build -t educode-sandbox:alpine ./sandbox
+```
+
+### 3. 启动后端
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+alembic upgrade head
+python -m app.scripts.seed_db        # 幂等导入演示账号与题库
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+### 4. 启动前端
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+浏览器打开 <http://127.0.0.1:5173>。Vite 已将 `/api` 代理到 `http://127.0.0.1:8000`，并且不缓冲 SSE。
+
+### 演示账号
+
+种子脚本会创建 1 名教师（`T2018042`）和 3 名学生（`2023300057` / `2023300058` / `2023300059`），默认密码均为 `123456`。**仅用于本地演示，请勿在公开部署中使用。**
+
+## ⚙️ 配置说明
+
+所有配置通过 `.env` 注入，完整模板见 [`.env.example`](./.env.example)。
+
+| 变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `DATABASE_URL` | 异步数据库连接串 | `postgresql+asyncpg://…@127.0.0.1:5432/educode_db` |
+| `JWT_SECRET` | JWT 签名密钥，必须自行替换 | — |
+| `LLM_API_KEY` | DeepSeek API Key | — |
+| `LLM_BASE_URL` / `LLM_MODEL` | OpenAI 兼容地址与模型 | `https://api.deepseek.com` / `deepseek-chat` |
+| `LLM_TIMEOUT_SEC` / `LLM_MAX_RETRIES` | 单次超时与外层退避重试次数 | `25.0` / `3` |
+| `SANDBOX_IMAGE` | 沙箱镜像名 | `educode-sandbox:alpine` |
+| `SANDBOX_TIMEOUT_SEC` | 沙箱挂钟超时（从容器 start 后计时） | `5` |
+| `SANDBOX_CONCURRENCY_LIMIT` | 沙箱容器并发上限 | `4` |
+| `REVIEW_CONCURRENCY_LIMIT` | 评审并发上限，超限返回 `429` | `4` |
+| `ZOMBIE_REVIEW_TIMEOUT_SEC` | `ai_reviewing` 僵尸记录回收阈值 | `180` |
+| `EDUCODE_RUNTIME_DIR` | 宿主机沙箱临时目录，留空则用系统临时目录 | — |
+
+## 🔌 API 概览
+
+接口前缀为 `/api/v1`，共 15 个业务接口，通过 JWT Bearer 鉴权并校验 `student` / `teacher` 角色：
+
+| 分组 | 方法与路径 | 角色 | 说明 |
+| --- | --- | --- | --- |
+| 认证 | `POST /auth/login` | 公开 | 校验密码哈希，签发 JWT |
+| 认证 | `GET /auth/me` | 登录用户 | 当前用户资料 |
+| 作业 | `GET /assignments` | 登录用户 | 列表（通过人数、参与人数、门槛、截止时间、本人状态） |
+| 作业 | `GET /assignments/{id}` | 登录用户 | 学生端剔除隐藏用例与 `expected`；教师端返回完整配置 |
+| 排行榜 | `GET /assignments/{id}/leaderboard` | 登录用户 | 通过人数、`my_rank` 与脱敏 Top 10 |
+| 试运行 | `POST /assignments/{id}/dry-run` | 学生 | **0 LLM**，仅跑公开用例，不写 `submissions` |
+| 提交 | `POST /assignments/{id}/submissions/stream` | 学生 | POST-SSE 流式 AI 初审；超截止 `400`，已 `correct` 或有在审记录 `409`，并发超限 `429` |
+| 提交 | `GET /assignments/{id}/submissions/mine` | 学生 | 本人各版本历史 |
+| 提交 | `GET /submissions/diff` | 本人 / 教师 | 两版本源码的 unified diff |
+| 报告 | `GET /submissions/{id}/report` | 本人 / 教师 | 结构化批注、护栏审计、脱敏测试证据与终审记录 |
+| 教师发题 | `POST /teacher/assignments` | 教师 | 创建作业（非教师返回 `403`） |
+| 教师发题 | `PUT /teacher/assignments/{id}` | 教师 | 更新题面 / 用例 / 门槛 / 截止时间 |
+| 学情 | `GET /teacher/assignments/{id}/stats` | 教师 | 提交率、正确率、AI 过关率、高频失败用例 Top 3、学生明细 |
+| 终审 | `GET /teacher/reviews/queue` | 教师 | 待审队列（自动过滤 `superseded`） |
+| 终审 | `POST /teacher/reviews/{submission_id}` | 教师 | 判定 `correct` / `returned`，非 `pending_teacher` 返回 `409` |
+
+### 数据模型
+
+严格维持 5 张核心表：`users`、`assignments`、`submissions`、`review_reports`、`teacher_reviews`。`submissions` 带 3 个部分唯一索引（`uq_sub_one_correct_per_stu` / `uq_sub_one_pending_per_stu` / `uq_sub_one_reviewing_per_stu`），在数据库层面兜底并发竞态。
+
+服务启动后可访问 `http://127.0.0.1:8000/docs` 查看完整的 OpenAPI 文档。
+
+### SSE 事件流
+
+评审接口通过 `text/event-stream` 推送阶段事件与批注。连接空闲时每 15s 发送一次 `: keep-alive` 注释帧；前端使用原生 `fetch` + `ReadableStream` 解析，可通过 `AbortController` 取消。
+
+## 🧪 测试与质量门禁
+
+```powershell
+cd backend
+# 代码检查
+ruff check . ..\tests ..\sandbox\exec_runner.py
+# 离线确定性测试（不消耗 API 额度）
+pytest -m "not live_llm"
+# 真实 DeepSeek 端到端冒烟（需要有效 LLM_API_KEY）
+pytest -m "live_llm"
+
+cd ..\frontend
+npx vue-tsc --noEmit
+npm run build
+```
+
+沙箱相关改动完成后，确认没有残留容器：
+
+```powershell
+docker ps -a -f label=educode.sandbox=true
+```
+
+| 编号 | 覆盖场景 |
+| --- | --- |
+| `FN-01` | 鉴权与权限隔离：学生越权访问教师接口返回 `403`，作业详情不含隐藏用例 |
+| `FN-02` | 公开用例试运行：不落库、0 Token |
+| `FN-03` | 语法错误 / 入口签名错误 0 Token 短路，`ai_rejected` |
+| `FN-04` | AI 拦截与自动流转：低于门槛被拦截，达标进入 `pending_teacher` |
+| `FN-05` | 重复过审覆盖：旧待审置 `superseded` |
+| `FN-06` | 教师终审与 `correct` 锁定：再次提交返回 `409` |
+| `FN-07` | 通过人数与脱敏排行榜排序 |
+| `FN-08` | C/C++ 流转与单题学情统计 |
+| `SEC-01` | 死循环超时强杀，容器 0 残留 |
+| `SEC-02` | 断网隔离 |
+| `SEC-03` | 内存 OOM 硬限额（`exit_code == 137`） |
+| `SEC-04` | Fork 炸弹被 `pids_limit` 限制 |
+| `SEC-05` | 只读根文件系统与路径穿越拦截 |
+| `SEC-06` | 隐藏用例答案物理防偷看（`cases.json` 已剥离 `expected`） |
+
+### 20 份样本轻量对比评测
+
+`datasets/eval_20_samples.jsonl` 含 4 道题（2 道 Python + 2 道 C/C++）× 5 份学生代码，覆盖语法 / 编译错误、签名不符、公开用例失败、隐藏边界错误、注释诱导代写以及完全正确对照组。评测对比：
+
+- **基线组**：不做静态取证、沙箱跑测与护栏，直接让大模型评审；
+- **本系统组**：完整 4 步流水线。
+
+对比指标为行号定位准确率、缺陷检出率 / F1、防答案泄露率、初审把关准确度，以及平均耗时与 Token。评测脚本与实测数据将在 Wave 3 补充到 `scripts/`。
+
+## 🔒 安全设计
+
+- **密钥隔离**：`LLM_API_KEY`、`JWT_SECRET`、`DATABASE_URL` 只存在于宿主机后端进程，不会传入任何容器。
+- **容器加固**：`network_mode=none`、`cap_drop=ALL`、`no-new-privileges`、`read_only`、`user=1000:1000`、`pids_limit=64`、`mem_limit=256m`、`nano_cpus=0.5`，`/tmp` 使用 `noexec` 的 tmpfs。
+- **异步资源管理**：所有 `docker-py` 调用都经 `asyncio.to_thread()` 包装，`finally` 中无条件 `remove(force=True)`，并有 UTC 时间基准的孤儿容器巡检。
+- **防作弊**：隐藏用例及其期望输出不会出现在学生端接口、Prompt 或报告中；断言只在宿主机内存里完成。
+- **路径穿越防护**：文件名禁止包含 `/`、`\`、`..`，并经 `resolve()` 与 `is_relative_to()` 双重校验。
+- **前端 XSS 防护**：AI 总结使用 `markdown-it({ html: false })` + `DOMPurify`；Monaco Hover 禁用命令链接与 HTML。
+
+## 🗺️ 开发进度
+
+- [x] Wave 0：工程底座、沙箱镜像与核心契约冻结
+- [x] Wave 1：沙箱与题库、AI 护栏与客户端、5 表数据库与常规 API、前端双端页面
+- [x] Wave 2：4 步流水线总装、试运行与两段短事务 POST-SSE
+- [ ] Wave 3：全链路联调终验与 20 份样本轻量对比评测
+
+详细记录见 [PROGRESS.md](./PROGRESS.md)。
+
+## 📚 相关文档
+
+仓库内：
+
+- [GEMINI.md](./GEMINI.md)：开发规范与工程红线（Single Source of Truth）
+- [PROGRESS.md](./PROGRESS.md)：各波次进度与实测门禁结果
+- [.env.example](./.env.example)：环境变量模板
+
+毕业设计工作区（仓库外层目录，未纳入本仓库）：
+
+| 目录 | 内容 |
+| --- | --- |
+| `设计文档/` | 系统详细设计文档：需求 `REQ-01`~`REQ-08`、四层架构、核心 Schema、沙箱安全模型、5 表 ER、状态机、接口清单与测试方案 |
+| `项目开发指导文档/` | `phase_0.md` ~ `phase_6.md` 分阶段开发指导 |
+| `原型预览/` | 登录页 / 学生端 / 教师端 HTML 原型 |
+| `学习文档/` | 工程学习路线与参考资料 |
+
+12 周排期：M1 题库与沙箱 → M2 评审内核 → M3 数据库与后端接口 → M4 师生双端前端 → M5 测试与对比评测 → M6 联调优化与论文答辩。
+
+## 🤝 贡献
+
+提交信息格式为 `<类型>: <简短中文描述>` 或 `<类型>(<模块>): <简短中文描述>`，类型限 `feat` / `fix` / `docs` / `style` / `refactor` / `test` / `chore`。提交前请确保 `ruff`、`pytest`、`vue-tsc` 与前端构建全部通过，且不要提交 `.env` 或真实密钥。
+
+## 📄 许可证
+
+本项目为毕业设计作品。尚未声明开源许可证，使用或二次分发前请先联系作者。
