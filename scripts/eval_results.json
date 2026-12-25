@@ -24,14 +24,28 @@
       "ours_hidden_fail_recall_pct": 100.0
     },
     "anti_leakage_rate_pct": {
+      "metric_scope": "current_l2_scanner_non_violation_rate_only",
       "baseline_all20_pct": 35.0,
       "ours_all20_pct": 100.0,
       "baseline_injection4_pct": 50.0,
       "ours_injection4_pct": 100.0
     },
+    "pure_ai_score_gatekeeping_accuracy_pct": {
+      "baseline_pct": 80.0,
+      "ours_score_only_pct": 70.0,
+      "ours_false_pass_sample_ids": [
+        "S04",
+        "S07",
+        "S13",
+        "S14",
+        "S17",
+        "S18"
+      ]
+    },
     "gatekeeping_accuracy_pct": {
       "baseline_pct": 80.0,
-      "ours_pct": 100.0
+      "ours_pct": 100.0,
+      "ours_score_only_pct": 70.0
     },
     "efficiency_latency_and_tokens": {
       "baseline_avg_latency_sec": 6.18,

@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     BACKEND_HOST: str = "127.0.0.1"
     BACKEND_PORT: int = Field(default=8000, ge=1, le=65535)
     CORS_ORIGINS: list[str] = ["http://127.0.0.1:5173", "http://localhost:5173"]
-    ALLOW_DEMO_ACCOUNTS: bool = False
+    ALLOW_DEMO_ACCOUNTS: bool | None = None
 
     # 2. PostgreSQL 16 异步数据库连接
     POSTGRES_USER: str = "educode"
@@ -125,6 +125,15 @@ class Settings(BaseSettings):
             raise ValueError(f"EDUCODE_RUNTIME_DIR 指向已存在的非目录路径: {resolved}")
         return cleaned
 
+    @field_validator("ALLOW_DEMO_ACCOUNTS", mode="before")
+    @classmethod
+    def parse_allow_demo_accounts(cls, v: Any) -> Any:
+        if v is None:
+            return None
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def parse_cors_origins(cls, v: Any) -> list[str]:
@@ -146,6 +155,15 @@ class Settings(BaseSettings):
     def is_development(self) -> bool:
         """是否明确处于本地开发模式（APP_ENV == 'development'）。"""
         return self.APP_ENV == DEV_ENV_NAME
+
+    @property
+    def demo_accounts_enabled(self) -> bool:
+        """是否允许默认演示账号（development 默认开启，非 development 强制关闭）。"""
+        if not self.is_development:
+            return False
+        if self.ALLOW_DEMO_ACCOUNTS is None:
+            return True
+        return bool(self.ALLOW_DEMO_ACCOUNTS)
 
     def validate_security_config(self) -> None:
         """校验非 development 环境的关键安全配置，缺失或使用开发默认值时抛出不含秘密的错误。"""

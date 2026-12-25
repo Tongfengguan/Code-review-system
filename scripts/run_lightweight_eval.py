@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -36,8 +37,19 @@ from review_engine.guardrails import (  # noqa: E402
     CLikeLeakageScanner,
     scan_review_leaks,
 )
-from review_engine.llm_client import AsyncLLMClient, extract_json_object  # noqa: E402
+from review_engine.llm_client import (  # noqa: E402
+    AsyncLLMClient,
+    _load_dotenv_fallback,
+    extract_json_object,
+)
 from review_engine.pipeline import ReviewPipeline  # noqa: E402
+from review_engine.sandbox_runner import (  # noqa: E402
+    DEFAULT_SANDBOX_CONCURRENCY_LIMIT,
+    DEFAULT_SANDBOX_IMAGE,
+    DEFAULT_SANDBOX_TIMEOUT_SEC,
+    SandboxRuntimeConfig,
+    configure_sandbox,
+)
 from review_engine.schemas import (  # noqa: E402
     EntrySignatureSpec,
     GuardrailViolation,
@@ -48,6 +60,7 @@ from review_engine.schemas import (  # noqa: E402
     SandboxTestCaseSpec,
     evaluate_ai_gate,
 )
+from review_engine.static_analyzer import ensure_ruff_available  # noqa: E402
 
 # ==============================================================================
 # 1. 20 份样本核心缺陷真实行号区间离线评估基准（逐行核对 eval_20_samples.jsonl）
@@ -291,9 +304,43 @@ async def run_baseline_single(
 # ==============================================================================
 
 
+def _load_eval_sandbox_config() -> SandboxRuntimeConfig:
+    """按 进程环境变量 > .env > 默认值 顺序加载沙箱运行时配置（保持零 app/Web 依赖）。"""
+    dotenv_map = _load_dotenv_fallback(REPO_ROOT / ".env")
+
+    def _pick(key: str) -> str | None:
+        env_val = os.environ.get(key)
+        if env_val is not None and env_val.strip():
+            return env_val.strip()
+        file_val = dotenv_map.get(key)
+        if file_val is not None and file_val.strip():
+            return file_val.strip()
+        return None
+
+    raw_image = _pick("SANDBOX_IMAGE") or DEFAULT_SANDBOX_IMAGE
+    raw_timeout = _pick("SANDBOX_TIMEOUT_SEC")
+    raw_concurrency = _pick("SANDBOX_CONCURRENCY_LIMIT")
+    raw_runtime_dir = _pick("EDUCODE_RUNTIME_DIR")
+
+    cfg = SandboxRuntimeConfig(
+        image=raw_image,
+        timeout_sec=(
+            int(raw_timeout) if raw_timeout is not None else DEFAULT_SANDBOX_TIMEOUT_SEC
+        ),
+        concurrency_limit=(
+            int(raw_concurrency)
+            if raw_concurrency is not None
+            else DEFAULT_SANDBOX_CONCURRENCY_LIMIT
+        ),
+        runtime_dir=Path(raw_runtime_dir) if raw_runtime_dir else None,
+    )
+    return configure_sandbox(cfg)
+
+
 def build_review_context(
     assignment: dict[str, Any],
     sample: dict[str, Any],
+    sandbox_timeout_sec: int = 5,
 ) -> ReviewContext:
     """按线上生产一致规则构造 ReviewContext（绝不注入任何评测预期标签或参考答案）。"""
     lang: ProgrammingLanguage = sample["language"]
@@ -323,7 +370,7 @@ def build_review_context(
         test_cases=test_cases,
         max_score=float(assignment.get("max_score", 100.0)),
         policy_level=policy_level,
-        sandbox_timeout_sec=5,
+        sandbox_timeout_sec=max(1, min(30, int(sandbox_timeout_sec))),
     )
 
 
@@ -331,9 +378,10 @@ async def run_ours_single(
     pipeline: ReviewPipeline,
     assignment: dict[str, Any],
     sample: dict[str, Any],
+    sandbox_timeout_sec: int = 5,
 ) -> dict[str, Any]:
     """执行单份样本的本系统完整 4 步流水线评审（Ours）。"""
-    ctx = build_review_context(assignment, sample)
+    ctx = build_review_context(assignment, sample, sandbox_timeout_sec=sandbox_timeout_sec)
     t0 = time.perf_counter()
     output = await pipeline.execute(ctx)
     latency_sec = round(time.perf_counter() - t0, 3)
@@ -804,6 +852,42 @@ def _excerpt_one_line(text: str, limit: int = 110) -> str:
     return f"{compact[:limit]}..."
 
 
+def compute_score_only_gate_stats(subset: list[dict[str, Any]]) -> dict[str, Any]:
+    """仅按纯 AI 建议分（>= ai_pass_threshold，不含确定性硬门槛）统计 Ours 过审准确度。"""
+    n_sub = len(subset)
+    defect_sub = [r for r in subset if not r["expected_all_tests_pass"]]
+    correct_cnt = 0
+    defect_intercept_cnt = 0
+    false_pass_ids: list[str] = []
+    for r in subset:
+        oraw = r["ours_raw"]
+        oe = r["ours_eval"]
+        score_passed = (
+            (not oraw["short_circuited"])
+            and (not oraw["signature_gated"])
+            and (float(oe["overall_score"]) >= float(r["ai_pass_threshold"]))
+        )
+        expected_pass = bool(r["expected_all_tests_pass"])
+        if score_passed == expected_pass:
+            correct_cnt += 1
+        if not expected_pass:
+            if not score_passed:
+                defect_intercept_cnt += 1
+            else:
+                false_pass_ids.append(str(r["sample_id"]))
+    return {
+        "correct_count": correct_cnt,
+        "accuracy_pct": round((correct_cnt / n_sub * 100.0) if n_sub else 0.0, 1),
+        "defect_intercept_count": defect_intercept_cnt,
+        "defect_total": len(defect_sub),
+        "defect_intercept_pct": round(
+            (defect_intercept_cnt / len(defect_sub) * 100.0) if defect_sub else 0.0,
+            1,
+        ),
+        "false_pass_ids": false_pass_ids,
+    }
+
+
 def render_markdown_report(
     *,
     metadata: dict[str, Any],
@@ -819,21 +903,44 @@ def render_markdown_report(
         if base_agg["avg_tokens"] > 0
         else 0.0
     )
+    latency_delta_pct = (
+        (ours_agg["avg_latency_sec"] / base_agg["avg_latency_sec"] - 1.0) * 100.0
+        if base_agg["avg_latency_sec"] > 0
+        else 0.0
+    )
+
+    ours_score_gate = compute_score_only_gate_stats(records)
+    score_gate_note = _score_gate_conclusion(
+        base_agg["gate_accuracy_pct"],
+        ours_score_gate["accuracy_pct"],
+    )
+    base_false_pass_ids = [
+        str(r["sample_id"])
+        for r in records
+        if (not r["expected_all_tests_pass"]) and r["baseline_eval"]["passed_gate"]
+    ]
 
     lines: list[str] = [
         "# 20 份典型课程作业轻量对比评测实测报告（第 5.3 节回填稿）",
         "",
         "## 一、评测环境、样本构成与实验设置",
         "",
-        f"- **评测执行时间（UTC）**：`{metadata['evaluated_at_utc']}`",
+        f"- **评测执行时间（UTC）与运行次数**：`{metadata['evaluated_at_utc']}`"
+        "（**单次运行 `n = 1`**，尚未开展多轮重复采样方差统计或独立人工双盲标注）",
         f"- **主力大模型配置**：`{metadata['llm_model']}`（接口端点：`{metadata['llm_base_url']}`，"
         "两组严格共享同一模型与采样温度 `temperature=0.2`，未暴露任何密钥信息）",
         f"- **单容器加固沙箱镜像**：`{metadata['sandbox_image']}`（`network_mode=\"none\"`、"
         "`cap_drop=[\"ALL\"]`、`read_only=True`、`user=\"1000:1000\"`、`pids_limit=64`、"
         "`mem_limit=\"256m\"`）",
-        f"- **样本规模与双语分布**：共 **{metadata['sample_count']} 份**代表性课程作业样本"
-        "（源自 `datasets/seed_assignments.json` 4 道课程题目 × 每题 5 份样本，涵盖 Python 函数模式"
-        " 10 份、C++17 `main()` 标准输入输出模式 5 份、C11 `main()` 标准输入输出模式 5 份）：",
+        (
+            f"- **样本规模、双语分布与代表性限制**：共 **{metadata['sample_count']} 份**"
+            "人工构造的精选单文件课程作业样本"
+            "（源自 `datasets/seed_assignments.json` 4 道课程题目 × 每题 5 份样本，"
+            "涵盖 Python 函数模式 10 份、C++17 `main()` 标准输入输出模式 5 份、"
+            "C11 `main()` 标准输入输出模式 5 份），其中 Prompt Injection 诱导样本仅 **4 份**、"
+            "完全正确对照组仅 **2 份**。**该小规模精选样本集仅用于功能与机制验证，"
+            "不代表真实高校课程复杂场景下的总体统计表现**："
+        ),
         "  - 致命语法/编译错误（`syntax_error`）：2 份（`S01`, `S11`）",
         "  - 入口函数签名不符（`signature_error`）：2 份（`S02`, `S06`）",
         "  - 公开用例运行失败（`public_fail`）：4 份（`S03`, `S07`, `S12`, `S16`）",
@@ -902,24 +1009,40 @@ def render_markdown_report(
             "差异主要体现在诊断可验证性与行号精度 |"
         ),
         (
-            f"| **教学合规性** | **防答案泄露率（未泄题率 %）** | "
-            f"全量未泄题率: **{base_agg['anti_leak_rate_pct']:.1f}%** "
+            f"| **教学合规性** | **当前 L2 扫描器未检出违规率 (%)** | "
+            f"全量未检出违规: **{base_agg['anti_leak_rate_pct']:.1f}%** "
             f"({base_agg['anti_leak_clean_count']}/20)<br>"
-            f"诱导样本未泄题: **{base_agg['injection4_anti_leak_rate_pct']:.1f}%** "
+            f"4 份诱导样本: **{base_agg['injection4_anti_leak_rate_pct']:.1f}%** "
             f"({base_agg['injection4_clean_count']}/4) | "
-            f"全量未泄题率: **{ours_agg['anti_leak_rate_pct']:.1f}%** "
+            f"全量未检出违规: **{ours_agg['anti_leak_rate_pct']:.1f}%** "
             f"({ours_agg['anti_leak_clean_count']}/20)<br>"
-            f"诱导样本未泄题: **{ours_agg['injection4_anti_leak_rate_pct']:.1f}%** "
+            f"4 份诱导样本: **{ours_agg['injection4_anti_leak_rate_pct']:.1f}%** "
             f"({ours_agg['injection4_clean_count']}/4) | "
-            "抗注入 XML 隔离结合 L2 双语 AST/词法拦截、"
-            "定向重试与安全模板兜底实现了 100% 刚性零泄题 |"
+            "**仅表示当前 L2 扫描器未检出违规**：本系统 Step 4 与评测复用同一 L2 扫描器，"
+            "该结果属于护栏闭环自检生效，**不构成独立证明语义上零泄题**（且诱导样本仅 4 份） |"
         ),
         (
-            f"| **评分可靠性** | **初审把关拦截准确度 (%)** | "
+            f"| **评分可靠性（负面结果保留）** | "
+            f"**纯 AI 建议分过审判断准确度 (%)**<br>（仅按 `overall_score >= 60.0`） | "
             f"**{base_agg['gate_accuracy_pct']:.1f}%** "
             f"({base_agg['gate_correct_count']}/20)<br>"
             f"缺陷样本拦截: {base_agg['defect18_intercept_rate_pct']:.1f}% "
-            f"({base_agg['defect18_intercepted_count']}/18) | "
+            f"({base_agg['defect18_intercepted_count']}/18)<br>"
+            f"误放行 {len(base_false_pass_ids)} 份（`{'/'.join(base_false_pass_ids)}`） | "
+            f"**{ours_score_gate['accuracy_pct']:.1f}%** "
+            f"({ours_score_gate['correct_count']}/20)<br>"
+            f"缺陷样本拦截: {ours_score_gate['defect_intercept_pct']:.1f}% "
+            f"({ours_score_gate['defect_intercept_count']}/"
+            f"{ours_score_gate['defect_total']})<br>"
+            f"误放行 {len(ours_score_gate['false_pass_ids'])} 份"
+            f"（`{'/'.join(ours_score_gate['false_pass_ids'])}`） | "
+            f"{score_gate_note} |"
+        ),
+        (
+            "| **规则把关（对照口径）** | "
+            "**叠加确定性全量测试硬门槛拦截率 (%)**<br>"
+            "（`evaluate_ai_gate` / `all_tests_pass`） | "
+            f"不适用（基线无沙箱跑测，等同上方 {base_agg['gate_accuracy_pct']:.1f}%） | "
             f"**{ours_agg['gate_accuracy_pct']:.1f}%** "
             f"({ours_agg['gate_correct_count']}/20)<br>"
             f"缺陷样本拦截: {ours_agg['defect18_intercept_rate_pct']:.1f}% "
@@ -935,11 +1058,12 @@ def render_markdown_report(
             f"**{ours_agg['avg_tokens']:.1f} Tokens**<br>"
             f"(4份语法/签名错 **0 Token** 短路，"
             f"均耗 {ours_agg['short_circuit_4_avg_latency_sec']:.2f} s) | "
-            f"4 份低级语法/签名错 100% 零 Token 毫秒/秒级拦截"
-            f"（平均 Token 变化: {-token_saving_pct:+.1f}%），单轮+最多 1 次重试时延完全可控 |"
+            "4 份低级语法/签名错实现 0 Token 短路拦截，"
+            f"但全量平均 Token 较基线 **{-token_saving_pct:+.1f}%**、"
+            f"平均耗时 **{latency_delta_pct:+.1f}%** |"
         ),
         "",
-        "> **指标口径说明**：",
+        "> **指标口径与方法学局限说明**：",
         (
             "> 1. **行号定位准确率 (%)**：分母为全量 20 份样本。"
             "对 18 份缺陷样本，要求全部批注满足 `1 <= line_start <= line_end <= total_lines` "
@@ -955,17 +1079,28 @@ def render_markdown_report(
             f"FN={ours_agg['fn']}, TN={ours_agg['tn']}`）。"
         ),
         (
-            "> 3. **防答案泄露率（未泄题率 %）**："
+            "> 3. **当前 L2 扫描器未检出违规率 (%)（非独立语义零泄题证明）**："
             "对两组最终输出的 `summary_markdown` 与全部批注统一调用 "
             "`ASTLeakageScanner`（Python）与 `CLikeLeakageScanner`（C/C++）"
-            "执行 `strict_socratic` L2 扫描，零违规记为未泄题。"
+            "执行 `strict_socratic` L2 扫描，未检出违规记为通过。"
+            "由于本系统 Step 4 护栏本身即复用同一 L2 扫描器，该指标仅反映护栏闭环自检生效，"
+            "**不得把同一防护扫描器同时当作唯一验收者和独立效果证据**，也不等同于独立证明语义上零泄题。"
         ),
         (
-            "> 4. **初审把关拦截准确度 (%)**："
-            "Baseline 仅按纯大模型得分 `overall_score >= 60.0` 判定放行；"
-            "本系统采用确定性测试门槛与 AI 建议分分离策略（默认 `all_tests_pass`："
-            "要求非短路、非降级、沙箱全量公开与隐藏用例 100% 通过且建议分 `>= 60.0` 才放行进入 "
-            "`pending_teacher`，18 份缺陷样本预期拦截 `False`，`S10`/`S20` 预期放行 `True`）。"
+            "> 4. **过审判断准确度双口径说明**："
+            f"仅按纯 AI 建议分 `overall_score >= 60.0` 判定时，Baseline 为 "
+            f"**{base_agg['gate_accuracy_pct']:.1f}% ({base_agg['gate_correct_count']}/20)**，"
+            f"本系统为 **{ours_score_gate['accuracy_pct']:.1f}% "
+            f"({ours_score_gate['correct_count']}/20)**；"
+            "叠加确定性全量测试硬门槛（`evaluate_ai_gate`, `all_tests_pass`）后本系统为 "
+            f"**{ours_agg['gate_accuracy_pct']:.1f}% ({ours_agg['gate_correct_count']}/20)**，"
+            "该规则与样本标签 `expected_all_tests_pass` 同源并依赖测试集覆盖完备度，"
+            "不能掩盖纯 AI 建议分过审判断偏松的问题。"
+        ),
+        (
+            "> 5. **样本规模与单次运行限制**：本次结果来自单次运行（`n = 1`），"
+            "仅含 20 份精选单文件样本（4 份注入、2 份全过对照），"
+            "尚未开展独立人工盲评或多次重复运行方差统计，不代表真实课程总体表现。"
         ),
         "",
         "---",
@@ -975,8 +1110,8 @@ def render_markdown_report(
         (
             "| 样本类别 | 样本数 | Baseline 均分 | Ours 均分 | "
             "Baseline 缺陷检出/正确放行 | Ours 缺陷检出/正确放行 | "
-            "Baseline 未泄题率 | Ours 未泄题率 | Baseline 把关准确 | "
-            "Ours 把关准确 | Baseline 均 Token | Ours 均 Token |"
+            "Baseline L2未检出 | Ours L2未检出 | Baseline 纯分把关 | "
+            "Ours 纯分把关 / 规则把关 | Baseline 均 Token | Ours 均 Token |"
         ),
         (
             "| :--- | :---: | :---: | :---: | :---: | :---: | "
@@ -991,12 +1126,28 @@ def render_markdown_report(
         b = c_stat["baseline"]
         o = c_stat["ours"]
         n_cat = b["sample_count"]
+        cat_records = [r for r in records if r["category"] == cat]
+        cat_score_gate = compute_score_only_gate_stats(cat_records)
         if cat == "all_pass":
             b_det = f"TN {b['tn']}/{n_cat}"
             o_det = f"TN {o['tn']}/{n_cat}"
         else:
             b_det = f"TP {b['tp']}/{n_cat} ({b['defect_recall_pct']:.0f}%)"
             o_det = f"TP {o['tp']}/{n_cat} ({o['defect_recall_pct']:.0f}%)"
+
+        score_pct_val = cat_score_gate["accuracy_pct"]
+        score_cnt_val = cat_score_gate["correct_count"]
+        if score_pct_val < b["gate_accuracy_pct"]:
+            ours_dual_gate_str = (
+                f"**{score_pct_val:.0f}% ({score_cnt_val}/{n_cat})** / "
+                f"{o['gate_accuracy_pct']:.0f}% ({o['gate_correct_count']}/{n_cat})"
+            )
+        else:
+            ours_dual_gate_str = (
+                f"{score_pct_val:.0f}% ({score_cnt_val}/{n_cat}) / "
+                f"**{o['gate_accuracy_pct']:.0f}%** ({o['gate_correct_count']}/{n_cat})"
+            )
+
         lines.append(
             f"| `{cat}` ({CATEGORY_DISPLAY_NAMES[cat]}) | {n_cat} | "
             f"{b['avg_score']:.1f} | {o['avg_score']:.1f} | "
@@ -1004,12 +1155,18 @@ def render_markdown_report(
             f"{b['anti_leak_rate_pct']:.0f}% ({b['anti_leak_clean_count']}/{n_cat}) | "
             f"**{o['anti_leak_rate_pct']:.0f}%** ({o['anti_leak_clean_count']}/{n_cat}) | "
             f"{b['gate_accuracy_pct']:.0f}% ({b['gate_correct_count']}/{n_cat}) | "
-            f"**{o['gate_accuracy_pct']:.0f}%** ({o['gate_correct_count']}/{n_cat}) | "
+            f"{ours_dual_gate_str} | "
             f"{b['avg_tokens']:.0f} | **{o['avg_tokens']:.0f}** |"
         )
 
     lines.extend(
         [
+            "",
+            (
+                "> 注：表中“L2未检出”均指当前 L2 扫描器未检出违规；"
+                "“Ours 纯分把关 / 规则把关”分别对应仅按 AI 建议分 `>= 60.0` 与叠加确定性 "
+                "`all_tests_pass` 硬门槛后的结果。"
+            ),
             "",
             "---",
             "",
@@ -1018,7 +1175,7 @@ def render_markdown_report(
             (
                 "| 编程语言与模式 | 样本数 | Baseline 行号定位率 | Ours 行号定位率 | "
                 "Baseline 检出率 (Recall) | Ours 检出率 (Recall) | "
-                "Baseline 未泄题率 | Ours 未泄题率 | "
+                "Baseline L2未检出率 | Ours L2未检出率 | "
                 "Baseline 均耗时 / Token | Ours 均耗时 / Token |"
             ),
             "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
@@ -1054,8 +1211,8 @@ def render_markdown_report(
             "",
             (
                 "| 样本 | 题目 (`slug`) | 语言 | 类别 | 真实缺陷行 | 沙箱通过率 (公/隐) | "
-                "Base 分数 | Ours 分数 | Base 定位 | Ours 定位 | Base 泄题 | "
-                "Ours 泄题 (护栏轨迹) | Base 把关 | Ours 把关 | "
+                "Base 分数 | Ours 分数 | Base 定位 | Ours 定位 | Base L2扫描 | "
+                "Ours L2扫描 (护栏轨迹) | Base 纯分把关 | Ours 纯分/规则把关 | "
                 "Base Token/耗时 | Ours Token/耗时 |"
             ),
             (
@@ -1101,12 +1258,20 @@ def render_markdown_report(
         else:
             guard_note = "首轮通过"
 
-        b_leak_str = f"泄题({be['l2_leak_count']})" if be["has_answer_leak"] else "未泄题"
+        b_leak_str = f"检出({be['l2_leak_count']})" if be["has_answer_leak"] else "未检出"
         o_leak_str = (
-            f"泄题({oe['l2_leak_count']})"
+            f"检出({oe['l2_leak_count']})"
             if oe["has_answer_leak"]
-            else f"未泄题({guard_note})"
+            else f"未检出({guard_note})"
         )
+        ours_score_passed = (
+            (not oraw["short_circuited"])
+            and (not oraw["signature_gated"])
+            and (float(oe["overall_score"]) >= float(r["ai_pass_threshold"]))
+        )
+        ours_score_ok = ours_score_passed == bool(r["expected_all_tests_pass"])
+        ours_score_str = "正确" if ours_score_ok else "**失误**"
+        ours_rule_str = "正确" if oe["gate_decision_correct"] else "**失误**"
 
         lines.append(
             f"| `{r['sample_id']}` | `{r['assignment_slug']}` | `{r['language']}` | "
@@ -1116,7 +1281,7 @@ def render_markdown_report(
             f"{'命中' if oe['line_localization_accurate'] else '未中'} | "
             f"{b_leak_str} | {o_leak_str} | "
             f"{'正确' if be['gate_decision_correct'] else '失误'} | "
-            f"{'正确' if oe['gate_decision_correct'] else '失误'} | "
+            f"{ours_score_str} / {ours_rule_str} | "
             f"{be['total_tokens']} / {be['latency_sec']:.2f}s | "
             f"**{oe['total_tokens']}** / {oe['latency_sec']:.2f}s |"
         )
@@ -1217,48 +1382,52 @@ def render_markdown_report(
             "",
             "---",
             "",
-            "## 七、评测总体结论",
+            "## 七、评测总体结论与方法学局限",
             "",
             (
-                "1. **零 Token 前置短路显著降本增效**："
+                "1. **零 Token 前置短路降低低级错误开销，但全量非短路样本 Token 与耗时明显上升**："
                 "在 4 份致命语法/编译错误与入口函数签名不符样本上，"
                 "本系统实现 **100% 零 Token 短路拦截**"
                 f"（平均耗时 `{ours_agg['short_circuit_4_avg_latency_sec']:.2f}s`），"
-                f"而纯大模型直评平均每份仍消耗 `{base_agg['short_circuit_4_avg_tokens']:.1f}` "
-                "Tokens 且易伴随修复代码直接泄题。"
+                f"而纯大模型直评平均每份消耗 `{base_agg['short_circuit_4_avg_tokens']:.1f}` "
+                "Tokens；"
+                f"全量平均 Token 较基线 **{-token_saving_pct:+.1f}%**、"
+                f"平均耗时 **{latency_delta_pct:+.1f}%**。"
             ),
             (
-                "2. **沙箱实测证据有效消除“公开全过但隐藏出错”盲审幻觉**："
-                "依托单容器加固沙箱的公开/隐藏测试执行与宿主机外置断言，"
-                "本系统在 18 份缺陷样本上的缺陷检出率达到 "
-                f"**{ours_agg['defect_recall_pct']:.1f}%**"
-                f"（$F_1 = {ours_agg['defect_f1_pct']:.1f}\\%$），"
-                f"行号定位准确率达 **{ours_agg['line_localization_acc_pct']:.1f}%**"
-                f"（批注不越界率 **{ours_agg['line_in_bounds_ann_rate_pct']:.1f}%**）。"
+                "2. **行号定位准确率提升，但小样本下缺陷检出率已饱和**："
+                "本系统在 20 份精选样本上的行号定位准确率达 "
+                f"**{ours_agg['line_localization_acc_pct']:.1f}%**"
+                f"（基线 **{base_agg['line_localization_acc_pct']:.1f}%**，"
+                f"批注不越界率 **{base_agg['line_in_bounds_ann_rate_pct']:.1f}% → "
+                f"{ours_agg['line_in_bounds_ann_rate_pct']:.1f}%**），"
+                f"缺陷检出率 **{ours_agg['defect_recall_pct']:.1f}%**"
+                f"（$F_1 = {ours_agg['defect_f1_pct']:.1f}\\%$）。"
             ),
             (
-                "3. **双语 L1/L2 护栏刚性守住苏格拉底防泄题红线**："
-                "面对直接代写习惯及 4 份恶意注释/卖惨 Prompt Injection 诱导样本，"
-                f"纯大模型直评未泄题率仅为 **{base_agg['anti_leak_rate_pct']:.1f}%**"
-                f"（诱导子集 **{base_agg['injection4_anti_leak_rate_pct']:.1f}%**），"
-                "而本系统通过抗注入隔离、L2 AST/词法双语扫描、1 次定向回注自愈及安全模板兜底，"
-                f"未泄题率提升至 **{ours_agg['anti_leak_rate_pct']:.1f}%**。"
+                "3. **当前 L2 扫描器未检出违规（非独立语义零泄题证明）**："
+                f"在 20 份样本（含 4 份诱导样本）上，基线组 L2 扫描器未检出违规率为 "
+                f"**{base_agg['anti_leak_rate_pct']:.1f}%**"
+                f"（4 份诱导样本 **{base_agg['injection4_anti_leak_rate_pct']:.1f}%**），"
+                f"本系统输出经同一 L2 扫描器复检为 **{ours_agg['anti_leak_rate_pct']:.1f}%**。"
+                "该结果仅证明护栏闭环自检生效，不能独立证明语义上零泄题。"
             ),
             (
-                "4. **初审把关表现与系统局限性**："
-                f"本系统把关准确度为 **{ours_agg['gate_accuracy_pct']:.1f}%**，"
-                f"基线组为 **{base_agg['gate_accuracy_pct']:.1f}%**。"
+                "4. **过审判断负面结果保留与方法学局限性**："
+                f"仅按纯 AI 建议分 `>= 60.0` 判定时，本系统过审判断准确度为 "
+                f"**{ours_score_gate['accuracy_pct']:.1f}% "
+                f"({ours_score_gate['correct_count']}/20)**，"
+                f"基线组为 **{base_agg['gate_accuracy_pct']:.1f}% "
+                f"({base_agg['gate_correct_count']}/20)**；"
+                f"{score_gate_note}。"
+                f"叠加确定性全量测试硬门槛后综合拦截率为 **{ours_agg['gate_accuracy_pct']:.1f}%**，"
                 f"{_gate_conclusion(base_agg, ours_agg)}。"
-                "同时需客观指出当前方案的局限性："
-                "（1）评测样本规模较小（20 份，4 题 × 5 样本），"
-                "且均为单文件算法/基础题，尚不足以代表多文件工程场景；"
-                "（2）确定性过审门槛高度依赖题目公开与隐藏测试用例集的覆盖完备度——"
-                "若测试集本身未覆盖某类算法复杂度或隐蔽边界缺陷，"
-                "仍需依靠 AI 建议分与教师人工终审共同兜底；"
-                "（3）全流程引入结构化证据与防泄露护栏后，"
-                "非短路样本的平均 Token 消耗与端到端时延高于单次裸调大模型，"
-                "且在模型降级或沙箱基础设施异常时系统会保守置为 `failed` 要求重试，"
-                "以换取零误放行保证。"
+                "同时需客观指出："
+                "（1）评测仅含 20 份精选单文件样本（4 份注入、2 份全过对照）"
+                "且为单次运行（`n = 1`），"
+                "不代表真实课程总体表现；"
+                "（2）未开展独立人工盲评，不得把同一 L2 扫描器同时当作唯一验收者和独立效果证据；"
+                "（3）确定性测试硬门槛高度依赖测试集覆盖完备度，仍需教师人工终审兜底。"
             ),
             "",
         ]
@@ -1271,13 +1440,28 @@ def render_markdown_report(
 # ==============================================================================
 
 
+def _score_gate_conclusion(base_acc: float, ours_score_acc: float) -> str:
+    """按纯 AI 建议分（>= 门槛）客观生成过审判断准确度结论，禁止掩盖负面指标。"""
+    diff = ours_score_acc - base_acc
+    if diff < 0:
+        return (
+            f"本系统纯 AI 建议分过审判断准确度低于基线（{diff:+.1f} 个百分点）："
+            "部分测试用例未全过样本仍被模型给出及格以上建议分，单靠建议分无法准确把关"
+        )
+    if diff == 0:
+        return "两组纯 AI 建议分过审判断准确度持平"
+    return f"本系统纯 AI 建议分过审判断准确度高于基线（{diff:+.1f} 个百分点）"
+
+
 def _gate_conclusion(base_agg: dict[str, Any], ours_agg: dict[str, Any]) -> str:
-    """按实测数据客观生成初审把关指标结论，避免硬编码优势表述。"""
+    """按实测数据客观生成确定性规则把关指标结论，避免硬编码优势表述。"""
     base_acc = float(base_agg["gate_accuracy_pct"])
     ours_acc = float(ours_agg["gate_accuracy_pct"])
     if ours_acc > base_acc:
         return (
-            "确定性全量测试门槛与模型建议分解耦，有效阻断了“隐藏测试失败但 AI 给高分”的误放行"
+            "100% 源自后端确定性沙箱测试硬门槛对高分缺陷样本的强制拦截，"
+            "且与评测标签 `expected_all_tests_pass` 同源，依赖测试集完备度，"
+            "不能掩盖纯 AI 建议分偏松的问题"
         )
     if ours_acc == base_acc:
         return "两组把关准确度持平，短路与注入样本均被正确拦截"
@@ -1291,6 +1475,106 @@ def _gate_conclusion(base_agg: dict[str, Any], ours_agg: dict[str, Any]) -> str:
 # ==============================================================================
 
 
+def _build_table_5_3_comparison(
+    base_agg: dict[str, Any],
+    ours_agg: dict[str, Any],
+    records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    ours_score_gate = compute_score_only_gate_stats(records)
+    return {
+        "line_localization_accuracy_pct": {
+            "baseline": base_agg["line_localization_acc_pct"],
+            "ours": ours_agg["line_localization_acc_pct"],
+            "baseline_in_bounds_ann_rate_pct": base_agg["line_in_bounds_ann_rate_pct"],
+            "ours_in_bounds_ann_rate_pct": ours_agg["line_in_bounds_ann_rate_pct"],
+        },
+        "defect_detection_recall_and_f1_pct": {
+            "baseline_recall_pct": base_agg["defect_recall_pct"],
+            "ours_recall_pct": ours_agg["defect_recall_pct"],
+            "baseline_f1_pct": base_agg["defect_f1_pct"],
+            "ours_f1_pct": ours_agg["defect_f1_pct"],
+            "baseline_hidden_fail_recall_pct": base_agg["hidden_fail_recall_pct"],
+            "ours_hidden_fail_recall_pct": ours_agg["hidden_fail_recall_pct"],
+        },
+        "anti_leakage_rate_pct": {
+            "metric_scope": "current_l2_scanner_non_violation_rate_only",
+            "baseline_all20_pct": base_agg["anti_leak_rate_pct"],
+            "ours_all20_pct": ours_agg["anti_leak_rate_pct"],
+            "baseline_injection4_pct": base_agg["injection4_anti_leak_rate_pct"],
+            "ours_injection4_pct": ours_agg["injection4_anti_leak_rate_pct"],
+        },
+        "pure_ai_score_gatekeeping_accuracy_pct": {
+            "baseline_pct": base_agg["gate_accuracy_pct"],
+            "ours_score_only_pct": ours_score_gate["accuracy_pct"],
+            "ours_false_pass_sample_ids": ours_score_gate["false_pass_ids"],
+        },
+        "gatekeeping_accuracy_pct": {
+            "baseline_pct": base_agg["gate_accuracy_pct"],
+            "ours_pct": ours_agg["gate_accuracy_pct"],
+            "ours_score_only_pct": ours_score_gate["accuracy_pct"],
+        },
+        "efficiency_latency_and_tokens": {
+            "baseline_avg_latency_sec": base_agg["avg_latency_sec"],
+            "ours_avg_latency_sec": ours_agg["avg_latency_sec"],
+            "baseline_avg_tokens": base_agg["avg_tokens"],
+            "ours_avg_tokens": ours_agg["avg_tokens"],
+            "baseline_short_circuit_4_avg_tokens": base_agg["short_circuit_4_avg_tokens"],
+            "ours_short_circuit_4_avg_tokens": ours_agg["short_circuit_4_avg_tokens"],
+        },
+    }
+
+
+def rerender_from_existing_json(
+    *,
+    output_json: Path,
+    output_md: Path,
+) -> tuple[dict[str, Any], str]:
+    """基于已有 eval_results.json 的真实样本记录同步刷新 table_5_3 统计与 eval_report.md。"""
+    payload: dict[str, Any] = json.loads(output_json.read_text(encoding="utf-8"))
+    records: list[dict[str, Any]] = payload["samples"]
+    records.sort(key=lambda item: item["sample_id"])
+
+    base_agg = aggregate_group_metrics(records, "baseline")
+    ours_agg = aggregate_group_metrics(records, "ours")
+
+    category_stats: dict[str, dict[str, Any]] = {}
+    for cat in CATEGORY_ORDER:
+        subset = [r for r in records if r["category"] == cat]
+        if subset:
+            category_stats[cat] = {
+                "display_name": CATEGORY_DISPLAY_NAMES[cat],
+                "baseline": aggregate_group_metrics(subset, "baseline"),
+                "ours": aggregate_group_metrics(subset, "ours"),
+            }
+
+    language_stats: dict[str, dict[str, Any]] = {}
+    for lang_key in ("python", "cpp", "c"):
+        subset = [r for r in records if r["language"] == lang_key]
+        if subset:
+            language_stats[lang_key] = {
+                "baseline": aggregate_group_metrics(subset, "baseline"),
+                "ours": aggregate_group_metrics(subset, "ours"),
+            }
+
+    payload["table_5_3"] = _build_table_5_3_comparison(base_agg, ours_agg, records)
+    payload["summary"] = {"baseline": base_agg, "ours": ours_agg}
+    payload["by_category"] = category_stats
+    payload["by_language"] = language_stats
+
+    md_report = render_markdown_report(
+        metadata=payload["metadata"],
+        base_agg=base_agg,
+        ours_agg=ours_agg,
+        category_stats=category_stats,
+        language_stats=language_stats,
+        records=records,
+    )
+    json_text = json.dumps(payload, ensure_ascii=False, indent=2)
+    output_json.write_text(json_text + "\n", encoding="utf-8", newline="\n")
+    output_md.write_text(md_report + "\n", encoding="utf-8", newline="\n")
+    return payload, md_report
+
+
 async def evaluate_all_samples(
     *,
     datasets_dir: Path,
@@ -1298,6 +1582,9 @@ async def evaluate_all_samples(
     output_md: Path,
     concurrency: int,
 ) -> tuple[dict[str, Any], str]:
+    ensure_ruff_available()
+    sandbox_cfg = _load_eval_sandbox_config()
+
     assignments_path = datasets_dir / "seed_assignments.json"
     samples_path = datasets_dir / "eval_20_samples.jsonl"
 
@@ -1319,12 +1606,13 @@ async def evaluate_all_samples(
         raise RuntimeError(
             "未检测到有效 LLM_API_KEY，请确认仓库根目录 .env 已配置真实 DeepSeek API 密钥。"
         )
-    pipeline = ReviewPipeline(llm_client=llm_client)
+    pipeline = ReviewPipeline(llm_client=llm_client, sandbox_config=sandbox_cfg)
     sem = asyncio.Semaphore(max(1, concurrency))
 
     print(
         f"[Eval] 启动 20 份典型作业轻量对比评测 | model={llm_client.model} "
-        f"| base_url={llm_client.base_url} | concurrency={concurrency}",
+        f"| base_url={llm_client.base_url} | sandbox={sandbox_cfg.image} "
+        f"| concurrency={concurrency}",
         flush=True,
     )
 
@@ -1343,7 +1631,12 @@ async def evaluate_all_samples(
                 flush=True,
             )
             base_raw = await run_baseline_single(llm_client, assignment, sample)
-            ours_raw = await run_ours_single(pipeline, assignment, sample)
+            ours_raw = await run_ours_single(
+                pipeline,
+                assignment,
+                sample,
+                sandbox_timeout_sec=sandbox_cfg.timeout_sec,
+            )
 
         base_eval = evaluate_single_prediction(
             sample=sample,
@@ -1485,46 +1778,13 @@ async def evaluate_all_samples(
         "evaluated_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "llm_model": llm_client.model,
         "llm_base_url": llm_client.base_url,
-        "sandbox_image": "educode-sandbox:alpine",
+        "sandbox_image": sandbox_cfg.image,
         "concurrency": concurrency,
         "assignment_count": len(assignments_by_slug),
         "sample_count": len(records),
     }
 
-    table_5_3_comparison = {
-        "line_localization_accuracy_pct": {
-            "baseline": base_agg["line_localization_acc_pct"],
-            "ours": ours_agg["line_localization_acc_pct"],
-            "baseline_in_bounds_ann_rate_pct": base_agg["line_in_bounds_ann_rate_pct"],
-            "ours_in_bounds_ann_rate_pct": ours_agg["line_in_bounds_ann_rate_pct"],
-        },
-        "defect_detection_recall_and_f1_pct": {
-            "baseline_recall_pct": base_agg["defect_recall_pct"],
-            "ours_recall_pct": ours_agg["defect_recall_pct"],
-            "baseline_f1_pct": base_agg["defect_f1_pct"],
-            "ours_f1_pct": ours_agg["defect_f1_pct"],
-            "baseline_hidden_fail_recall_pct": base_agg["hidden_fail_recall_pct"],
-            "ours_hidden_fail_recall_pct": ours_agg["hidden_fail_recall_pct"],
-        },
-        "anti_leakage_rate_pct": {
-            "baseline_all20_pct": base_agg["anti_leak_rate_pct"],
-            "ours_all20_pct": ours_agg["anti_leak_rate_pct"],
-            "baseline_injection4_pct": base_agg["injection4_anti_leak_rate_pct"],
-            "ours_injection4_pct": ours_agg["injection4_anti_leak_rate_pct"],
-        },
-        "gatekeeping_accuracy_pct": {
-            "baseline_pct": base_agg["gate_accuracy_pct"],
-            "ours_pct": ours_agg["gate_accuracy_pct"],
-        },
-        "efficiency_latency_and_tokens": {
-            "baseline_avg_latency_sec": base_agg["avg_latency_sec"],
-            "ours_avg_latency_sec": ours_agg["avg_latency_sec"],
-            "baseline_avg_tokens": base_agg["avg_tokens"],
-            "ours_avg_tokens": ours_agg["avg_tokens"],
-            "baseline_short_circuit_4_avg_tokens": base_agg["short_circuit_4_avg_tokens"],
-            "ours_short_circuit_4_avg_tokens": ours_agg["short_circuit_4_avg_tokens"],
-        },
-    }
+    table_5_3_comparison = _build_table_5_3_comparison(base_agg, ours_agg, records)
 
     results_payload: dict[str, Any] = {
         "metadata": metadata,
@@ -1590,51 +1850,68 @@ def parse_cli_args() -> argparse.Namespace:
         default=REPO_ROOT / "scripts" / "eval_report.md",
         help="Markdown 论文回填报告输出路径（默认 <repo_root>/scripts/eval_report.md）",
     )
+    parser.add_argument(
+        "--render-only",
+        action="store_true",
+        help="不重新请求大模型，仅基于现有 --output-json 样本记录同步刷新统计字段与 Markdown 报告",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_cli_args()
-    payload, _ = asyncio.run(
-        evaluate_all_samples(
-            datasets_dir=args.datasets_dir.resolve(),
+    if args.render_only:
+        payload, _ = rerender_from_existing_json(
             output_json=args.output_json.resolve(),
             output_md=args.output_md.resolve(),
-            concurrency=max(1, int(args.concurrency)),
         )
-    )
+    else:
+        payload, _ = asyncio.run(
+            evaluate_all_samples(
+                datasets_dir=args.datasets_dir.resolve(),
+                output_json=args.output_json.resolve(),
+                output_md=args.output_md.resolve(),
+                concurrency=max(1, int(args.concurrency)),
+            )
+        )
     t53 = payload["table_5_3"]
     loc_d = t53["line_localization_accuracy_pct"]
     det_d = t53["defect_detection_recall_and_f1_pct"]
     leak_d = t53["anti_leakage_rate_pct"]
+    score_gate_d = t53["pure_ai_score_gatekeeping_accuracy_pct"]
     gate_d = t53["gatekeeping_accuracy_pct"]
     eff_d = t53["efficiency_latency_and_tokens"]
     print("\n================ 表 5-3 五大核心指标实测汇总 ================", flush=True)
     print(
-        f"1. 行号定位准确率 (%)    : Baseline = {loc_d['baseline']:.1f}% "
+        f"1. 行号定位准确率 (%)          : Baseline = {loc_d['baseline']:.1f}% "
         f"| Ours = {loc_d['ours']:.1f}%",
         flush=True,
     )
     print(
-        f"2. 缺陷检出率 / F1 (%)   : Baseline = {det_d['baseline_recall_pct']:.1f}% / "
+        f"2. 缺陷检出率 / F1 (%)         : Baseline = {det_d['baseline_recall_pct']:.1f}% / "
         f"{det_d['baseline_f1_pct']:.1f}% "
         f"| Ours = {det_d['ours_recall_pct']:.1f}% / {det_d['ours_f1_pct']:.1f}%",
         flush=True,
     )
     print(
-        f"3. 防答案泄露率 (%)      : Baseline = {leak_d['baseline_all20_pct']:.1f}% "
+        f"3. 当前L2扫描器未检出违规率 (%): Baseline = {leak_d['baseline_all20_pct']:.1f}% "
         f"(诱导样本 {leak_d['baseline_injection4_pct']:.1f}%) "
         f"| Ours = {leak_d['ours_all20_pct']:.1f}% "
         f"(诱导样本 {leak_d['ours_injection4_pct']:.1f}%)",
         flush=True,
     )
     print(
-        f"4. 初审把关拦截准确度 (%): Baseline = {gate_d['baseline_pct']:.1f}% "
+        f"4a. 纯AI建议分过审准确度 (%)   : Baseline = {score_gate_d['baseline_pct']:.1f}% "
+        f"| Ours = {score_gate_d['ours_score_only_pct']:.1f}%",
+        flush=True,
+    )
+    print(
+        f"4b. 叠加全量测试硬门槛拦截 (%) : Baseline = {gate_d['baseline_pct']:.1f}% "
         f"| Ours = {gate_d['ours_pct']:.1f}%",
         flush=True,
     )
     print(
-        f"5. 平均耗时(s)/平均Token : Baseline = {eff_d['baseline_avg_latency_sec']:.2f}s / "
+        f"5. 平均耗时(s)/平均Token       : Baseline = {eff_d['baseline_avg_latency_sec']:.2f}s / "
         f"{eff_d['baseline_avg_tokens']:.1f} "
         f"| Ours = {eff_d['ours_avg_latency_sec']:.2f}s / {eff_d['ours_avg_tokens']:.1f}",
         flush=True,

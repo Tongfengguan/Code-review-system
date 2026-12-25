@@ -2,13 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import type {
-  CaseExecutionResult,
-  SandboxRunResult,
-  StudentAssignmentStatRowDTO,
-  StudentAssignmentViewStatus,
-  TeacherAssignmentStatsResponse,
-  TeacherReviewReportDetailResponse,
+import {
+  HIDDEN_CASE_REDACTED,
+  type CaseExecutionResult,
+  type SandboxRunResult,
+  type StudentAssignmentStatRowDTO,
+  type StudentAssignmentViewStatus,
+  type TeacherAssignmentStatsResponse,
+  type TeacherReviewReportDetailResponse,
 } from "@/types/api";
 import {
   getTeacherAssignmentStatsApi,
@@ -379,6 +380,16 @@ function handleReportDialogClosed(): void {
 
 function revealPreviewLine(lineNo: number): void {
   previewEditorBridge?.revealLine(lineNo);
+}
+
+function formatPreviewCaseActual(c: CaseExecutionResult): string {
+  if (!c.is_public && c.actual === HIDDEN_CASE_REDACTED) {
+    return c.error ? c.error : "已按沙箱安全基线脱敏";
+  }
+  if (c.actual !== undefined && c.actual !== null) {
+    return formatJsonValue(c.actual);
+  }
+  return c.error || "—";
 }
 
 watch(assignmentId, (nextId) => {
@@ -885,10 +896,8 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
                 <div class="mcr-io ec-mono">
-                  期望：{{ formatJsonValue(c.expected) }} | 实际：{{
-                    c.actual !== undefined && c.actual !== null
-                      ? formatJsonValue(c.actual)
-                      : c.error || "—"
+                  输入：{{ formatJsonValue(c.input) }} | 期望：{{ formatJsonValue(c.expected) }} | 实际：{{
+                    formatPreviewCaseActual(c)
                   }}
                 </div>
               </div>

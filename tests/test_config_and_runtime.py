@@ -507,9 +507,21 @@ async def test_app_lifespan_fails_fast_on_insecure_non_dev_settings(clean_env: N
     assert INSECURE_DEFAULT_POSTGRES_PASSWORD not in startup_msg
 
 
-def test_demo_seed_only_allowed_in_development() -> None:
-    """演示账号种子初始化仅允许在明确的 development 模式下执行，非 development 一律拒绝。"""
+def test_demo_seed_only_allowed_in_development(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """演示账号仅在 development 且未显式设 ALLOW_DEMO_ACCOUNTS=false 时启用。"""
+    dev_default = Settings(_env_file=None)
+    assert dev_default.demo_accounts_enabled is True
     ensure_demo_seed_allowed(app_env="development")
+
+    monkeypatch.setenv("ALLOW_DEMO_ACCOUNTS", "false")
+    dev_disabled = Settings(_env_file=None)
+    assert dev_disabled.demo_accounts_enabled is False
+    with pytest.raises(RuntimeError, match="ALLOW_DEMO_ACCOUNTS=false"):
+        ensure_demo_seed_allowed(app_env="development", allow_demo_accounts=False)
+
     for non_dev in ("production", "staging", "test", ""):
         with pytest.raises(RuntimeError, match="APP_ENV=development"):
             ensure_demo_seed_allowed(app_env=non_dev)

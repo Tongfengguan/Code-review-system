@@ -49,6 +49,11 @@ async def get_assignment_leaderboard(
     asg = asg_res.scalar_one_or_none()
     if asg is None or (current_user.role == UserRole.STUDENT.value and not asg.is_published):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在或尚未发布")
+    if current_user.role == UserRole.TEACHER.value and asg.teacher_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：无权查看其他教师作业的排行榜",
+        )
 
     counts_stmt = select(
         func.count(

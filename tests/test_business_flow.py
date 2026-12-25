@@ -676,13 +676,18 @@ async def test_fn01_role_isolation_and_hidden_case_redaction(
         "TC_PUB_1"
     ]
 
-    # 教师读取同一提交报告 -> 保留完整隐藏用例明细与精确计数
+    # 教师读取同一提交报告 -> 保留完整隐藏明细与计数，动态回填隐藏 input/expected（actual 保持脱敏）
     tea_rep_resp = await flow_client.get(f"/api/v1/submissions/{sub_id}/report", headers=tea_h)
     assert tea_rep_resp.status_code == 200
     tea_rep = tea_rep_resp.json()
     assert tea_rep["viewer_role"] == "teacher"
     assert tea_rep["hidden_total_count"] == 2
-    assert len(tea_rep["tool_evidence"]["tests"]["case_results"]) == 3
+    tea_cases = tea_rep["tool_evidence"]["tests"]["case_results"]
+    assert len(tea_cases) == 3
+    tea_hidden_by_id = {c["case_id"]: c for c in tea_cases if not c["is_public"]}
+    assert tea_hidden_by_id["TC_HID_1"]["input"] == [[], 998877]
+    assert tea_hidden_by_id["TC_HID_1"]["expected"] == -1
+    assert tea_hidden_by_id["TC_HID_1"]["actual"] == "[HIDDEN_CASE_REDACTED]"
 
 
 # ==============================================================================

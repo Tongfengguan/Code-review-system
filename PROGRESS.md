@@ -30,24 +30,32 @@
 - [x] `static_analyzer.py`（Python `ast+ruff` + 容器内 C/C++ `-fsyntax-only`）与 `pipeline.py` 4 步单向流水线总装（严格先过 L1/L2 护栏再下发事件）+ 真实 DeepSeek 冒烟验证（离线 `17 passed`，`live_llm` `2 passed`）
 - [x] `dry-run`（0 LLM、仅跑公开用例、不落库）与两段短事务 POST-SSE（前置限流防 200 后无法返 429、流式期 0 DB 连接、15s 心跳、`SELECT ... FOR UPDATE` 置 `superseded` 并 `flush()`、3 分钟 UTC 僵尸态巡检）+ `FN-01`~`FN-08` 全通（离线 `11 passed` + POST-SSE 真实 DeepSeek `live_llm` 端到端通过）
 
-### Wave 3：双端全链路联调与 20 份轻量对比评测收口（对应 Phase 5~6）— **【已完成】**
-- [x] 前后端全链路回归（`tests/test_e2e_business.py` 双端大闭环、`FN-01`~`FN-08`、`SEC-01`~`SEC-06`、SSE/报告护栏审计脱敏加固、Monaco 异步挂载防竞态与队列 URL 状态同步修复；离线 `146 passed` + `live_llm` `4 passed`，沙箱容器 0 残留，前端 `vue-tsc` 0 errors & `vite build` 通过）
-- [x] `scripts/` 下 20 份样本轻量对比评测脚本（`scripts/run_lightweight_eval.py`）真实 DeepSeek API + 加固沙箱实测执行与论文回填统计报告（`scripts/eval_report.md`、`scripts/eval_results.json`）输出
+### Wave 3：API 级全链路回归终验与 20 份轻量对比评测收口（对应 Phase 5~6）— **【已完成】**
+- [x] **API 级全链路闭环回归与前端静态/构建校验**：`tests/test_e2e_business.py`（基于 FastAPI ASGI + PostgreSQL 16 + 加固沙箱的 **API 级业务大闭环**，`FN-01`~`FN-08`、`SEC-01`~`SEC-06`）、SSE/报告护栏审计脱敏加固、Monaco 异步挂载防竞态与队列 URL 状态同步修复；离线 `181 passed` + `live_llm` `4 passed`，沙箱容器 0 残留，前端 `vue-tsc` 0 errors & `vite build` 通过（**注：当前无浏览器级自动化 UI E2E 测试，师生页面交互未通过 Playwright/Cypress 等浏览器端到端自动验证**）
+- [x] **20 份样本轻量对比评测与后续安全/门控加固**：产出并对齐 `scripts/run_lightweight_eval.py`、`scripts/eval_report.md`、`scripts/eval_results.json`（最新实测 `2026-12-25T08:09:31Z`，单次运行 `n = 1`），完成确定性全量测试过审门槛（`evaluate_ai_gate`, `all_tests_pass`）、单用例沙箱隔离、归属教师报告隐藏用例 `input`/`expected` 动态回填、统一 `SANDBOX_IMAGE` 配置读取及非 `development` 环境安全配置/全接口教师归属权限校验加固
 
 ---
 
 ## 历史运行记录
 
-### 2026-12-25（第四轮 · Wave 3 双端全链路联调终验与 20 份轻量对比评测收官）
+### 2026-12-25（第四轮 · Wave 3 API 级全链路回归、20 份轻量对比评测与安全/门控加固）
 - **完成内容**：
-  - **Track 1（师生双端全链路联调审计与端到端闭环终验）**：
-    - 深度走查前后端全部 15 个 REST / POST-SSE 接口契约与双端 5 大核心页面 + 单题学情统计子页，精准修复隐藏用例异常分支 `actual` 统一 `[HIDDEN_CASE_REDACTED]` 脱敏、学生端 SSE `guardrail` 事件与报告详情 `matched_excerpt` 防被拦截原文外泄、裸 JSON 内嵌代码块围栏解析（保障 L2 泄露检测与安全模板替换准确触发）、Monaco 异步创建期间组件卸载竞态销毁，以及教师核验台/学情统计页路由 Query 状态同步细节。
-    - 新增端到端全链路闭环回归套件 `tests/test_e2e_business.py`，完整串联 `FN-01`~`FN-08` 多角色教学协同生命周期、7 字节超细粒度跨 Chunk UTF-8 POST-SSE 行协议与“先护栏后下发”校验，以及真实 `.env` DeepSeek API 双端建题→学生流式过审→教师终审 `correct`→脱敏榜单与学情刷新实测。
-  - **Track 2（20 份典型 Python / C / C++ 作业轻量对比评测）**：
-    - 实现 `scripts/run_lightweight_eval.py`，固定同一 `.env` DeepSeek 模型（`deepseek-chat`），在 `datasets/eval_20_samples.jsonl`（4 题 × 5 份 = 20 份样本）上完成「纯大模型直评（Baseline）」与「本系统 4 步流水线 + L1/L2 双语护栏（Ours）」对照实测，产出 `scripts/eval_results.json` 与可直接回填论文第 5.3 节的表 5-3 报告 `scripts/eval_report.md`：行号定位准确率 **85.0% → 100.0%**，缺陷检出率 **94.4% → 100.0%**（$F_1$: **97.1% → 100.0%**），全量未泄题率 **45.0% → 100.0%**（4 份 Prompt Injection 诱导样本 **50.0% → 100.0%**），4 份语法/签名错 **100% 零 Token 短路拦截**（平均 `0.25s` / `0` Token vs 基线 `1561.8` Tokens）。
+  - **Track 1（API 级闭环回归与双端代码联调审计）**：
+    - 走查后端全部 15 个 REST / POST-SSE 接口契约与双端 5 大核心页面 + 单题学情统计子页，修复隐藏用例异常分支 `actual` 统一 `[HIDDEN_CASE_REDACTED]` 脱敏、学生端 SSE `guardrail` 事件与报告详情 `matched_excerpt` 防被拦截原文外泄、裸 JSON 内嵌代码块围栏解析、Monaco 异步创建期间组件卸载竞态销毁，以及教师核验台/学情统计页路由 Query 状态同步。
+    - 新增 **API 级端到端闭环回归套件** `tests/test_e2e_business.py`（通过 `httpx` ASGI 直连后端、PostgreSQL 16 与加固沙箱），串联 `FN-01`~`FN-08` 多角色教学协同生命周期、7 字节超细粒度跨 Chunk UTF-8 POST-SSE 行协议与“先护栏后下发”校验，以及真实 `.env` DeepSeek API 的建题→流式过审→教师终审 `correct`→脱敏榜单与学情刷新实测。**范围说明**：该 E2E 仅覆盖后端 API 与数据/沙箱闭环；前端仅执行了 `vue-tsc --noEmit` 与 `vite build`，尚无浏览器级自动化 UI 交互 E2E 测试。
+  - **Track 2（20 份精选样本轻量对比评测，单次运行 `n = 1`，UTC `2026-12-25T08:09:31Z`）**：
+    - 实现 `scripts/run_lightweight_eval.py`，固定同一 DeepSeek 模型（`deepseek-chat`, `temperature=0.2`），在 `datasets/eval_20_samples.jsonl`（4 题 × 5 份 = 20 份单文件样本，其中仅 4 份 Prompt Injection 样本、2 份完全正确对照组）上执行「纯大模型直评（Baseline）」与「本系统 4 步流水线 + L1/L2 双语护栏（Ours）」单次对照评测，产出 `scripts/eval_results.json` 与 `scripts/eval_report.md`：
+      - **行号定位准确率**：`85.0% (17/20) → 100.0% (20/20)`（批注不越界率 `97.6% → 100.0%`）；
+      - **缺陷检出率 / $F_1$**：两组均达到 `100.0%`（`18/18`，小样本下已饱和）；
+      - **当前 L2 扫描器未检出违规率**：全量 `35.0% (7/20) → 100.0% (20/20)`，4 份诱导样本 `50.0% (2/4) → 100.0% (4/4)`（**口径限定**：评测与 Step 4 护栏复用同一 L2 扫描器，仅证明当前 L2 扫描器未检出违规、护栏闭环自检生效，**不构成独立证明语义上零泄题**）；
+      - **过审判断准确度（保留负面指标）**：仅按**纯 AI 建议分（`overall_score >= 60.0`）**判定时，本系统为 **`70.0% (14/20)`，低于基线 `80.0% (16/20)`**（6 份未全过测试样本 `S04/S07/S13/S14/S17/S18` 被 AI 给出 62–70 分，其中 `hidden_fail` 子集纯分把关仅 1/6）；叠加后端确定性全量测试硬门槛（`evaluate_ai_gate`, `all_tests_pass`）后综合拦截率为 `100.0% (20/20)`（与评测标签 `expected_all_tests_pass` 同源，依赖测试集覆盖完备度）；
+      - **工程效率与局限**：4 份语法/签名错实现 **0 Token** 短路（均耗 `0.24s` vs 基线 `1613.2` Tokens），但全量平均 Token 从 `1805.2` 增至 `4079.3`（`+126.0%`）、平均耗时从 `6.18s` 增至 `10.84s`（`+75.4%`）。本评测仅覆盖 20 份精选样本（含 4 份注入样本）的单次运行，**不代表真实课程总体表现**。
+  - **后续安全与门控加固（Wave 3 收口后）**：
+    - 将 AI 初审过审规则升级为确定性全量测试硬门槛与 AI 建议分解耦（`evaluate_ai_gate`），修复学生端隐藏测试异常分支脱敏与单用例隔离，支持归属教师报告动态回填隐藏用例 `input`/`expected`（隐藏 `actual` 与数据库静态存储保持脱敏），统一后端与评测脚本 `SANDBOX_IMAGE` 配置读取，加固非 `development` 环境的强 `JWT_SECRET`/数据库口令校验、`ALLOW_DEMO_ACCOUNTS` 演示账号开关及包含排行榜在内的全接口教师作业归属权限校验。
+    - **部署范围说明**：当前仓库面向**本地开发与教学演示环境**（`docker-compose.yml` 仅编排绑定 `127.0.0.1:5432` 的 PostgreSQL 16，前后端在宿主机本地运行，未提供生产级多容器部署与 HTTPS 反向代理编排）。
 - **验收门禁结果**：
   - `ruff check . ..\tests ..\scripts ..\sandbox\exec_runner.py`：`All checks passed!`
-  - `pytest -m "not live_llm"`：**`146 passed in 98.07s`**（`FN-01`~`FN-08`、`SEC-01`~`SEC-06` 及双端 E2E 闭环全绿）
+  - `pytest -m "not live_llm"`：**`181 passed, 4 deselected in 275.72s`**（`FN-01`~`FN-08`、`SEC-01`~`SEC-06`、运行时配置与安全门控、双教师越权隔离及 API 级 E2E 闭环全绿）
   - `pytest -m "live_llm"`：**`4 passed in 44.70s`**（真实 DeepSeek API 全链路闭环全绿）
   - `docker ps -a -f label=educode.sandbox=true`：残留容器数为 `0`
   - `npx vue-tsc --noEmit`：0 errors

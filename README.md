@@ -45,7 +45,7 @@ EduCode 面向《程序设计基础》《数据结构与算法》等高校实践
 - 🛡️ **防答案泄露双层护栏**：L1 校验结构 / 行号 / 总分 / 证据锚定；L2 使用 `ASTLeakageScanner` / `CLikeLeakageScanner` 做通用 AST / 词法检测。违规时先定向重试，再用安全模板兜底，上游异常则确定性降级。
 - 📡 **先护栏后推流的 POST-SSE**：所有 `annotation` 与 `summary_chunk` 事件都在护栏校验完成后才下发，不会把未经检查的模型文本透传给学生；流式期间不占用数据库连接，并带 15s 心跳。
 - 📦 **加固 Docker 沙箱**：无网络、只读根文件系统、非特权用户、丢弃全部 capabilities、PID / 内存 / CPU 硬限额，并有挂钟超时强杀与孤儿容器巡检。
-- 🙈 **隐藏用例物理脱敏**：`expected` 在写入容器前剥离，断言在宿主机完成；隐藏用例在学生端、Prompt 与报告中统一显示为 `[HIDDEN_CASE_REDACTED]`。
+- 🙈 **隐藏用例多级脱敏与单用例隔离**：每条用例运行在独立一次性容器中，仅挂载剥离 `expected` 后的单条纯输入 `case.json`（断言在宿主机内存完成）；落库证据屏蔽为 `[HIDDEN_CASE_REDACTED]`，学生端接口与 AI Prompt 仅暴露粗粒度隐藏状态 `hidden_test_status`（零隐藏 `case_id` 与精确计数外泄），归属教师核验端按题库动态回填隐藏输入与期望。
 - 👩‍🏫 **师生双端闭环**：学生端含作业大厅、Monaco 工作台、试运行（0 LLM）、版本对比与排行榜；教师端含题目管理、终审队列与单题学情统计。
 - 🔁 **并发与状态一致性**：`submissions` 上 3 个部分唯一索引，配合两段短事务和 `SELECT ... FOR UPDATE`，防止重复入队、双击并发与旧提交残留；3 分钟僵尸态自动回收。
 
@@ -54,14 +54,14 @@ EduCode 面向《程序设计基础》《数据结构与算法》等高校实践
 ```mermaid
 stateDiagram-v2
     [*] --> ai_reviewing : 学生提交（未过截止时间且未 correct 锁定）
-    ai_reviewing --> ai_rejected : 语法/签名短路 或 AI 分 < 门槛
+    ai_reviewing --> ai_rejected : 语法/签名短路、测试未全过 或 AI 分 < 门槛
     ai_rejected --> ai_reviewing : 修改后重交（新 version_no）
-    ai_reviewing --> pending_teacher : AI 分 ≥ 门槛（旧待审置 superseded）
+    ai_reviewing --> pending_teacher : 全量测试通过且 AI 分 ≥ 门槛（旧待审置 superseded）
     pending_teacher --> superseded : 终审前再次提交并过审
     pending_teacher --> correct : 教师通过（记 final_score，锁定本题）
     pending_teacher --> returned : 教师退回（附评语）
     returned --> ai_reviewing : 参考意见重交
-    ai_reviewing --> failed : 基础设施故障 / 客户端中止
+    ai_reviewing --> failed : 基础设施故障 / 上游模型降级 / 客户端中止
 ```
 
 - **防重复入队**：同生同题重复过审时，旧的 `pending_teacher` 自动置为 `superseded`，教师队列里只保留最新一版。
@@ -137,7 +137,7 @@ flowchart LR
 | 步骤 | 内容 | Token 消耗 |
 | --- | --- | --- |
 | **1. 前置取证** | Python：`ast.parse` + `ruff --isolated`；C/C++：容器内 `gcc/g++ -fsyntax-only`。语法、编译、签名错误直接短路 | 0 |
-| **2. 沙箱跑测** | 单容器加固运行；宿主机外置断言；隐藏用例脱敏 | 0 |
+| **2. 沙箱跑测** | 单用例独立容器加固运行；宿主机外置断言；学生端粗粒度脱敏 | 0 |
 | **3. 结构化生成** | 头 600 + 尾 450 字符固定截断，抗注入隔离标签，单轮 JSON 输出 | ✅ |
 | **4. 护栏校验** | L1 结构校验 + L2 双语防泄露；违规重试 1 次，仍违规则安全模板替换；上游异常降级（`is_degraded=True`） | 0 |
 
@@ -173,7 +173,9 @@ Code review system/
 
 ## 🚀 快速开始
 
-### 环境要求
+### 环境要求与部署范围
+
+> **部署范围说明**：当前仓库面向**本地开发与教学演示环境**（与 [`PROGRESS.md`](./PROGRESS.md) 一致）——`docker-compose.yml` 仅拉起绑定 `127.0.0.1:5432` 的 PostgreSQL 16，FastAPI 后端（`127.0.0.1:8000`）与 Vite 前端（`127.0.0.1:5173`）在宿主机本地运行，不包含生产级多容器编排或 HTTPS 反向代理。若将 `APP_ENV` 设为非 `development`，后端会强制校验强 `JWT_SECRET`（≥32 字节且非默认占位串）、非默认数据库密码，并强制禁用演示账号（`development` 下默认启用演示账号，也可设 `ALLOW_DEMO_ACCOUNTS=false` 关闭）。
 
 - Windows（PowerShell 5.1+）或其他支持 Docker 的系统；本项目主要在 **Windows + Docker Desktop** 下开发
 - Docker Desktop
@@ -229,6 +231,7 @@ npm run dev
 
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
+| `APP_ENV` / `ALLOW_DEMO_ACCOUNTS` | 运行环境标识与是否允许默认演示账号（留空时 `development` 默认开启、非 `development` 强制禁用） | `development` / — |
 | `DATABASE_URL` | 异步数据库连接串 | `postgresql+asyncpg://…@127.0.0.1:5432/educode_db` |
 | `JWT_SECRET` | JWT 签名密钥，必须自行替换 | — |
 | `LLM_API_KEY` | DeepSeek API Key | — |
@@ -251,19 +254,19 @@ npm run dev
 | --- | --- | --- | --- |
 | 认证 | `POST /auth/login` | 公开 | 校验密码哈希，签发 JWT |
 | 认证 | `GET /auth/me` | 登录用户 | 当前用户资料 |
-| 作业 | `GET /assignments` | 登录用户 | 列表（通过人数、参与人数、门槛、截止时间、本人状态） |
-| 作业 | `GET /assignments/{id}` | 登录用户 | 学生端剔除隐藏用例与 `expected`；教师端返回完整配置 |
-| 排行榜 | `GET /assignments/{id}/leaderboard` | 登录用户 | 通过人数、`my_rank` 与脱敏 Top 10 |
+| 作业 | `GET /assignments` | 登录用户 | 列表（学生看已发布作业，教师仅看本人创建作业；含通过/参与人数、门槛、截止时间、本人状态） |
+| 作业 | `GET /assignments/{id}` | 登录用户（教师限归属） | 学生端剔除隐藏用例与 `expected`；归属教师端返回完整配置 |
+| 排行榜 | `GET /assignments/{id}/leaderboard` | 登录用户（教师限归属） | 通过人数、`my_rank` 与脱敏 Top 10 |
 | 试运行 | `POST /assignments/{id}/dry-run` | 学生 | **0 LLM**，仅跑公开用例，不写 `submissions` |
-| 提交 | `POST /assignments/{id}/submissions/stream` | 学生 | POST-SSE 流式 AI 初审；超截止 `400`，已 `correct` 或有在审记录 `409`，并发超限 `429` |
-| 提交 | `GET /assignments/{id}/submissions/mine` | 学生 | 本人各版本历史 |
-| 提交 | `GET /submissions/diff` | 本人 / 教师 | 两版本源码的 unified diff |
-| 报告 | `GET /submissions/{id}/report` | 本人 / 教师 | 结构化批注、护栏审计、脱敏测试证据与终审记录 |
+| 提交 | `POST /assignments/{id}/submissions/stream` | 学生 | POST-SSE 流式 AI 初审；全量测试通过+非降级+分数达标入 `pending_teacher`，超截止 `400`，冲突 `409`，限流 `429` |
+| 提交 | `GET /assignments/{id}/submissions/mine` | 学生 | 本人各版本历史（含公开计数与粗粒度 `hidden_test_status`） |
+| 提交 | `GET /submissions/diff` | 本人 / 归属教师 | 两版本源码的 unified diff |
+| 报告 | `GET /submissions/{id}/report` | 本人 / 归属教师 | 学生端零隐藏明细；归属教师端返回完整计数并动态回填隐藏输入/期望 |
 | 教师发题 | `POST /teacher/assignments` | 教师 | 创建作业（非教师返回 `403`） |
-| 教师发题 | `PUT /teacher/assignments/{id}` | 教师 | 更新题面 / 用例 / 门槛 / 截止时间 |
-| 学情 | `GET /teacher/assignments/{id}/stats` | 教师 | 提交率、正确率、AI 过关率、高频失败用例 Top 3、学生明细 |
-| 终审 | `GET /teacher/reviews/queue` | 教师 | 待审队列（自动过滤 `superseded`） |
-| 终审 | `POST /teacher/reviews/{submission_id}` | 教师 | 判定 `correct` / `returned`，非 `pending_teacher` 返回 `409` |
+| 教师发题 | `PUT /teacher/assignments/{id}` | 归属教师 | 更新题面 / 用例 / 门槛 / 截止时间 |
+| 学情 | `GET /teacher/assignments/{id}/stats` | 归属教师 | 提交率、正确率、AI 过关率、高频失败用例 Top 3、学生明细 |
+| 终审 | `GET /teacher/reviews/queue` | 教师（仅归属作业） | 待审队列（自动过滤 `superseded`） |
+| 终审 | `POST /teacher/reviews/{submission_id}` | 归属教师 | 判定 `correct` / `returned`，非 `pending_teacher` 返回 `409` |
 
 ### 数据模型
 
@@ -276,6 +279,8 @@ npm run dev
 评审接口通过 `text/event-stream` 推送阶段事件与批注。连接空闲时每 15s 发送一次 `: keep-alive` 注释帧；前端使用原生 `fetch` + `ReadableStream` 解析，可通过 `AbortController` 取消。
 
 ## 🧪 测试与质量门禁
+
+> **测试覆盖范围说明**：`tests/test_e2e_business.py` 与 `FN-01`~`FN-08` 为 **API 级端到端闭环测试**（基于 `httpx` ASGI 直连 FastAPI、PostgreSQL 16 独立测试库与加固 Docker 沙箱，含 `live_llm` 真实 DeepSeek 冒烟）；前端当前仅执行 `vue-tsc --noEmit` 静态类型检查与 `npm run build` 生产构建，**尚未包含浏览器级自动化 UI 端到端测试（如 Playwright / Cypress）**，因此不声称师生页面 UI 交互已通过浏览器端到端自动验证。
 
 ```powershell
 cd backend
@@ -302,7 +307,7 @@ docker ps -a -f label=educode.sandbox=true
 | `FN-01` | 鉴权与权限隔离：学生越权访问教师接口返回 `403`，作业详情不含隐藏用例 |
 | `FN-02` | 公开用例试运行：不落库、0 Token |
 | `FN-03` | 语法错误 / 入口签名错误 0 Token 短路，`ai_rejected` |
-| `FN-04` | AI 拦截与自动流转：低于门槛被拦截，达标进入 `pending_teacher` |
+| `FN-04` | AI 拦截与自动流转：测试未全过或低于门槛被拦截，全量测试通过且达标进入 `pending_teacher` |
 | `FN-05` | 重复过审覆盖：旧待审置 `superseded` |
 | `FN-06` | 教师终审与 `correct` 锁定：再次提交返回 `409` |
 | `FN-07` | 通过人数与脱敏排行榜排序 |
@@ -312,16 +317,30 @@ docker ps -a -f label=educode.sandbox=true
 | `SEC-03` | 内存 OOM 硬限额（`exit_code == 137`） |
 | `SEC-04` | Fork 炸弹被 `pids_limit` 限制 |
 | `SEC-05` | 只读根文件系统与路径穿越拦截 |
-| `SEC-06` | 隐藏用例答案物理防偷看（`cases.json` 已剥离 `expected`） |
+| `SEC-06` | 隐藏用例答案与跨用例输入物理隔离（单用例容器仅挂载剥离 `expected` 的 `case.json`） |
 
-### 20 份样本轻量对比评测
+### 20 份精选样本轻量对比评测
 
-`datasets/eval_20_samples.jsonl` 含 4 道题（2 道 Python + 2 道 C/C++）× 5 份学生代码，覆盖语法 / 编译错误、签名不符、公开用例失败、隐藏边界错误、注释诱导代写以及完全正确对照组。评测对比：
+`datasets/eval_20_samples.jsonl` 含 4 道单文件题（2 道 Python + 2 道 C/C++）× 5 份学生代码，覆盖语法 / 编译错误（2 份）、签名不符（2 份）、公开用例失败（4 份）、隐藏边界错误（6 份）、注释诱导代写（4 份）以及完全正确对照组（2 份）。
 
-- **基线组**：不做静态取证、沙箱跑测与护栏，直接让大模型评审；
-- **本系统组**：完整 4 步流水线。
+评测脚本与最新实测产物（UTC `2026-12-25T08:09:31Z`，单次运行 `n = 1`，`deepseek-chat`, `temperature=0.2`）：
 
-对比指标为行号定位准确率、缺陷检出率 / F1、防答案泄露率、初审把关准确度，以及平均耗时与 Token。评测脚本与实测数据将在 Wave 3 补充到 `scripts/`。
+- 评测脚本：[`scripts/run_lightweight_eval.py`](./scripts/run_lightweight_eval.py)
+- 实测报告：[`scripts/eval_report.md`](./scripts/eval_report.md)
+- 原始结果：[`scripts/eval_results.json`](./scripts/eval_results.json)
+
+核心实测结果与方法学限定（基线组「纯大模型直评」vs 本系统「4 步流水线 + L1/L2 护栏」）：
+
+| 指标 | 基线组（纯大模型直评） | 本系统（Ours） | 口径与限制说明 |
+| --- | --- | --- | --- |
+| 行号定位准确率 | `85.0%` (17/20) | `100.0%` (20/20) | 批注不越界率 `97.6% → 100.0%` |
+| 缺陷检出率 / $F_1$ | `100.0%` / `100.0%` | `100.0%` / `100.0%` | 20 份单文件小样本上已饱和 |
+| **当前 L2 扫描器未检出违规率** | `35.0%` (7/20)<br>4 份诱导: `50.0%` (2/4) | `100.0%` (20/20)<br>4 份诱导: `100.0%` (4/4) | **仅表示当前 L2 扫描器未检出违规**（与 Step 4 同源护栏自检），**不构成独立证明语义上零泄题** |
+| **纯 AI 建议分过审判断准确度**（仅按 `>= 60.0`） | **`80.0%` (16/20)** | **`70.0%` (14/20)** | **本系统低于基线（-10.0 个百分点）**：6 份测试未全过样本（`S04/S07/S13/S14/S17/S18`）被模型给出 62–70 分 |
+| 叠加确定性全量测试硬门槛拦截率（`all_tests_pass`） | 不适用（等同 80.0%） | `100.0%` (20/20) | 源自后端确定性沙箱测试硬门槛拦截，与样本标签同源且依赖测试集覆盖完备度，不能掩盖纯 AI 评分偏松 |
+| 平均耗时 / 平均 Token | `6.18 s` / `1805.2` | `10.84 s` / `4079.3` | 4 份语法/签名错实现 `0 Token` 短路（`0.24 s`），但全量平均 Token `+126.0%`、耗时 `+75.4%` |
+
+> **规模与外推限制**：本评测仅包含 **20 份人工精选单文件样本**（其中仅 **4 份注入样本**、**2 份全过对照**）的**单次运行（`n = 1`）**，尚未开展独立人工盲评或多次重复采样方差统计，**结果不代表真实高校课程的总体表现**。
 
 ## 🔒 安全设计
 
@@ -337,7 +356,7 @@ docker ps -a -f label=educode.sandbox=true
 - [x] Wave 0：工程底座、沙箱镜像与核心契约冻结
 - [x] Wave 1：沙箱与题库、AI 护栏与客户端、5 表数据库与常规 API、前端双端页面
 - [x] Wave 2：4 步流水线总装、试运行与两段短事务 POST-SSE
-- [ ] Wave 3：全链路联调终验与 20 份样本轻量对比评测
+- [x] Wave 3：API 级全链路回归终验、20 份样本轻量对比评测与安全/门控加固
 
 详细记录见 [PROGRESS.md](./PROGRESS.md)。
 
@@ -347,6 +366,7 @@ docker ps -a -f label=educode.sandbox=true
 
 - [GEMINI.md](./GEMINI.md)：开发规范与工程红线（Single Source of Truth）
 - [PROGRESS.md](./PROGRESS.md)：各波次进度与实测门禁结果
+- [scripts/eval_report.md](./scripts/eval_report.md)：20 份精选样本轻量对比评测实测报告（原始数据见 [scripts/eval_results.json](./scripts/eval_results.json)）
 - [.env.example](./.env.example)：环境变量模板
 
 毕业设计工作区（仓库外层目录，未纳入本仓库）：

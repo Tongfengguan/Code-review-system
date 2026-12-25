@@ -31,6 +31,7 @@ from app.schemas.submissions import (
     TeacherReviewSummaryDTO,
 )
 from review_engine.schemas import (
+    HIDDEN_CASE_REDACTED,
     HiddenTestCoarseStatus,
     PublicCaseExecutionResult,
     StudentSandboxSummary,
@@ -144,6 +145,43 @@ def _build_student_tool_evidence(
         public_case_results=public_case_results,
     )
     return StudentToolEvidenceDTO(static=static_block, tests=student_tests), hidden_status
+
+
+def _build_teacher_tool_evidence(
+    raw_evidence: dict[str, Any] | None,
+    assignment_test_cases: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """面向归属教师动态回填隐藏用例 input 与 expected（数据库存储与隐藏 actual 保持脱敏）。"""
+    if not raw_evidence or not isinstance(raw_evidence, dict):
+        return {}
+
+    evidence_copy: dict[str, Any] = copy.deepcopy(raw_evidence)
+    tests_block = evidence_copy.get("tests")
+    if not isinstance(tests_block, dict):
+        return evidence_copy
+
+    raw_cases = tests_block.get("case_results")
+    if not isinstance(raw_cases, list):
+        return evidence_copy
+
+    cfg_by_id: dict[str, dict[str, Any]] = {
+        str(c["case_id"]): c
+        for c in (assignment_test_cases or [])
+        if isinstance(c, dict) and c.get("case_id") is not None
+    }
+
+    for cr in raw_cases:
+        if not isinstance(cr, dict) or bool(cr.get("is_public", True)):
+            continue
+        cfg = cfg_by_id.get(str(cr.get("case_id", "")))
+        if cfg is None:
+            continue
+        if cr.get("input") == HIDDEN_CASE_REDACTED or "input" not in cr:
+            cr["input"] = copy.deepcopy(cfg.get("input"))
+        if cr.get("expected") == HIDDEN_CASE_REDACTED or "expected" not in cr:
+            cr["expected"] = copy.deepcopy(cfg.get("expected"))
+
+    return evidence_copy
 
 
 async def list_my_submissions(
@@ -426,6 +464,10 @@ async def get_submission_report_detail(
             created_at=rep.created_at,
         )
 
+    teacher_evidence = _build_teacher_tool_evidence(
+        rep.tool_evidence,
+        asg.test_cases_config,
+    )
     return TeacherReviewReportDetailResponse(
         report_id=rep.id,
         submission_id=sub.id,
@@ -448,7 +490,7 @@ async def get_submission_report_detail(
         hidden_total_count=rep.hidden_total_count,
         rubric_scores=rep.rubric_scores or [],
         annotations=rep.annotations or [],
-        tool_evidence=rep.tool_evidence or {},
+        tool_evidence=teacher_evidence,
         guardrail_audit=rep.guardrail_audit or {},
         summary_markdown=rep.summary_markdown,
         short_circuited=rep.short_circuited,

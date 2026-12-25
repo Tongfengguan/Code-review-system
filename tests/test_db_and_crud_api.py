@@ -1608,3 +1608,23 @@ async def test_two_teachers_two_assignments_ownership_isolation(
             headers=t1_headers,
         )
     ).status_code == 200
+
+    # 7) 排行榜跨教师归属校验（归属教师与学生可见，其他教师返回 403）
+    assert (
+        await api_client.get(
+            f"/api/v1/assignments/{asg_2.id}/leaderboard",
+            headers=t1_headers,
+        )
+    ).status_code == 403
+    assert (
+        await api_client.get(
+            f"/api/v1/assignments/{asg_2.id}/leaderboard",
+            headers=t2_headers,
+        )
+    ).status_code == 200
+    assert (
+        await api_client.get(
+            f"/api/v1/assignments/{asg_2.id}/leaderboard",
+            headers=stu_headers,
+        )
+    ).status_code == 200

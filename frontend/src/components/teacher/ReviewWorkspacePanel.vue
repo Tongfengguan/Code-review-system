@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import type {
-  AnnotationCategory,
-  AnnotationSeverity,
-  AssignmentLanguage,
-  CaseExecutionResult,
-  SandboxRunResult,
-  StaticAnalysisResult,
-  SubmissionStatus,
-  TeacherAssignmentDetailResponse,
-  TeacherQueueItemDTO,
-  TeacherReviewDecisionRequest,
-  TeacherReviewReportDetailResponse,
+import {
+  HIDDEN_CASE_REDACTED,
+  type AnnotationCategory,
+  type AnnotationSeverity,
+  type AssignmentLanguage,
+  type CaseExecutionResult,
+  type SandboxRunResult,
+  type StaticAnalysisResult,
+  type SubmissionStatus,
+  type TeacherAssignmentDetailResponse,
+  type TeacherQueueItemDTO,
+  type TeacherReviewDecisionRequest,
+  type TeacherReviewReportDetailResponse,
 } from "@/types/api";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
 import {
@@ -169,6 +170,16 @@ const safeProblemDescHtml = computed<string>(() =>
 
 function normalizeScore(rawScore: number, maxVal: number): number {
   return Math.min(maxVal, Math.max(0, Math.round(rawScore * 10) / 10));
+}
+
+function formatTeacherCaseActual(c: CaseExecutionResult): string {
+  if (!c.is_public && c.actual === HIDDEN_CASE_REDACTED) {
+    return "已按沙箱安全基线脱敏";
+  }
+  if (c.actual !== undefined && c.actual !== null) {
+    return formatJsonValue(c.actual);
+  }
+  return "—";
 }
 
 function syncFormDefaultsFromCurrent(): void {
@@ -732,7 +743,7 @@ onBeforeUnmount(() => {
 
               <div class="section-block">
                 <div class="sec-heading">
-                  公开与隐藏全量沙箱测试结果（教师视角可见完整输入/期望/实际值）
+                  公开与隐藏全量沙箱测试结果（教师视角可见隐藏输入与期望值，隐藏实际输出按沙箱基线脱敏）
                 </div>
 
                 <div v-if="allCaseResults.length === 0" class="clean-diag-empty">
@@ -772,11 +783,7 @@ onBeforeUnmount(() => {
                       <span class="io-lbl">期望：</span>{{ formatJsonValue(c.expected) }}
                       <span class="io-sep">|</span>
                       <span class="io-lbl">实际：</span>
-                      <strong>{{
-                        c.actual !== undefined && c.actual !== null
-                          ? formatJsonValue(c.actual)
-                          : "—"
-                      }}</strong>
+                      <strong>{{ formatTeacherCaseActual(c) }}</strong>
                     </div>
                     <div v-if="c.error" class="case-err-line">
                       <span>异常：{{ c.error }}</span>

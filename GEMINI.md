@@ -122,10 +122,10 @@ Code review system/
    - **挂钟超时强杀**：`timeout_sec`（默认 `5s`）从容器 `start()` 完成后开始计时（避免 Windows Docker Desktop 跨盘符挂载启动耗时误判），外层使用 `asyncio.wait_for(..., timeout=timeout_sec)` 实施超时强杀（`container.kill()`）；C/C++ 编译阶段与 `-fsyntax-only` 静态检查阶段同样受限额与超时保护（`<= 5s`，带 `-fmax-errors=5`）。
    - **沙箱全局并发保护**：所有拉起 Docker 容器的入口（正式评审跑测、`dry-run` 试运行、C/C++ `-fsyntax-only` 检查）统一受沙箱容器并发信号量（默认 `asyncio.Semaphore(4)`）保护，防止突发并发拖垮宿主机 Docker Desktop。
    - **无条件回收与 UTC 孤儿巡检**：`finally` 块中无条件执行 `container.remove(force=True)` 并清理宿主机临时文件；配合 FastAPI `lifespan` 后台巡检定期清理存活超 60s 的 `educode.sandbox=true` 孤儿容器（**时间差计算必须统一使用 UTC 时间戳**，严禁混用 Windows 本地 `UTC+8` 时间导致误杀；`pytest` 测试环境下支持禁用巡检或隔离 `run_id`）。
-4. **物理防作弊与隐藏用例脱敏**：
-   - 写入容器 `/runner_input/cases.json` 前必须彻底剥离所有 `expected` 字段；断言全部在宿主机内存中完成（Python 严格区分 `bool` 与 `int`，防 `True == 1` 误判）。
-   - 所有 `is_public=False` 隐藏用例在学生端接口、AI Prompt 与评审报告中一律脱敏为 `[HIDDEN_CASE_REDACTED]`。
-   - 学生端拉取作业详情时自动剔除隐藏用例及其期望输出。
+4. **物理防作弊、单用例容器隔离与隐藏用例脱敏**：
+   - 每条测试用例运行在独立一次性加固容器中，写入容器 `/runner_input/case.json` 前必须彻底剥离 `expected`、`case_id` 及其他用例输入（防跨用例侧信道窥探）；断言全部在宿主机内存中完成（Python 严格区分 `bool` 与 `int`，防 `True == 1` 误判）。
+   - 数据库落库证据（`review_reports.tool_evidence`）中所有 `is_public=False` 隐藏用例的输入/期望/实际值一律脱敏为 `[HIDDEN_CASE_REDACTED]`；面向学生端的 POST-SSE、报告详情与历史列表统一投影为 `StudentSandboxSummary` 与粗粒度 `hidden_test_status`（严禁暴露隐藏 `case_id`、逐用例通过状态、隐藏通过数或总通过率），AI Prompt 同样仅传入粗粒度隐藏状态；归属教师查看报告详情时服务端按题库配置动态回填隐藏用例 `input`/`expected`（隐藏 `actual` 保持沙箱脱敏）。
+   - 学生端拉取作业详情时自动剔除隐藏用例及其期望输出；教师端作业与核验相关接口严格校验作业创建者归属（`assignments.teacher_id == current_user.id`）。
 5. **路径穿越防护**：
    - 禁止文件名包含 `/`、`\`、`..`，经 `Path.resolve()` 与 `is_relative_to(RUNTIME_DIR)` 双重校验，违者抛出 `ERR_PATH_TRAVERSAL`。
 6. **C/C++ 静态检查强制容器化**：
@@ -146,7 +146,7 @@ Code review system/
    - **并发限流前置（防 `200` 后无法返 `429`）**：在返回 `StreamingResponse` 开始推流前（推荐在短事务 1 之前带超时等待获取 `REVIEW_CONCURRENCY_SEM = asyncio.Semaphore(4)`；若获取超时直接返回 HTTP `429 Too Many Requests`，不产生脏提交记录；获取成功后移交流式生成器 `finally` 块确保释放）。
    - **短事务 1**：校验截止时间、`correct` 锁定、并发 `ai_reviewing` 冲突，写入 `submissions(status='ai_reviewing')` 后**立即提交并关闭 DB 会话**。
    - **流式运行期（0 DB 连接占用）**：每 15s 无业务事件时发送 `: keep-alive\n\n` 心跳，监听 `request.is_disconnected()` 及时取消后台流水线任务。
-   - **短事务 2**：落库 `review_reports`。若满足过审条件（非短路、非签名门控且 `overall_score >= ai_pass_threshold`），**必须先对同生同题旧 `pending_teacher` 行加 `SELECT ... FOR UPDATE` 行锁、将其更新为 `superseded` 并执行 `await session.flush()`**，再将本次提交更新为 `pending_teacher`；否则置 `ai_rejected`。
+   - **短事务 2**：落库 `review_reports`。按确定性综合门控 `evaluate_ai_gate` 裁决流转：仅当**全量公开与隐藏测试 100% 通过、非短路、非签名门控、非降级（`is_degraded=False`）且 `overall_score >= ai_pass_threshold`** 时过审——**必须先对同生同题旧 `pending_teacher` 行加 `SELECT ... FOR UPDATE` 行锁、将其更新为 `superseded` 并执行 `await session.flush()`**，再将本次提交更新为 `pending_teacher`；若触发模型降级（`is_degraded=True`）、测试结果缺失或沙箱基础设施异常则置为 `failed`（绝不误放行入教师队列）；其余（语法/签名短路、任一测试用例未通过或建议分未达门槛）一律置 `ai_rejected`。
    - **异常与僵尸态兜底**：流式生成器 `finally` 捕获取消或异常时执行补偿短事务将记录置 `failed`；FastAPI `lifespan` 启动时及后台定时巡检协程自动回收超过 3 分钟（统一按 `datetime.now(timezone.utc)` 比对）仍停留在 `ai_reviewing` 的僵尸记录（置为 `failed`）。
 3. **试运行（Dry-Run）约束**：
    - `POST /api/v1/assignments/{id}/dry-run` 严格 0 LLM 调用、仅跑公开用例、不写入 `submissions` 表。

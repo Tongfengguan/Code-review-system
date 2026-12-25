@@ -23,12 +23,24 @@ from app.schemas.enums import UserRole
 DEFAULT_FUTURE_DEADLINE = datetime(2027, 6, 30, 23, 59, 59, tzinfo=UTC)
 
 
-def ensure_demo_seed_allowed(app_env: str | None = None) -> None:
-    """演示账号与默认密码仅允许在明确的 APP_ENV=development 开发模式下创建。"""
+def ensure_demo_seed_allowed(
+    app_env: str | None = None,
+    allow_demo_accounts: bool | None = None,
+) -> None:
+    """演示账号与默认密码仅允许在明确的 APP_ENV=development 且未显式禁用演示账号时创建。"""
     effective_env = (settings.APP_ENV if app_env is None else app_env).strip().lower()
     if effective_env != DEV_ENV_NAME:
         raise RuntimeError(
             "安全限制：演示账号与默认密码仅允许在 APP_ENV=development 开发模式下创建"
+        )
+    effective_allow = (
+        settings.ALLOW_DEMO_ACCOUNTS
+        if (app_env is None and allow_demo_accounts is None)
+        else allow_demo_accounts
+    )
+    if effective_allow is False:
+        raise RuntimeError(
+            "安全限制：当前配置已通过 ALLOW_DEMO_ACCOUNTS=false 禁用默认演示账号种子创建"
         )
 
 DEMO_USERS: tuple[dict[str, str | None], ...] = (

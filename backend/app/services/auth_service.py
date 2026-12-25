@@ -18,10 +18,10 @@ async def authenticate_and_issue_token(
 ) -> TokenResponse:
     """校验用户名与 pwdlib 密码哈希，成功则签发 JWT Bearer Token，失败返 401。"""
     username = req.username.strip()
-    if not settings.is_development and username in DEMO_USERNAMES:
+    if not settings.demo_accounts_enabled and username in DEMO_USERNAMES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="非 development 环境禁止使用演示账号登录",
+            detail="当前环境已禁用默认演示账号登录",
         )
 
     stmt = select(User).where(User.username == username)
