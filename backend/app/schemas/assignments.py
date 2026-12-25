@@ -82,6 +82,9 @@ class StudentAssignmentDetailResponse(BaseModel):
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
     deadline: datetime
     is_published: bool = True
+    is_deadline_passed: bool = False
+    has_reference_solution: bool = False
+    reference_solution: str | None = None
     passed_count: int = Field(default=0, ge=0)
     participant_count: int = Field(default=0, ge=0)
     my_latest_status: StudentAssignmentViewStatus = StudentAssignmentViewStatus.UNSUBMITTED
@@ -103,6 +106,7 @@ class TeacherAssignmentDetailResponse(BaseModel):
     description_md: str
     language: AssignmentLanguage
     starter_code: str
+    reference_solution: str | None = None
     entry_signature: EntrySignatureSpec | dict[str, Any] = Field(default_factory=dict)
     rubric_config: list[RubricDimensionSpec]
     test_cases_config: list[SandboxTestCaseSpec]
@@ -167,6 +171,7 @@ class AssignmentCreateRequest(BaseModel):
     description_md: str = Field(..., min_length=1)
     language: AssignmentLanguage = AssignmentLanguage.PYTHON
     starter_code: str = Field(..., min_length=1)
+    reference_solution: str | None = None
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
     rubric_config: list[RubricDimensionSpec] = Field(..., min_length=1)
     test_cases_config: list[SandboxTestCaseSpec] = Field(..., min_length=1)
@@ -196,6 +201,7 @@ class AssignmentUpdateRequest(BaseModel):
     description_md: str = Field(..., min_length=1)
     language: AssignmentLanguage = AssignmentLanguage.PYTHON
     starter_code: str = Field(..., min_length=1)
+    reference_solution: str | None = None
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
     rubric_config: list[RubricDimensionSpec] = Field(..., min_length=1)
     test_cases_config: list[SandboxTestCaseSpec] = Field(..., min_length=1)

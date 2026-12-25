@@ -208,6 +208,7 @@ def _build_teacher_assignment_detail(
         description_md=asg.description_md,
         language=AssignmentLanguage(asg.language),
         starter_code=asg.starter_code,
+        reference_solution=asg.reference_solution,
         entry_signature=asg.entry_signature or {},
         rubric_config=asg.rubric_config or [],
         test_cases_config=asg.test_cases_config or [],
@@ -281,6 +282,10 @@ async def get_assignment_detail_for_user(
         (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
     )
 
+    is_deadline_passed = datetime.now(UTC) >= _ensure_utc(asg.deadline)
+    raw_ref = (asg.reference_solution or "").strip()
+    has_ref = bool(raw_ref)
+
     return StudentAssignmentDetailResponse(
         id=asg.id,
         teacher_id=asg.teacher_id,
@@ -297,6 +302,9 @@ async def get_assignment_detail_for_user(
         policy_level=AssignmentPolicyLevel(asg.policy_level),
         deadline=asg.deadline,
         is_published=asg.is_published,
+        is_deadline_passed=is_deadline_passed,
+        has_reference_solution=has_ref,
+        reference_solution=asg.reference_solution if (is_deadline_passed and has_ref) else None,
         passed_count=passed_cnt,
         participant_count=participant_cnt,
         my_latest_status=my_status,
@@ -321,6 +329,11 @@ async def create_assignment(
         description_md=req.description_md,
         language=req.language.value,
         starter_code=req.starter_code,
+        reference_solution=(
+            req.reference_solution.replace("\r\n", "\n").replace("\r", "\n")
+            if req.reference_solution and req.reference_solution.strip()
+            else None
+        ),
         entry_signature=_dump_entry_signature(req.entry_signature, req.language),
         rubric_config=[r.model_dump(mode="json") for r in req.rubric_config],
         test_cases_config=[c.model_dump(mode="json") for c in req.test_cases_config],
@@ -359,6 +372,11 @@ async def update_assignment(
     asg.description_md = req.description_md
     asg.language = req.language.value
     asg.starter_code = req.starter_code
+    asg.reference_solution = (
+        req.reference_solution.replace("\r\n", "\n").replace("\r", "\n")
+        if req.reference_solution and req.reference_solution.strip()
+        else None
+    )
     asg.entry_signature = _dump_entry_signature(req.entry_signature, req.language)
     asg.rubric_config = [r.model_dump(mode="json") for r in req.rubric_config]
     asg.test_cases_config = [c.model_dump(mode="json") for c in req.test_cases_config]

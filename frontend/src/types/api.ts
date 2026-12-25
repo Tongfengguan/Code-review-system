@@ -417,6 +417,9 @@ export interface StudentAssignmentDetailResponse {
   policy_level: AssignmentPolicyLevel;
   deadline: string;
   is_published: boolean;
+  is_deadline_passed: boolean;
+  has_reference_solution: boolean;
+  reference_solution?: string | null;
   passed_count: number;
   participant_count: number;
   my_latest_status: StudentAssignmentViewStatus;
@@ -435,6 +438,7 @@ export interface TeacherAssignmentDetailResponse {
   description_md: string;
   language: AssignmentLanguage;
   starter_code: string;
+  reference_solution?: string | null;
   entry_signature: EntrySignatureSpec | Record<string, never>;
   rubric_config: RubricDimensionSpec[];
   test_cases_config: SandboxTestCaseSpec[];
@@ -477,6 +481,7 @@ export interface AssignmentCreateRequest {
   description_md: string;
   language: AssignmentLanguage;
   starter_code: string;
+  reference_solution?: string | null;
   entry_signature?: EntrySignatureSpec | Record<string, never> | null;
   rubric_config: RubricDimensionSpec[];
   test_cases_config: SandboxTestCaseSpec[];
@@ -488,6 +493,47 @@ export interface AssignmentCreateRequest {
 }
 
 export type AssignmentUpdateRequest = AssignmentCreateRequest;
+
+/** 教师端 .zip 样例压缩包解析响应 */
+export interface ZipTestCaseParseResponse {
+  parsed_cases: SandboxTestCaseSpec[];
+  warnings: string[];
+  skipped_files: string[];
+}
+
+/** 题解区相关类型 */
+export interface SolutionPostItemResponse {
+  id: string;
+  assignment_id: string;
+  author_id: string;
+  author_display_name: string;
+  author_role: UserRole;
+  author_student_no?: string | null;
+  title: string;
+  content_md: string;
+  code: string;
+  language: AssignmentLanguage;
+  can_edit: boolean;
+  can_delete: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SolutionListResponse {
+  can_access: boolean;
+  can_post: boolean;
+  access_reason?: string | null;
+  total: number;
+  items: SolutionPostItemResponse[];
+}
+
+export interface SolutionPostCreateRequest {
+  title: string;
+  content_md: string;
+  code: string;
+}
+
+export type SolutionPostUpdateRequest = SolutionPostCreateRequest;
 
 /** 接口 8: GET /api/v1/teacher/assignments/{id}/stats */
 export interface StatusDistributionDTO {

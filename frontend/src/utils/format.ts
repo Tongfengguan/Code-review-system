@@ -1,3 +1,4 @@
+import type { AppIconName } from "@/components/AppIcon.vue";
 import type {
   AssignmentLanguage,
   EntrySignatureSpec,
@@ -9,6 +10,7 @@ import { HIDDEN_CASE_REDACTED } from "@/types/api";
 
 export interface StatusBadgeMeta {
   label: string;
+  icon: AppIconName;
   badgeClass: "b-green" | "b-red" | "b-amber" | "b-blue" | "b-gray";
   actionText: string;
 }
@@ -65,21 +67,21 @@ export function getStudentStatusBadge(
 ): StatusBadgeMeta {
   switch (status) {
     case "unsubmitted":
-      return { label: "○ 未提交", badgeClass: "b-gray", actionText: "去作答" };
+      return { label: "未提交", icon: "circle", badgeClass: "b-gray", actionText: "去作答" };
     case "ai_reviewing":
-      return { label: "⋯ AI 评审中", badgeClass: "b-blue", actionText: "查看进度" };
+      return { label: "AI 评审中", icon: "ellipsis", badgeClass: "b-blue", actionText: "查看进度" };
     case "ai_rejected":
-      return { label: "! AI 需修改", badgeClass: "b-red", actionText: "继续修改" };
+      return { label: "AI 需修改", icon: "alert-circle", badgeClass: "b-red", actionText: "继续修改" };
     case "pending_teacher":
-      return { label: "◷ 待教师终审", badgeClass: "b-blue", actionText: "查看提交" };
+      return { label: "待教师终审", icon: "clock", badgeClass: "b-blue", actionText: "查看提交" };
     case "returned":
-      return { label: "↩ 教师退回", badgeClass: "b-amber", actionText: "修改重交" };
+      return { label: "教师退回", icon: "undo", badgeClass: "b-amber", actionText: "修改重交" };
     case "correct":
-      return { label: "✓ 已通过", badgeClass: "b-green", actionText: "查看记录" };
+      return { label: "已通过", icon: "check", badgeClass: "b-green", actionText: "查看记录" };
     case "superseded":
-      return { label: "⇄ 已被新版覆盖", badgeClass: "b-gray", actionText: "查看快照" };
+      return { label: "已被新版覆盖", icon: "diff", badgeClass: "b-gray", actionText: "查看快照" };
     case "failed":
-      return { label: "✕ 评审异常", badgeClass: "b-red", actionText: "重新提交" };
+      return { label: "评审异常", icon: "x", badgeClass: "b-red", actionText: "重新提交" };
   }
 }
 
@@ -139,7 +141,7 @@ export function getDeadlineCountdown(deadlineIso: string | null | undefined): {
 
 export function formatJsonValue(val: JsonValue | undefined): string {
   if (val === undefined) return "—";
-  if (val === HIDDEN_CASE_REDACTED) return "🔒 [HIDDEN_CASE_REDACTED]（隐藏用例已脱敏）";
+  if (val === HIDDEN_CASE_REDACTED) return "[HIDDEN_CASE_REDACTED]（隐藏用例已脱敏）";
   if (typeof val === "string") return val;
   if (val === null) return "null";
   try {

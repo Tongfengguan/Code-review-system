@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import type { UserRole } from "@/types/api";
 import { ApiHttpError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
+import AppIcon from "@/components/AppIcon.vue";
 
 const router = useRouter();
 const route = useRoute();
@@ -193,7 +194,10 @@ async function handleLoginSubmit(): Promise<void> {
         <div class="field">
           <label for="educode-password">
             <span>登录密码</span>
-            <span v-show="capsLockOn" class="caps-tip">⇪ 大写锁定已开启</span>
+            <span v-show="capsLockOn" class="caps-tip">
+              <AppIcon name="capslock" :size="12" />
+              大写锁定已开启
+            </span>
           </label>
           <div class="input-box">
             <input

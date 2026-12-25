@@ -13,6 +13,7 @@ import type {
 import {
   createTeacherAssignmentApi,
   getTeacherAssignmentDetailApi,
+  parseTeacherTestcasesZipApi,
   updateTeacherAssignmentApi,
 } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
@@ -22,6 +23,7 @@ import {
   parseCaseInputForLanguage,
 } from "@/utils/format";
 import { renderSafeMarkdown } from "@/utils/markdown";
+import AppIcon from "@/components/AppIcon.vue";
 
 interface EditableCaseRow {
   uid: number;
@@ -89,6 +91,12 @@ const entryFnName = ref<string>("solve");
 const entryRequiredArgs = ref<number>(1);
 const entryTotalArgs = ref<number>(1);
 const starterCode = ref<string>(STARTER_TEMPLATES.python);
+const referenceSolution = ref<string>("");
+
+const zipInputRef = ref<HTMLInputElement | null>(null);
+const importingZip = ref<boolean>(false);
+const replaceExistingHiddenOnImport = ref<boolean>(false);
+const zipImportWarnings = ref<string[]>([]);
 
 const maxScore = ref<number>(100);
 const aiPassThreshold = ref<number>(60);
@@ -188,6 +196,9 @@ function initCreateDefaults(): void {
   entryRequiredArgs.value = 1;
   entryTotalArgs.value = 1;
   starterCode.value = STARTER_TEMPLATES.python;
+  referenceSolution.value = "";
+  zipImportWarnings.value = [];
+  replaceExistingHiddenOnImport.value = false;
 
   maxScore.value = 100;
   aiPassThreshold.value = 60;
@@ -253,6 +264,9 @@ async function loadAssignmentForEdit(assignmentId: string): Promise<void> {
     isPublished.value = detail.is_published;
     descriptionMd.value = detail.description_md;
     starterCode.value = detail.starter_code;
+    referenceSolution.value = detail.reference_solution ?? "";
+    zipImportWarnings.value = [];
+    replaceExistingHiddenOnImport.value = false;
 
     if (detail.language === "python" && isEntrySignatureSpec(detail.entry_signature)) {
       entryFnName.value = detail.entry_signature.name;
@@ -345,6 +359,60 @@ function removeTestCase(uid: number): void {
     return;
   }
   caseRows.value = caseRows.value.filter((c) => c.uid !== uid);
+}
+
+function triggerZipPicker(): void {
+  if (importingZip.value) return;
+  zipInputRef.value?.click();
+}
+
+async function handleZipFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+
+  if (!file.name.toLowerCase().endsWith(".zip")) {
+    ElMessage.warning("请选择 .zip 格式的测试样例压缩包");
+    return;
+  }
+
+  importingZip.value = true;
+  zipImportWarnings.value = [];
+  formError.value = "";
+
+  try {
+    const baseRows = replaceExistingHiddenOnImport.value
+      ? caseRows.value.filter((c) => c.is_public)
+      : caseRows.value;
+    const existingIds = baseRows.map((c) => c.case_id.trim()).filter(Boolean);
+
+    const resp = await parseTeacherTestcasesZipApi(file, language.value, existingIds);
+    const importedRows: EditableCaseRow[] = resp.parsed_cases.map((tc) => ({
+      uid: nextUid(),
+      case_id: tc.case_id,
+      name: tc.name ?? "",
+      is_public: false,
+      raw_input: serializeCaseValForEditor(tc.input, language.value),
+      raw_expected: serializeCaseValForEditor(tc.expected, language.value),
+      description: tc.description ?? "",
+    }));
+
+    caseRows.value = [...baseRows, ...importedRows];
+    zipImportWarnings.value = resp.warnings;
+
+    const modeHint = replaceExistingHiddenOnImport.value
+      ? "已替换原隐藏样例（公开样例保持不变）"
+      : "已追加至隐藏样例列表（公开样例保持不变）";
+    ElMessage.success(`成功导入 ${importedRows.length} 组隐藏样例，${modeHint}`);
+  } catch (err: unknown) {
+    const msg =
+      err instanceof ApiHttpError ? err.detail : "解析测试样例压缩包失败，请检查文件格式";
+    formError.value = msg;
+    ElMessage.error(msg);
+  } finally {
+    importingZip.value = false;
+  }
 }
 
 function addRubricRow(): void {
@@ -532,6 +600,9 @@ function buildValidatedPayload(): AssignmentCreateRequest | null {
     description_md: trimmedDesc,
     language: language.value,
     starter_code: starterCode.value.replace(/\r\n/g, "\n"),
+    reference_solution: referenceSolution.value.trim()
+      ? referenceSolution.value.replace(/\r\n/g, "\n")
+      : null,
     entry_signature:
       language.value === "python"
         ? {
@@ -562,7 +633,7 @@ async function handleSave(): Promise<void> {
       : await createTeacherAssignmentApi(payload);
 
     ElMessage.success(
-      props.editingAssignmentId ? "✓ 作业配置已更新并生效" : "✓ 新课程作业已创建成功"
+      props.editingAssignmentId ? "作业配置已更新并生效" : "新课程作业已创建成功"
     );
     emit("saved", saved);
     visible.value = false;
@@ -751,6 +822,19 @@ async function handleSave(): Promise<void> {
 
           <div class="fg">
             <label>
+              <span>教师标准参考答案 (std，可选)</span>
+              <span class="field-hint">题目截止前严格保密，截止后自动向学生展示</span>
+            </label>
+            <textarea
+              v-model="referenceSolution"
+              class="code-textarea"
+              rows="6"
+              placeholder="可选：填写本题的标准参考代码 (std)，截止时间过后学生可在工作台查阅..."
+            ></textarea>
+          </div>
+
+          <div class="fg">
+            <label>
               <span>
                 测试用例配置 <span class="req">*</span>
                 <span class="case-stat-inline">
@@ -770,7 +854,8 @@ async function handleSave(): Promise<void> {
                 <div class="cec-top">
                   <div class="cec-left">
                     <span class="ec-badge" :class="tc.is_public ? 'b-gray' : 'b-blue'">
-                      {{ tc.is_public ? "公开示例" : "🔒 隐藏测试点" }} #{{ idx + 1 }}
+                      <AppIcon v-if="!tc.is_public" name="lock" :size="12" />
+                      {{ tc.is_public ? "公开示例" : "隐藏测试点" }} #{{ idx + 1 }}
                     </span>
                     <input
                       v-model="tc.case_id"
@@ -841,6 +926,38 @@ async function handleSave(): Promise<void> {
               <button type="button" class="ec-btn ec-btn-sm" @click="addTestCase(false)">
                 + 添加隐藏测试用例
               </button>
+              <button
+                type="button"
+                class="ec-btn ec-btn-primary ec-btn-sm"
+                :disabled="importingZip"
+                @click="triggerZipPicker"
+              >
+                {{ importingZip ? "正在解析 .zip..." : "一键导入 .zip 隐藏样例" }}
+              </button>
+              <input
+                ref="zipInputRef"
+                type="file"
+                accept=".zip,application/zip"
+                class="hidden-file-input"
+                @change="handleZipFileChange"
+              />
+            </div>
+
+            <div class="zip-import-bar">
+              <label class="pub-toggle">
+                <input v-model="replaceExistingHiddenOnImport" type="checkbox" />
+                <span>导入时替换已有隐藏样例（公开样例始终保持不变）</span>
+              </label>
+              <span class="field-hint">
+                支持包内形如 <code>1.in</code> / <code>1.out</code>（或 <code>.ans</code>）成对文件，导入后全设为隐藏样例
+              </span>
+            </div>
+
+            <div v-if="zipImportWarnings.length > 0" class="zip-warn-box">
+              <div class="zip-warn-title">导入提示（{{ zipImportWarnings.length }}）：</div>
+              <ul>
+                <li v-for="(w, wIdx) in zipImportWarnings" :key="wIdx">{{ w }}</li>
+              </ul>
             </div>
           </div>
         </div>
@@ -917,9 +1034,10 @@ async function handleSave(): Promise<void> {
                   <button
                     type="button"
                     class="ec-btn ec-btn-ghost ec-btn-sm"
+                    title="移除该评分维度"
                     @click="removeRubricRow(rb.uid)"
                   >
-                    ✕
+                    <AppIcon name="x" :size="13" />
                   </button>
                 </div>
 
@@ -975,7 +1093,8 @@ async function handleSave(): Promise<void> {
             :disabled="saving"
             @click="handleSave"
           >
-            {{ saving ? "正在保存..." : "✓ 保存并生效" }}
+            <AppIcon v-if="!saving" name="check" :size="14" />
+            {{ saving ? "正在保存..." : "保存并生效" }}
           </button>
         </div>
       </div>
@@ -1280,5 +1399,40 @@ async function handleSave(): Promise<void> {
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+
+.hidden-file-input {
+  display: none;
+}
+
+.zip-import-bar {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.zip-warn-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-text);
+  font-size: 12px;
+}
+
+.zip-warn-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.zip-warn-box ul {
+  margin: 0;
+  padding-left: 16px;
 }
 </style>

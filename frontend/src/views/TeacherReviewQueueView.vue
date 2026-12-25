@@ -22,6 +22,7 @@ import { ApiHttpError } from "@/api/http";
 import VersionDiffModal from "@/components/VersionDiffModal.vue";
 import ReviewWorkspacePanel from "@/components/teacher/ReviewWorkspacePanel.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
+import AppIcon from "@/components/AppIcon.vue";
 import { formatLanguageLabel, formatShortDateTime } from "@/utils/format";
 
 type QueueStatusTab = "pending_teacher" | "correct" | "returned";
@@ -392,10 +393,10 @@ async function handleSubmitDecision(payload: TeacherReviewDecisionRequest): Prom
     const stuName = currentItem?.student_display_name ?? "该学生";
     if (res.decision === "correct") {
       ElMessage.success(
-        `✓ 已核定通过 ${stuName}（${res.final_score ?? 0} 分），成绩已锁定并计入排行榜`
+        `已核定通过 ${stuName}（${res.final_score ?? 0} 分），成绩已锁定并计入排行榜`
       );
     } else {
-      ElMessage.success(`↩ 已退回 ${stuName} 修改，学生端工作台可即时查看您的指导意见`);
+      ElMessage.success(`已退回 ${stuName} 修改，学生端工作台可即时查看您的指导意见`);
     }
 
     pinnedDirectItem.value = null;
@@ -518,12 +519,14 @@ onMounted(async () => {
               :title="sortLowScoreFirst ? '当前按 AI 低分优先排序' : '当前按提交时间排序'"
               @click="sortLowScoreFirst = !sortLowScoreFirst"
             >
-              {{ sortLowScoreFirst ? "低分优先 ↑" : "时间顺序 ⇅" }}
+              <span>{{ sortLowScoreFirst ? "低分优先" : "时间顺序" }}</span>
+              <AppIcon :name="sortLowScoreFirst ? 'arrow-up' : 'arrow-up-down'" :size="12" />
             </button>
           </div>
 
           <div class="superseded-hint">
-            ⇄ 已自动屏蔽学生重交覆盖的 <code>superseded</code> 旧版，仅展示最新有效版本
+            <AppIcon name="diff" :size="12" />
+            <span>已自动屏蔽学生重交覆盖的 <code>superseded</code> 旧版，仅展示最新有效版本</span>
           </div>
         </div>
 
@@ -558,13 +561,15 @@ onMounted(async () => {
                 v-if="item.status === 'correct'"
                 class="ec-badge b-green"
               >
-                ✓ {{ item.final_score ?? item.ai_score }} 分
+                <AppIcon name="check" :size="12" />
+                {{ item.final_score ?? item.ai_score }} 分
               </span>
               <span
                 v-else-if="item.status === 'returned'"
                 class="ec-badge b-amber"
               >
-                ↩ 已退回
+                <AppIcon name="undo" :size="12" />
+                已退回
               </span>
               <span
                 v-else

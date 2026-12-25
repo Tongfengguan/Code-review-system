@@ -5,6 +5,7 @@ import type { AssignmentListItemResponse } from "@/types/api";
 import { listAssignmentsApi } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
 import AssignmentFormDrawer from "@/components/teacher/AssignmentFormDrawer.vue";
+import SolutionForumDrawer from "@/components/SolutionForumDrawer.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
 import {
   formatEntryModeHint,
@@ -25,6 +26,8 @@ const searchKeyword = ref<string>("");
 
 const drawerOpen = ref<boolean>(false);
 const editingAssignmentId = ref<string | null>(null);
+const solutionDrawerOpen = ref<boolean>(false);
+const activeSolutionAssignment = ref<AssignmentListItemResponse | null>(null);
 
 const totalPendingCount = computed<number>(() =>
   assignments.value.reduce((sum, item) => sum + item.pending_teacher_count, 0)
@@ -92,6 +95,11 @@ function openCreateDrawer(): void {
 function openEditDrawer(assignmentId: string): void {
   editingAssignmentId.value = assignmentId;
   drawerOpen.value = true;
+}
+
+function openSolutionDrawer(item: AssignmentListItemResponse): void {
+  activeSolutionAssignment.value = item;
+  solutionDrawerOpen.value = true;
 }
 
 function goStats(assignmentId: string): void {
@@ -183,7 +191,7 @@ onMounted(() => {
               <th style="width: 116px">待终审</th>
               <th style="width: 136px">已通过 / 参与</th>
               <th style="width: 142px">截止时间</th>
-              <th style="width: 226px; text-align: right">操作</th>
+              <th style="width: 286px; text-align: right">操作</th>
             </tr>
           </thead>
 
@@ -278,6 +286,13 @@ onMounted(() => {
                   <button
                     type="button"
                     class="ec-btn ec-btn-sm"
+                    @click="openSolutionDrawer(item)"
+                  >
+                    题解区
+                  </button>
+                  <button
+                    type="button"
+                    class="ec-btn ec-btn-sm"
                     @click="openEditDrawer(item.id)"
                   >
                     编辑配置
@@ -294,6 +309,14 @@ onMounted(() => {
       v-model="drawerOpen"
       :editing-assignment-id="editingAssignmentId"
       @saved="handleDrawerSaved"
+    />
+
+    <SolutionForumDrawer
+      v-if="activeSolutionAssignment"
+      v-model="solutionDrawerOpen"
+      :assignment-id="activeSolutionAssignment.id"
+      :assignment-title="activeSolutionAssignment.title"
+      :language="activeSolutionAssignment.language"
     />
   </div>
 </template>

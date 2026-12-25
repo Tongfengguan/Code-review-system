@@ -25,6 +25,7 @@ import {
   getStudentStatusBadge,
 } from "@/utils/format";
 import { renderSafeMarkdown } from "@/utils/markdown";
+import AppIcon from "@/components/AppIcon.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -427,7 +428,8 @@ onBeforeUnmount(() => {
               :class="{ active: problemBriefOpen }"
               @click="problemBriefOpen = !problemBriefOpen"
             >
-              📖 {{ problemBriefOpen ? "收起原题" : "原题要求" }}
+              <AppIcon name="book-open" :size="13" />
+              {{ problemBriefOpen ? "收起原题" : "原题要求" }}
             </button>
 
             <button
@@ -437,7 +439,8 @@ onBeforeUnmount(() => {
               title="查看与该生上一版提交的代码差异"
               @click="handleOpenVersionDiff"
             >
-              ⇄ 对比上一版
+              <AppIcon name="diff" :size="13" />
+              对比上一版
             </button>
 
             <button
@@ -457,7 +460,8 @@ onBeforeUnmount(() => {
               A+
             </button>
             <button type="button" class="ed-btn" @click="toggleEditorTheme">
-              {{ editorTheme === "vs-dark" ? "☀ 浅色" : "🌙 深色" }}
+              <AppIcon :name="editorTheme === 'vs-dark' ? 'sun' : 'moon'" :size="13" />
+              {{ editorTheme === "vs-dark" ? "浅色" : "深色" }}
             </button>
           </div>
         </div>
@@ -564,6 +568,7 @@ onBeforeUnmount(() => {
                     class="ec-badge"
                     :class="getStudentStatusBadge(effectiveStatus).badgeClass"
                   >
+                    <AppIcon :name="getStudentStatusBadge(effectiveStatus).icon" :size="12" />
                     {{ getStudentStatusBadge(effectiveStatus).label }}
                   </span>
                 </div>
@@ -575,13 +580,16 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="audit-tags">
                   <span v-if="report.short_circuited" class="ec-badge b-red">
-                    ⚡ 语法/编译短路
+                    <AppIcon name="zap" :size="12" />
+                    语法/编译短路
                   </span>
                   <span v-if="report.signature_gated" class="ec-badge b-red">
-                    🚪 入口签名不匹配
+                    <AppIcon name="door-open" :size="12" />
+                    入口签名不匹配
                   </span>
                   <span v-if="report.is_degraded" class="ec-badge b-amber">
-                    ⚠ 确定性降级 (is_degraded)
+                    <AppIcon name="alert-triangle" :size="12" />
+                    确定性降级 (is_degraded)
                   </span>
                   <button
                     v-if="report.guardrail_audit.l1_l2_triggered"
@@ -589,10 +597,14 @@ onBeforeUnmount(() => {
                     class="ec-badge b-amber audit-toggle-btn"
                     @click="showGuardrailDetails = !showGuardrailDetails"
                   >
-                    🛡 L1/L2 护栏已触发 ({{ report.guardrail_audit.violations.length }})
-                    {{ showGuardrailDetails ? "▲" : "▼" }}
+                    <AppIcon name="shield-alert" :size="12" />
+                    L1/L2 护栏已触发 ({{ report.guardrail_audit.violations.length }})
+                    <AppIcon :name="showGuardrailDetails ? 'chevron-up' : 'chevron-down'" :size="12" />
                   </button>
-                  <span v-else class="ec-badge b-green">✓ L1/L2 护栏校验通过</span>
+                  <span v-else class="ec-badge b-green">
+                    <AppIcon name="shield-check" :size="12" />
+                    L1/L2 护栏校验通过
+                  </span>
                   <span class="perf-meta">
                     {{ report.latency_ms }}ms · {{ report.total_tokens }} tokens
                   </span>
@@ -662,7 +674,8 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div v-if="report.annotations.length === 0" class="clean-diag-empty">
-                  ✓ 当前版本未检出行级缺陷或扣分批注。
+                  <AppIcon name="check" :size="14" />
+                  <span>当前版本未检出行级缺陷或扣分批注。</span>
                 </div>
 
                 <div
@@ -767,11 +780,13 @@ onBeforeUnmount(() => {
                         class="ec-badge"
                         :class="c.is_public ? 'b-gray' : 'b-blue'"
                       >
-                        {{ c.is_public ? "公开示例" : "🔒 隐藏用例" }}
+                        <AppIcon v-if="!c.is_public" name="lock" :size="12" />
+                        {{ c.is_public ? "公开示例" : "隐藏用例" }}
                       </span>
                     </div>
                     <span class="ec-badge" :class="c.passed ? 'b-green' : 'b-red'">
-                      {{ c.passed ? "✓ 通过" : "✕ 未通过" }}
+                      <AppIcon :name="c.passed ? 'check' : 'x'" :size="12" />
+                      {{ c.passed ? "通过" : "未通过" }}
                     </span>
                   </div>
 
@@ -863,7 +878,8 @@ onBeforeUnmount(() => {
               :disabled="submittingDecision || loadingReport"
               @click="triggerDecision('returned')"
             >
-              ↩ 退回修改 (标 returned)
+              <AppIcon name="undo" :size="14" />
+              退回修改 (标 returned)
             </button>
             <button
               type="button"
@@ -872,8 +888,9 @@ onBeforeUnmount(() => {
               title="快捷键 Ctrl + Enter 快速审核通过"
               @click="triggerDecision('correct')"
             >
+              <AppIcon v-if="!submittingDecision" name="check" :size="14" />
               <span>{{
-                submittingDecision ? "正在提交终审..." : "✓ 审核通过 (标 correct 并上榜)"
+                submittingDecision ? "正在提交终审..." : "审核通过 (标 correct 并上榜)"
               }}</span>
               <span class="kbd-tag">Ctrl+↵</span>
             </button>
@@ -886,7 +903,8 @@ onBeforeUnmount(() => {
               v-if="effectiveStatus === 'correct'"
               class="ec-badge b-green"
             >
-              ✓ 已审核通过 ·
+              <AppIcon name="check" :size="12" />
+              已审核通过 ·
               {{
                 report?.teacher_review?.final_score ?? queueItem?.final_score ?? "—"
               }}
@@ -896,9 +914,11 @@ onBeforeUnmount(() => {
               v-else-if="effectiveStatus === 'returned'"
               class="ec-badge b-amber"
             >
-              ↩ 已退回学生修改
+              <AppIcon name="undo" :size="12" />
+              已退回学生修改
             </span>
             <span v-else-if="effectiveStatus" class="ec-badge b-gray">
+              <AppIcon :name="getStudentStatusBadge(effectiveStatus).icon" :size="12" />
               {{ getStudentStatusBadge(effectiveStatus).label }}
             </span>
 

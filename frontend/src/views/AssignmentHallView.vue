@@ -7,6 +7,7 @@ import { listAssignmentsApi } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
 import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
+import AppIcon from "@/components/AppIcon.vue";
 import {
   formatEntryModeHint,
   formatLanguageLabel,
@@ -233,6 +234,7 @@ onMounted(() => {
                   class="ec-badge"
                   :class="getStudentStatusBadge(item.my_latest_status).badgeClass"
                 >
+                  <AppIcon :name="getStudentStatusBadge(item.my_latest_status).icon" :size="12" />
                   {{ getStudentStatusBadge(item.my_latest_status).label }}
                 </span>
               </td>

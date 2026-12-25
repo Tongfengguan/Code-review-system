@@ -220,3 +220,43 @@ export function httpPut<TResponse, TBody = unknown>(
 ): Promise<TResponse> {
   return requestJson<TResponse>({ method: "PUT", path, body, signal });
 }
+
+export function httpDelete<TResponse = void>(
+  path: string,
+  signal?: AbortSignal
+): Promise<TResponse> {
+  return requestJson<TResponse>({ method: "DELETE", path, signal });
+}
+
+export async function httpPostFormData<TResponse>(
+  path: string,
+  formData: FormData,
+  signal?: AbortSignal
+): Promise<TResponse> {
+  const headers = new Headers({
+    Accept: "application/json",
+  });
+  const token = getActiveAccessToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const response = await fetch(path, {
+    method: "POST",
+    headers,
+    body: formData,
+    signal,
+  });
+
+  if (!response.ok) {
+    const rawText = await response.text();
+    const { detail, code } = extractFastApiError(rawText, response.status);
+    if (response.status === 401 && !path.endsWith("/auth/login")) {
+      notifyUnauthorized();
+    }
+    throw new ApiHttpError(response.status, detail, code);
+  }
+
+  const data: unknown = await response.json();
+  return data as TResponse;
+}

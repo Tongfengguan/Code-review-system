@@ -4,6 +4,7 @@ import type { LeaderboardResponse } from "@/types/api";
 import { getAssignmentLeaderboardApi } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
 import { formatShortDateTime } from "@/utils/format";
+import AppIcon from "@/components/AppIcon.vue";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -69,7 +70,8 @@ watch(
         >
           <div>
             <div class="mr-title">
-              🏆 我的当前排名：<strong>第 {{ board.my_rank }} 名</strong>
+              <AppIcon name="trophy" :size="15" />
+              <span>我的当前排名：<strong>第 {{ board.my_rank }} 名</strong></span>
             </div>
             <div class="mr-sub">
               {{ board.my_status_hint || "已通过教师人工终审并计入班级榜单" }}

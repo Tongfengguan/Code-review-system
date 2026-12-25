@@ -31,7 +31,9 @@ import { ApiHttpError } from "@/api/http";
 import { isAbortError, streamSubmissionReview } from "@/api/sseClient";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
 import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
+import SolutionForumDrawer from "@/components/SolutionForumDrawer.vue";
 import VersionDiffModal from "@/components/VersionDiffModal.vue";
+import AppIcon, { type AppIconName } from "@/components/AppIcon.vue";
 import {
   defaultFilenameForLanguage,
   formatEntryModeHint,
@@ -115,6 +117,23 @@ const diffModalOpen = ref<boolean>(false);
 const diffBaseId = ref<string | null>(null);
 const diffTargetId = ref<string | null>(null);
 const leaderboardOpen = ref<boolean>(false);
+const solutionDrawerOpen = ref<boolean>(false);
+const leftPaneTab = ref<"problem" | "std">("problem");
+
+watch(assignmentId, () => {
+  leftPaneTab.value = "problem";
+});
+
+async function copyReferenceSolution(): Promise<void> {
+  const code = assignment.value?.reference_solution;
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    ElMessage.success("参考答案 (std) 已复制到剪贴板");
+  } catch {
+    ElMessage.warning("浏览器不支持一键复制，请手动选中复制");
+  }
+}
 
 const currentFilename = computed<string>(() =>
   assignment.value ? defaultFilenameForLanguage(assignment.value.language) : "solution.py"
@@ -155,26 +174,33 @@ const canSubmitReview = computed<boolean>(
     !isStreaming.value
 );
 
-const lockOrDeadlineBanner = computed<{ type: "correct" | "expired" | "snapshot"; text: string } | null>(
+const lockOrDeadlineBanner = computed<{
+  type: "correct" | "expired" | "snapshot";
+  icon: AppIconName;
+  text: string;
+} | null>(
   () => {
     if (isViewingSnapshot.value) {
       const hit = historyList.value.find((h) => h.id === viewingSubmissionId.value);
       return {
         type: "snapshot",
-        text: `🕒 正在回看历史提交版本 v${hit?.version_no ?? "?"}（只读快照模式）`,
+        icon: "clock",
+        text: `正在回看历史提交版本 v${hit?.version_no ?? "?"}（只读快照模式）`,
       };
     }
     if (isLockedCorrect.value) {
       const fs = assignment.value?.my_final_score ?? activeFinalScore.value;
       return {
         type: "correct",
-        text: `🔒 本题已通过教师人工终审${fs != null ? `（核定成绩 ${fs} 分）` : ""}，代码已锁定归档`,
+        icon: "lock",
+        text: `本题已通过教师人工终审${fs != null ? `（核定成绩 ${fs} 分）` : ""}，代码已锁定归档`,
       };
     }
     if (deadlineExpired.value) {
       return {
         type: "expired",
-        text: "⏰ 本题已过截止时间，现仅支持在线自测公开用例，不可提交正式初审",
+        icon: "alarm-clock",
+        text: "本题已过截止时间，现仅支持在线自测公开用例，不可提交正式初审",
       };
     }
     return null;
@@ -267,16 +293,17 @@ const displayedPublicCases = computed<PublicCaseExecutionResult[]>(() => {
   return [];
 });
 
-const hiddenStatusMeta = computed<{ label: string; badgeClass: string } | null>(() => {
+const hiddenStatusMeta = computed<{ label: string; icon: AppIconName; badgeClass: string } | null>(() => {
   const st = activeHiddenTestStatus.value ?? activeSandboxSummary.value?.hidden_test_status ?? null;
   if (!st || st === "not_configured" || st === "not_evaluated") {
     return null;
   }
   if (st === "all_passed") {
-    return { label: "✓ 隐藏边界测试：全部通过", badgeClass: "b-green" };
+    return { label: "隐藏边界测试：全部通过", icon: "check", badgeClass: "b-green" };
   }
   return {
-    label: "✕ 隐藏边界测试：未全部通过（请继续排查极端边界条件）",
+    label: "隐藏边界测试：未全部通过（请继续排查极端边界条件）",
+    icon: "x",
     badgeClass: "b-amber",
   };
 });
@@ -326,7 +353,7 @@ function readLocalDraft(asgId: string): string | null {
 function saveLocalDraft(asgId: string, code: string): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(draftStorageKey(asgId), code);
-  draftSavedHint.value = "● 草稿已自动保存";
+  draftSavedHint.value = "草稿已自动保存";
 }
 
 function isStaticAnalysisResult(val: unknown): val is StaticAnalysisResult {
@@ -946,7 +973,14 @@ onBeforeUnmount(() => {
           class="ec-btn ec-btn-ghost ec-btn-sm"
           @click="leftProblemCollapsed = !leftProblemCollapsed"
         >
-          {{ leftProblemCollapsed ? "展开题面 ▸" : "◂ 收起题面" }}
+          <template v-if="leftProblemCollapsed">
+            展开题面
+            <AppIcon name="chevron-right" :size="13" />
+          </template>
+          <template v-else>
+            <AppIcon name="chevron-left" :size="13" />
+            收起题面
+          </template>
         </button>
       </div>
 
@@ -958,7 +992,8 @@ onBeforeUnmount(() => {
           title="快捷键 Ctrl + Enter：仅在加固沙箱跑公开用例，0 AI Token 消耗，不计提交次数"
           @click="handleDryRun"
         >
-          {{ isDryRunning ? "试运行中..." : "▶ 一键试运行公开用例 (0 AI)" }}
+          <AppIcon v-if="!isDryRunning" name="play" :size="12" />
+          {{ isDryRunning ? "试运行中..." : "一键试运行公开用例 (0 AI)" }}
           <span class="kbd-hint">Ctrl+↵</span>
         </button>
 
@@ -969,7 +1004,8 @@ onBeforeUnmount(() => {
           :disabled="!canSubmitReview"
           @click="handleSubmitStreamReview"
         >
-          ☁ 提交 AI 初审
+          <AppIcon name="cloud-upload" :size="14" />
+          提交 AI 初审
         </button>
 
         <button
@@ -978,7 +1014,8 @@ onBeforeUnmount(() => {
           class="ec-btn ec-btn-danger"
           @click="handleAbortReview(false)"
         >
-          ✕ 中止初审
+          <AppIcon name="x" :size="14" />
+          中止初审
         </button>
 
         <button
@@ -987,20 +1024,32 @@ onBeforeUnmount(() => {
           :disabled="historyList.length < 2"
           @click="openHistoryDiff()"
         >
-          ⇄ 历史版本与 Diff
+          <AppIcon name="diff" :size="13" />
+          历史版本与 Diff
         </button>
       </div>
 
       <div class="wb-top-r">
-        <span class="draft-tip">{{ draftSavedHint }}</span>
+        <span v-if="draftSavedHint" class="draft-tip">
+          <AppIcon name="dot" :size="10" />
+          {{ draftSavedHint }}
+        </span>
         <span
           v-if="assignment"
           class="ec-badge"
           :class="getStudentStatusBadge(assignment.my_latest_status).badgeClass"
         >
+          <AppIcon
+            :name="
+              assignment.my_latest_status === 'correct' && assignment.my_final_score != null
+                ? 'check'
+                : getStudentStatusBadge(assignment.my_latest_status).icon
+            "
+            :size="12"
+          />
           {{
             assignment.my_latest_status === "correct" && assignment.my_final_score != null
-              ? `✓ 已通过 · ${assignment.my_final_score} 分`
+              ? `已通过 · ${assignment.my_final_score} 分`
               : getStudentStatusBadge(assignment.my_latest_status).label
           }}
         </span>
@@ -1008,9 +1057,18 @@ onBeforeUnmount(() => {
           v-if="assignment"
           type="button"
           class="ec-btn ec-btn-sm"
+          @click="solutionDrawerOpen = true"
+        >
+          题解区
+        </button>
+        <button
+          v-if="assignment"
+          type="button"
+          class="ec-btn ec-btn-sm"
           @click="leaderboardOpen = true"
         >
-          🏆 排行榜
+          <AppIcon name="trophy" :size="13" />
+          排行榜
         </button>
       </div>
     </header>
@@ -1052,8 +1110,52 @@ onBeforeUnmount(() => {
                 }}）
               </span>
             </div>
+
+            <div class="left-pane-tabs">
+              <button
+                type="button"
+                class="lp-tab"
+                :class="{ active: leftPaneTab === 'problem' }"
+                @click="leftPaneTab = 'problem'"
+              >
+                题目描述
+              </button>
+              <button
+                type="button"
+                class="lp-tab"
+                :class="{ active: leftPaneTab === 'std' }"
+                @click="leftPaneTab = 'std'"
+              >
+                <AppIcon v-if="!assignment.is_deadline_passed" name="lock" :size="12" />
+                参考答案 (std)
+              </button>
+            </div>
           </div>
 
+          <template v-if="leftPaneTab === 'std'">
+            <div v-if="!assignment.is_deadline_passed" class="std-state-card">
+              <AppIcon name="lock" :size="20" />
+              <strong>参考答案 (std) 暂未开放</strong>
+              <p>
+                作业截止（{{ formatShortDateTime(assignment.deadline) }}）后将自动解锁教师参考答案。
+              </p>
+            </div>
+            <div v-else-if="!assignment.reference_solution" class="std-state-card">
+              <strong>教师暂未提供参考答案</strong>
+              <p>本题已过截止时间，但教师尚未上传标准参考解 (std)，你可以前往「题解区」查看同学分享。</p>
+            </div>
+            <div v-else class="std-code-wrap">
+              <div class="std-code-head">
+                <span class="ec-mono">教师标准参考解 (std · {{ formatLanguageLabel(assignment.language) }})</span>
+                <button type="button" class="std-copy-btn" @click="copyReferenceSolution">
+                  复制代码
+                </button>
+              </div>
+              <pre class="std-code-pre"><code>{{ assignment.reference_solution }}</code></pre>
+            </div>
+          </template>
+
+          <template v-else>
           <!-- 语言执行模式与入口签名提示卡 -->
           <div class="mode-spec-card">
             <template
@@ -1062,7 +1164,10 @@ onBeforeUnmount(() => {
                 isEntrySignatureSpec(assignment.entry_signature)
               "
             >
-              <div class="ms-title">🐍 Python 3 函数级评测规格</div>
+              <div class="ms-title">
+                <AppIcon name="python" :size="15" />
+                Python 3 函数级评测规格
+              </div>
               <div class="ms-body">
                 请保持入口函数签名
                 <code>def {{ assignment.entry_signature.name }}(...)</code>（必填参数
@@ -1073,7 +1178,8 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>
               <div class="ms-title">
-                ⚙ {{ formatLanguageLabel(assignment.language) }} 标准输入输出评测规格
+                <AppIcon name="settings" :size="14" />
+                {{ formatLanguageLabel(assignment.language) }} 标准输入输出评测规格
               </div>
               <div class="ms-body">
                 单文件可执行模式：请实现标准入口函数
@@ -1132,6 +1238,7 @@ onBeforeUnmount(() => {
               <div class="rs-desc">{{ rub.criteria }}</div>
             </div>
           </div>
+          </template>
         </template>
       </section>
 
@@ -1173,7 +1280,8 @@ onBeforeUnmount(() => {
               class="ed-tool-btn"
               @click="toggleEditorTheme"
             >
-              {{ editorTheme === "vs-dark" ? "☀ 浅色" : "🌙 深色" }}
+              <AppIcon :name="editorTheme === 'vs-dark' ? 'sun' : 'moon'" :size="13" />
+              {{ editorTheme === "vs-dark" ? "浅色" : "深色" }}
             </button>
             <button
               type="button"
@@ -1181,7 +1289,8 @@ onBeforeUnmount(() => {
               :disabled="editorReadOnly"
               @click="handleResetStarter"
             >
-              ↺ 恢复初始模板
+              <AppIcon name="rotate-ccw" :size="13" />
+              恢复初始模板
             </button>
           </div>
         </div>
@@ -1192,7 +1301,10 @@ onBeforeUnmount(() => {
           class="lock-banner"
           :class="`lb-${lockOrDeadlineBanner.type}`"
         >
-          <span>{{ lockOrDeadlineBanner.text }}</span>
+          <span class="lock-banner-text">
+            <AppIcon :name="lockOrDeadlineBanner.icon" :size="14" />
+            {{ lockOrDeadlineBanner.text }}
+          </span>
           <button
             v-if="isViewingSnapshot"
             type="button"
@@ -1219,7 +1331,8 @@ onBeforeUnmount(() => {
                 v-if="activeShortCircuited || activeSignatureGated || feedbackMode === 'dry_run'"
                 class="ec-badge b-green"
               >
-                ⚡ 0 Token {{ feedbackMode === "dry_run" ? "公开自测" : "秒退" }}
+                <AppIcon name="zap" :size="12" />
+                0 Token {{ feedbackMode === "dry_run" ? "公开自测" : "秒退" }}
               </span>
               <span
                 v-if="
@@ -1229,7 +1342,8 @@ onBeforeUnmount(() => {
                 class="ec-badge b-blue"
                 title="防答案泄露护栏已自动完成启发式校准"
               >
-                🛡 护栏启发校准
+                <AppIcon name="shield-check" :size="12" />
+                护栏启发校准
               </span>
               <span
                 v-if="
@@ -1239,14 +1353,16 @@ onBeforeUnmount(() => {
                 class="ec-badge b-amber"
                 title="已启用安全苏格拉底引导模板保护独立思考"
               >
-                🛡 安全引导模板
+                <AppIcon name="shield-alert" :size="12" />
+                安全引导模板
               </span>
               <span
                 v-if="activeIsDegraded || streamGuardrailNotice?.action === 'degraded_fallback'"
                 class="ec-badge b-amber"
                 title="大模型服务繁忙，已自动切换确定性静态/沙箱证据降级报告"
               >
-                ⚙ 确定性降级模式
+                <AppIcon name="settings" :size="12" />
+                确定性降级模式
               </span>
             </div>
           </div>
@@ -1259,11 +1375,11 @@ onBeforeUnmount(() => {
               :class="`ps-${st.state}`"
             >
               <span class="ps-dot">
-                <template v-if="st.state === 'done'">✓</template>
-                <template v-else-if="st.state === 'active'">⋯</template>
+                <AppIcon v-if="st.state === 'done'" name="check" :size="11" :stroke-width="2.5" />
+                <AppIcon v-else-if="st.state === 'active'" name="ellipsis" :size="11" />
                 <template v-else-if="st.state === 'skipped'">—</template>
                 <template v-else-if="st.state === 'error'">!</template>
-                <template v-else>•</template>
+                <AppIcon v-else name="dot" :size="9" />
               </span>
               <span class="ps-lbl">{{ st.label }}</span>
             </div>
@@ -1279,8 +1395,8 @@ onBeforeUnmount(() => {
           <div v-if="feedbackMode === 'none' && !isStreaming" class="empty-feedback">
             <div class="ef-title">尚未运行或提交代码</div>
             <p>
-              可先点击顶部 <strong>▶ 一键试运行公开用例 (0 AI)</strong> 验证输入输出，确认无误后点击
-              <strong>☁ 提交 AI 初审</strong> 获取行级诊断与苏格拉底启发引导。
+              可先点击顶部 <strong>一键试运行公开用例 (0 AI)</strong> 验证输入输出，确认无误后点击
+              <strong>提交 AI 初审</strong> 获取行级诊断与苏格拉底启发引导。
             </p>
           </div>
 
@@ -1309,7 +1425,8 @@ onBeforeUnmount(() => {
                       dryRunResult.sandbox_result.total_count
                   "
                 >
-                  ✓ 公开示例用例全部通过
+                  <AppIcon name="check" :size="15" />
+                  公开示例用例全部通过
                 </template>
                 <template v-else>公开示例用例部分未通过</template>
               </div>
@@ -1335,7 +1452,10 @@ onBeforeUnmount(() => {
               class="teacher-review-card returned"
             >
               <div class="tr-head">
-                <strong>↩ 任课教师退回修改意见（{{ activeTeacherReview.teacher_display_name || "任课教师" }}）</strong>
+                <strong class="tr-head-title">
+                  <AppIcon name="undo" :size="14" />
+                  任课教师退回修改意见（{{ activeTeacherReview.teacher_display_name || "任课教师" }}）
+                </strong>
                 <span>{{ formatShortDateTime(activeTeacherReview.reviewed_at) }}</span>
               </div>
               <div class="tr-comment">{{ activeTeacherReview.teacher_comment }}</div>
@@ -1347,8 +1467,9 @@ onBeforeUnmount(() => {
               class="teacher-review-card correct"
             >
               <div class="tr-head">
-                <strong>
-                  ✓ 教师终审已通过
+                <strong class="tr-head-title">
+                  <AppIcon name="check" :size="14" />
+                  教师终审已通过
                   <template v-if="activeFinalScore != null">
                     · 核定终审成绩 {{ activeFinalScore }} 分
                   </template>
@@ -1501,7 +1622,8 @@ onBeforeUnmount(() => {
                   <strong>公开用例 {{ tc.case_id }}</strong>
                 </span>
                 <span class="ec-badge" :class="tc.passed ? 'b-green' : 'b-red'">
-                  {{ tc.passed ? "✓ 通过" : "✕ 未通过" }}
+                  <AppIcon :name="tc.passed ? 'check' : 'x'" :size="12" />
+                  {{ tc.passed ? "通过" : "未通过" }}
                 </span>
               </div>
               <div class="cc-io">
@@ -1519,6 +1641,7 @@ onBeforeUnmount(() => {
             <!-- 粗粒度隐藏测试状态（零隐藏 case_id、零逐条状态、零精确计数） -->
             <div v-if="hiddenStatusMeta" class="hidden-summary-strip">
               <span class="ec-badge" :class="hiddenStatusMeta.badgeClass">
+                <AppIcon :name="hiddenStatusMeta.icon" :size="12" />
                 {{ hiddenStatusMeta.label }}
               </span>
             </div>
@@ -1574,7 +1697,12 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="ann-diag"><strong>客观诊断：</strong>{{ ann.diagnosis }}</div>
-              <div class="ann-hint"><strong>💡 启发引导：</strong>{{ ann.socratic_hint }}</div>
+              <div class="ann-hint">
+                <strong class="ann-hint-label">
+                  <AppIcon name="lightbulb" :size="13" />
+                  启发引导：
+                </strong>{{ ann.socratic_hint }}
+              </div>
 
               <div
                 v-if="ann.minimal_fix && ann.minimal_fix.suggested_snippet"
@@ -1641,6 +1769,12 @@ onBeforeUnmount(() => {
                         class="ec-badge"
                         :class="getStudentStatusBadge(h.status).badgeClass"
                       >
+                        <AppIcon
+                          v-if="!h.short_circuited && !h.signature_gated"
+                          :name="getStudentStatusBadge(h.status).icon"
+                          :size="12"
+                        />
+                        <AppIcon v-else name="zap" :size="12" />
                         {{
                           h.short_circuited
                             ? "语法秒退"
@@ -1694,6 +1828,16 @@ onBeforeUnmount(() => {
       v-model="leaderboardOpen"
       :assignment-id="assignment?.id ?? null"
       :assignment-title="assignment?.title"
+    />
+
+    <!-- 题目题解区抽屉 -->
+    <SolutionForumDrawer
+      v-if="assignment"
+      v-model="solutionDrawerOpen"
+      :assignment-id="assignment.id"
+      :assignment-title="assignment.title"
+      :language="assignment.language"
+      :default-code="editorCode"
     />
   </div>
 </template>
@@ -2659,6 +2803,97 @@ onBeforeUnmount(() => {
 .link-primary {
   color: var(--primary);
   font-weight: 600;
+}
+
+.left-pane-tabs {
+  margin-top: 10px;
+  display: flex;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.lp-tab {
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  color: var(--text-2);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lp-tab.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.std-state-card {
+  margin-top: 16px;
+  padding: 22px 16px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: #f8fafc;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.std-state-card p {
+  margin: 0;
+  color: var(--text-3);
+  line-height: 1.55;
+}
+
+.std-code-wrap {
+  margin-top: 12px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #2d2d2d;
+  background: #1e1e1e;
+}
+
+.std-code-head {
+  padding: 7px 12px;
+  background: #252526;
+  color: #cbd5e1;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.std-copy-btn {
+  border: 1px solid #475569;
+  background: transparent;
+  color: #e2e8f0;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.std-copy-btn:hover {
+  background: #334155;
+}
+
+.std-code-pre {
+  margin: 0;
+  padding: 12px;
+  color: #e5e7eb;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-x: auto;
 }
 
 @media (max-width: 1140px) {

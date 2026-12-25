@@ -30,7 +30,7 @@
 - ❌ 多轮自主探测 Agent 循环、动态分层 Token 预算器、额外二审/复核大模型。
 - ❌ C/C++ 函数级反射驱动、多文件/多模块工程、`tree-sitter`、`libclang`、Valgrind。
 - ❌ 已停更的 `passlib`（必须使用 `pwdlib`）。
-- ❌ 超过设计文档范围的新增物理数据表（必须严格维持 5 张核心物理表）。
+- ❌ 超过设计文档范围的无序扩展物理数据表（除已确认的 5 张核心业务表 + `solution_posts` 题解区扩展表外，禁止随意新增物理表）。
 
 ---
 
@@ -135,8 +135,8 @@ Code review system/
 
 ## 5. 数据库、状态机与两段短事务规范
 
-1. **5 表模型与约束**：
-   - 严格维护 `users`、`assignments`、`submissions`、`review_reports`、`teacher_reviews` 五张表及 Alembic 异步迁移。
+1. **6 表模型与约束**：
+   - 严格维护 `users`、`assignments`（含 `reference_solution` 截止后公开参考解）、`submissions`、`review_reports`、`teacher_reviews` 五张核心表及 `solution_posts`（题解区）扩展表与 Alembic 异步迁移。
    - `submissions` 必须建立 3 个部分唯一索引：
      - `uq_sub_one_correct_per_stu`（防同一生同题重复标 `correct`）
      - `uq_sub_one_pending_per_stu`（防重复入队 `pending_teacher`）

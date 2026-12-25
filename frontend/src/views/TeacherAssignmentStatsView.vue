@@ -19,6 +19,7 @@ import { ApiHttpError } from "@/api/http";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
 import AssignmentFormDrawer from "@/components/teacher/AssignmentFormDrawer.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
+import AppIcon from "@/components/AppIcon.vue";
 import {
   formatDateTime,
   formatJsonValue,
@@ -451,7 +452,8 @@ onBeforeUnmount(() => {
             :disabled="!stats"
             @click="exportCsv"
           >
-            ⬇ 导出成绩表 (CSV)
+            <AppIcon name="download" :size="13" />
+            导出成绩表 (CSV)
           </button>
           <button
             type="button"
@@ -564,7 +566,8 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="stats.top_failed_cases.length === 0" class="ft-empty">
-            ✓ 当前暂无失败测试用例记录（尚未产生失败跑测或全员一次通过）。
+            <AppIcon name="check" :size="14" />
+            当前暂无失败测试用例记录（尚未产生失败跑测或全员一次通过）。
           </div>
 
           <div v-else class="ft-grid">
@@ -581,7 +584,8 @@ onBeforeUnmount(() => {
                 </div>
 
                 <span class="ec-badge" :class="fc.is_public ? 'b-gray' : 'b-blue'">
-                  {{ fc.is_public ? "公开示例" : "🔒 隐藏测试点" }}
+                  <AppIcon v-if="!fc.is_public" name="lock" :size="12" />
+                  {{ fc.is_public ? "公开示例" : "隐藏测试点" }}
                 </span>
               </div>
 
@@ -641,11 +645,11 @@ onBeforeUnmount(() => {
                   style="width: 120px"
                   @click="toggleSort('attempts')"
                 >
-                  提交次数 ⇅
+                  提交次数 <AppIcon name="arrow-up-down" :size="12" />
                 </th>
                 <th style="width: 112px">测试通过</th>
                 <th class="sortable" style="width: 148px" @click="toggleSort('score')">
-                  初审分 / 终审分 ⇅
+                  初审分 / 终审分 <AppIcon name="arrow-up-down" :size="12" />
                 </th>
                 <th style="width: 146px">最近提交时间</th>
                 <th style="width: 190px; text-align: right">操作</th>
@@ -668,6 +672,7 @@ onBeforeUnmount(() => {
                     class="ec-badge"
                     :class="getStudentStatusBadge(row.latest_status).badgeClass"
                   >
+                    <AppIcon :name="getStudentStatusBadge(row.latest_status).icon" :size="12" />
                     {{ getStudentStatusBadge(row.latest_status).label }}
                   </span>
                 </td>
@@ -786,6 +791,7 @@ onBeforeUnmount(() => {
               class="ec-badge"
               :class="getStudentStatusBadge(activeReport.status).badgeClass"
             >
+              <AppIcon :name="getStudentStatusBadge(activeReport.status).icon" :size="12" />
               {{ getStudentStatusBadge(activeReport.status).label }}
             </span>
           </div>
@@ -892,7 +898,8 @@ onBeforeUnmount(() => {
                     ({{ c.is_public ? "公开" : "隐藏" }})
                   </span>
                   <span class="ec-badge" :class="c.passed ? 'b-green' : 'b-red'">
-                    {{ c.passed ? "✓ 通过" : "✕ 失败" }}
+                    <AppIcon :name="c.passed ? 'check' : 'x'" :size="12" />
+                    {{ c.passed ? "通过" : "失败" }}
                   </span>
                 </div>
                 <div class="mcr-io ec-mono">

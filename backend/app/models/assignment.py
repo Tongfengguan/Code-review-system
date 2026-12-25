@@ -13,6 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 if TYPE_CHECKING:
+    from app.models.solution_post import SolutionPost
     from app.models.submission import Submission
     from app.models.user import User
 
@@ -49,6 +50,7 @@ class Assignment(Base):
         server_default=text("'python'"),
     )
     starter_code: Mapped[str] = mapped_column(Text, nullable=False)
+    reference_solution: Mapped[str | None] = mapped_column(Text, nullable=True)
     entry_signature: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
         nullable=False,
@@ -99,6 +101,11 @@ class Assignment(Base):
     teacher: Mapped[User] = relationship("User", back_populates="published_assignments")
     submissions: Mapped[list[Submission]] = relationship(
         "Submission",
+        back_populates="assignment",
+        cascade="all, delete-orphan",
+    )
+    solution_posts: Mapped[list[SolutionPost]] = relationship(
+        "SolutionPost",
         back_populates="assignment",
         cascade="all, delete-orphan",
     )

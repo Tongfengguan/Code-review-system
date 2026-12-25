@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
@@ -14,12 +14,31 @@ from app.schemas.assignments import (
     AssignmentUpdateRequest,
     TeacherAssignmentDetailResponse,
 )
-from app.schemas.enums import StudentAssignmentViewStatus
+from app.schemas.enums import AssignmentLanguage, StudentAssignmentViewStatus
 from app.schemas.teacher import TeacherAssignmentStatsResponse
 from app.services.assignment_service import create_assignment, update_assignment
 from app.services.teacher_service import get_teacher_assignment_stats
+from app.services.testcase_zip_service import ZipTestCaseParseResponse, parse_testcases_zip
 
 router = APIRouter(prefix="/teacher/assignments", tags=["teacher-assignments"])
+
+
+@router.post("/parse-testcases-zip", response_model=ZipTestCaseParseResponse)
+async def parse_teacher_testcases_zip(
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    file: Annotated[UploadFile, File(...)],
+    language: Annotated[AssignmentLanguage, Form()] = AssignmentLanguage.CPP,
+    existing_case_ids: Annotated[str, Form()] = "",
+) -> ZipTestCaseParseResponse:
+    """教师端上传 .zip 测试样例压缩包，解析成对 1.in / 1.out 为隐藏测试用例。"""
+    _ = current_teacher
+    zip_bytes = await file.read()
+    used_ids = {item.strip() for item in existing_case_ids.split(",") if item.strip()}
+    return parse_testcases_zip(
+        zip_bytes=zip_bytes,
+        language=language,
+        existing_case_ids=used_ids,
+    )
 
 
 @router.post(

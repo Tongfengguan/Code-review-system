@@ -249,6 +249,7 @@ async def test_5_tables_metadata_indexes_and_session_config(
             "submissions",
             "review_reports",
             "teacher_reviews",
+            "solution_posts",
         }
 
         idx_res = await session.execute(

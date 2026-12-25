@@ -14,6 +14,7 @@ from app.core.database import Base
 
 if TYPE_CHECKING:
     from app.models.assignment import Assignment
+    from app.models.solution_post import SolutionPost
     from app.models.submission import Submission
     from app.models.teacher_review import TeacherReview
 
@@ -63,4 +64,8 @@ class User(Base):
     teacher_reviews: Mapped[list[TeacherReview]] = relationship(
         "TeacherReview",
         back_populates="teacher",
+    )
+    solution_posts: Mapped[list[SolutionPost]] = relationship(
+        "SolutionPost",
+        back_populates="author",
     )

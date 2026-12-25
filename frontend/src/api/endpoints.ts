@@ -1,11 +1,16 @@
 import type {
   AssignmentCreateRequest,
+  AssignmentLanguage,
   AssignmentListItemResponse,
   AssignmentUpdateRequest,
   DryRunRequest,
   DryRunResponse,
   LeaderboardResponse,
   LoginRequest,
+  SolutionListResponse,
+  SolutionPostCreateRequest,
+  SolutionPostItemResponse,
+  SolutionPostUpdateRequest,
   StudentAssignmentDetailResponse,
   StudentReviewReportDetailResponse,
   SubmissionDiffResponse,
@@ -19,8 +24,9 @@ import type {
   TeacherReviewReportDetailResponse,
   TokenResponse,
   UserProfileResponse,
+  ZipTestCaseParseResponse,
 } from "@/types/api";
-import { httpGet, httpPost, httpPut } from "@/api/http";
+import { httpDelete, httpGet, httpPost, httpPostFormData, httpPut } from "@/api/http";
 
 /** 接口 1: POST /api/v1/auth/login */
 export function loginApi(payload: LoginRequest): Promise<TokenResponse> {
@@ -163,5 +169,58 @@ export function submitTeacherReviewDecisionApi(
   return httpPost<TeacherReviewDecisionResponse, TeacherReviewDecisionRequest>(
     `/api/v1/teacher/reviews/${encodeURIComponent(submissionId)}`,
     payload
+  );
+}
+
+/** 教师端上传 .zip 压缩包一键解析隐藏测试样例 */
+export function parseTeacherTestcasesZipApi(
+  file: File,
+  language: AssignmentLanguage,
+  existingCaseIds: string[] = []
+): Promise<ZipTestCaseParseResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("language", language);
+  formData.append("existing_case_ids", existingCaseIds.join(","));
+  return httpPostFormData<ZipTestCaseParseResponse>(
+    "/api/v1/teacher/assignments/parse-testcases-zip",
+    formData
+  );
+}
+
+/** 题解区：获取作业题解列表 */
+export function listAssignmentSolutionsApi(assignmentId: string): Promise<SolutionListResponse> {
+  return httpGet<SolutionListResponse>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/solutions`
+  );
+}
+
+/** 题解区：发布题解 */
+export function createAssignmentSolutionApi(
+  assignmentId: string,
+  payload: SolutionPostCreateRequest
+): Promise<SolutionPostItemResponse> {
+  return httpPost<SolutionPostItemResponse, SolutionPostCreateRequest>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/solutions`,
+    payload
+  );
+}
+
+/** 题解区：编辑本人题解 */
+export function updateAssignmentSolutionApi(
+  assignmentId: string,
+  postId: string,
+  payload: SolutionPostUpdateRequest
+): Promise<SolutionPostItemResponse> {
+  return httpPut<SolutionPostItemResponse, SolutionPostUpdateRequest>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/solutions/${encodeURIComponent(postId)}`,
+    payload
+  );
+}
+
+/** 题解区：删除题解 */
+export function deleteAssignmentSolutionApi(assignmentId: string, postId: string): Promise<void> {
+  return httpDelete<void>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/solutions/${encodeURIComponent(postId)}`
   );
 }
