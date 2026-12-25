@@ -68,6 +68,12 @@ export type GuardrailLayer = "L1_SCHEMA" | "L2_ANTI_LEAK";
 
 export type SandboxStatus = "ok" | "runtime_error" | "compile_error" | "timeout" | "oom";
 
+export type HiddenTestCoarseStatus =
+  | "not_configured"
+  | "not_evaluated"
+  | "all_passed"
+  | "not_all_passed";
+
 // ============================================================================
 // 2. review_engine 静态分析、加固沙箱与 L1/L2 评审报告契约
 // ============================================================================
@@ -128,6 +134,34 @@ export interface PublicTestCaseDTO {
   input: JsonValue;
   expected: JsonValue;
   description?: string | null;
+}
+
+export interface PublicCaseExecutionResult {
+  case_id: string;
+  is_public: true;
+  passed: boolean;
+  input: JsonValue;
+  expected: JsonValue;
+  actual?: JsonValue | null;
+  error?: string | null;
+  error_line?: number | null;
+}
+
+export interface StudentSandboxSummary {
+  ok: boolean;
+  status: SandboxStatus;
+  duration_ms: number;
+  public_passed: number;
+  public_total: number;
+  hidden_test_status: HiddenTestCoarseStatus;
+  stdout: string;
+  stderr: string;
+  public_case_results: PublicCaseExecutionResult[];
+}
+
+export interface StudentToolEvidenceDTO {
+  static: StaticAnalysisResult | Record<string, unknown>;
+  tests?: StudentSandboxSummary | null;
 }
 
 export interface CaseExecutionResult {
@@ -241,7 +275,7 @@ export interface SSEStageProgressPayload {
 
 export interface SSEToolResultPayload {
   static?: StaticAnalysisResult | Record<string, unknown> | null;
-  tests?: SandboxRunResult | Record<string, unknown> | null;
+  tests?: StudentSandboxSummary | Record<string, unknown> | null;
 }
 
 export interface SSEGuardrailPayload {
@@ -266,7 +300,9 @@ export interface SSEDonePayload {
   overall_score: number;
   ai_pass_threshold: number;
   passed_ai_gate: boolean;
-  pass_rate: number;
+  public_passed: number;
+  public_total: number;
+  hidden_test_status: HiddenTestCoarseStatus;
   rubric_scores: RubricItemScore[];
   short_circuited: boolean;
   signature_gated: boolean;
@@ -535,7 +571,9 @@ export interface SubmissionHistoryItemResponse {
   status: SubmissionStatus;
   ai_score?: number | null;
   passed_ai_gate?: boolean | null;
-  test_pass_rate?: number | null;
+  public_passed_count?: number | null;
+  public_total_count?: number | null;
+  hidden_test_status?: HiddenTestCoarseStatus | null;
   short_circuited: boolean;
   signature_gated: boolean;
   is_degraded: boolean;
@@ -573,7 +611,43 @@ export interface TeacherReviewSummaryDTO {
   reviewed_at: string;
 }
 
-export interface ReviewReportDetailResponse {
+/** 接口 13 (学生视角): GET /api/v1/submissions/{id}/report */
+export interface StudentReviewReportDetailResponse {
+  viewer_role: "student";
+  report_id: string;
+  submission_id: string;
+  assignment_id: string;
+  student_id: string;
+  version_no: number;
+  filename: string;
+  language: AssignmentLanguage;
+  source_code: string;
+  code_sha256: string;
+  status: SubmissionStatus;
+  model_name: string;
+  ai_score: number;
+  ai_pass_threshold: number;
+  passed_ai_gate: boolean;
+  public_passed_count: number;
+  public_total_count: number;
+  hidden_test_status: HiddenTestCoarseStatus;
+  rubric_scores: RubricItemScore[];
+  annotations: CodeAnnotation[];
+  tool_evidence: StudentToolEvidenceDTO;
+  guardrail_audit: GuardrailAudit;
+  summary_markdown: string;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  is_degraded: boolean;
+  total_tokens: number;
+  latency_ms: number;
+  teacher_review?: TeacherReviewSummaryDTO | null;
+  created_at: string;
+}
+
+/** 接口 13 (教师视角): GET /api/v1/submissions/{id}/report */
+export interface TeacherReviewReportDetailResponse {
+  viewer_role: "teacher";
   report_id: string;
   submission_id: string;
   assignment_id: string;
@@ -606,6 +680,10 @@ export interface ReviewReportDetailResponse {
   teacher_review?: TeacherReviewSummaryDTO | null;
   created_at: string;
 }
+
+export type ReviewReportDetailResponse =
+  | StudentReviewReportDetailResponse
+  | TeacherReviewReportDetailResponse;
 
 /** 接口 14: GET /api/v1/teacher/reviews/queue */
 export interface TeacherQueueItemDTO {

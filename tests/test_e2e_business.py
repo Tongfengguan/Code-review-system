@@ -50,7 +50,7 @@ from app.services import review_service
 from app.services.review_service import get_db_session_factory, get_review_pipeline
 from review_engine.llm_client import AsyncLLMClient
 from review_engine.pipeline import ReviewPipeline
-from review_engine.schemas import HIDDEN_CASE_REDACTED, StageEventType
+from review_engine.schemas import StageEventType
 
 TEST_DB_NAME = "educode_test_db"
 pytestmark = pytest.mark.asyncio
@@ -853,7 +853,8 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
     assert v3_done["status"] == "ai_rejected"
 
     # 验证报告详情（接口 13）跨学生越权 403，
-    # 且本人报告隐藏用例（含 IndexError 异常分支）三重脱敏一致
+    # 本人报告严格使用学生 DTO：零隐藏 case_id/name/逐条 passed/精确隐藏计数/全量通过率；
+    # 教师查询同一接口仍保留完整核验明细
     assert (
         await e2e_client.get(f"/api/v1/submissions/{v3_id}/report", headers=li_h)
     ).status_code == 403
@@ -861,11 +862,41 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
     assert v3_rep_resp.status_code == 200
     assert "739182" not in v3_rep_resp.text
     assert "-864209" not in v3_rep_resp.text
-    for cr in v3_rep_resp.json()["tool_evidence"]["tests"]["case_results"]:
-        if not cr["is_public"]:
-            assert cr["input"] == HIDDEN_CASE_REDACTED
-            assert cr["expected"] == HIDDEN_CASE_REDACTED
-            assert cr["actual"] == HIDDEN_CASE_REDACTED
+    assert "PY_HID_EMPTY" not in v3_rep_resp.text
+    assert "PY_HID_FIRST" not in v3_rep_resp.text
+    assert "隐藏空列表边界" not in v3_rep_resp.text
+    assert "隐藏首元素负值命中" not in v3_rep_resp.text
+    v3_rep_json = v3_rep_resp.json()
+    assert v3_rep_json["viewer_role"] == "student"
+    assert "test_pass_rate" not in v3_rep_json
+    assert "hidden_passed_count" not in v3_rep_json
+    assert "hidden_total_count" not in v3_rep_json
+    assert v3_rep_json["hidden_test_status"] == "not_all_passed"
+    v3_stu_tests = v3_rep_json["tool_evidence"]["tests"]
+    assert "case_results" not in v3_stu_tests
+    assert "hidden_passed" not in v3_stu_tests
+    assert "hidden_total" not in v3_stu_tests
+    assert "pass_rate" not in v3_stu_tests
+    assert "passed_count" not in v3_stu_tests
+    assert "total_count" not in v3_stu_tests
+    assert [c["case_id"] for c in v3_stu_tests["public_case_results"]] == ["PY_PUB_1"]
+    assert v3_stu_tests["public_case_results"][0]["passed"] is True
+
+    # 教师视角查询同一报告：保留完整隐藏用例 case_id、逐条 passed 与精确计数
+    v3_tea_rep_resp = await e2e_client.get(f"/api/v1/submissions/{v3_id}/report", headers=tea_h)
+    assert v3_tea_rep_resp.status_code == 200
+    v3_tea_rep = v3_tea_rep_resp.json()
+    assert v3_tea_rep["viewer_role"] == "teacher"
+    assert v3_tea_rep["hidden_passed_count"] == 0
+    assert v3_tea_rep["hidden_total_count"] == 2
+    assert v3_tea_rep["test_pass_rate"] == pytest.approx(0.333, abs=1e-2)
+    tea_case_map = {
+        cr["case_id"]: cr for cr in v3_tea_rep["tool_evidence"]["tests"]["case_results"]
+    }
+    assert set(tea_case_map.keys()) == {"PY_PUB_1", "PY_HID_EMPTY", "PY_HID_FIRST"}
+    assert tea_case_map["PY_PUB_1"]["passed"] is True
+    assert tea_case_map["PY_HID_EMPTY"]["passed"] is False
+    assert tea_case_map["PY_HID_FIRST"]["passed"] is False
 
     # 此时未过门槛，教师待审队列（接口 14）严格为 0
     q_before = (
@@ -1152,7 +1183,10 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
         if f.event_type == "done"
     ).payload
     assert zheng_cpp_done["status"] == "pending_teacher"
-    assert zheng_cpp_done["pass_rate"] == 1.0
+    assert "pass_rate" not in zheng_cpp_done
+    assert zheng_cpp_done["public_passed"] == 1
+    assert zheng_cpp_done["public_total"] == 1
+    assert zheng_cpp_done["hidden_test_status"] == "all_passed"
 
     assert (
         await e2e_client.post(
@@ -1185,7 +1219,10 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
         if f.event_type == "done"
     ).payload
     assert li_cpp_done["status"] == "ai_rejected"
-    assert li_cpp_done["pass_rate"] == pytest.approx(0.25)
+    assert "pass_rate" not in li_cpp_done
+    assert li_cpp_done["public_passed"] == 1
+    assert li_cpp_done["public_total"] == 1
+    assert li_cpp_done["hidden_test_status"] == "not_all_passed"
 
     # 3) 赵六：通过公开与 HID_3 (>4e9)，但 HID_1 (=4e9) 与 HID_2 (<0) 失败
     #    -> 达门槛后被教师退回 returned
@@ -1384,11 +1421,15 @@ async def test_frontend_post_sse_line_protocol_guardrail_first_and_utf8_chunk_sp
             assert stream_resp.status_code == 200
             raw_bytes = stream_resp.content
 
-            # 1. 原始字节流中绝不出现未过护栏的泄露代码片段，也绝不出现任何隐藏用例秘密输入值
+            # 1. 原始字节流中绝不出现未过护栏的泄露代码片段或隐藏用例秘密输入值/ID/名称
             raw_utf8 = raw_bytes.decode("utf-8")
             assert "while left <= right:" not in raw_utf8
             assert "739182" not in raw_utf8
             assert "-864209" not in raw_utf8
+            assert "PY_HID_EMPTY" not in raw_utf8
+            assert "PY_HID_FIRST" not in raw_utf8
+            assert "隐藏空列表边界" not in raw_utf8
+            assert "隐藏首元素负值命中" not in raw_utf8
             assert ": keep-alive\n\n" in raw_utf8
 
             # 2. 按 sseClient.ts 行协议以 7 字节超细粒度切块流式解析，验证跨 Chunk 中文 0 乱码
@@ -1405,37 +1446,236 @@ async def test_frontend_post_sse_line_protocol_guardrail_first_and_utf8_chunk_sp
             ]
             _assert_guardrail_before_content(frames)
 
-            # 4. 校验 SSE 推送的沙箱测试帧中隐藏用例全程为 [HIDDEN_CASE_REDACTED]
+            # 4. 校验 SSE 推送的沙箱测试帧为学生安全摘要（零隐藏明细/精确计数）
             test_frames = [
                 f
                 for f in frames
                 if f.event_type == "tool_result" and f.payload.get("tests") is not None
             ]
             assert len(test_frames) == 1
-            for cr in test_frames[0].payload["tests"]["case_results"]:
-                if not cr["is_public"]:
-                    assert cr["input"] == HIDDEN_CASE_REDACTED
-                    assert cr["expected"] == HIDDEN_CASE_REDACTED
-                    assert cr["actual"] == HIDDEN_CASE_REDACTED
+            sse_tests = test_frames[0].payload["tests"]
+            assert "case_results" not in sse_tests
+            assert "hidden_passed" not in sse_tests
+            assert "hidden_total" not in sse_tests
+            assert "pass_rate" not in sse_tests
+            assert "passed_count" not in sse_tests
+            assert "total_count" not in sse_tests
+            assert sse_tests["hidden_test_status"] == "not_all_passed"
+            assert [c["case_id"] for c in sse_tests["public_case_results"]] == ["PY_PUB_1"]
+            assert all(c["is_public"] is True for c in sse_tests["public_case_results"])
 
-            # 5. 校验拼接全部 summary_chunk 与落库报告的 summary_markdown 100% 无损一致
+            # 5. 校验拼接全部 summary_chunk 与落库报告的 summary_markdown 100% 无损一致，
+            #    且学生报告与历史列表中不出现 pass_rate / hidden_passed_count / 隐藏 case_id
             streamed_summary = "".join(
                 str(f.payload["chunk"]) for f in frames if f.event_type == "summary_chunk"
             )
             done_payload = frames[-1].payload
             assert frames[-1].event_type == "done"
+            assert "pass_rate" not in done_payload
+            assert done_payload["hidden_test_status"] == "not_all_passed"
             rep = (
                 await client.get(
                     f"/api/v1/submissions/{done_payload['submission_id']}/report",
                     headers=stu_h,
                 )
             ).json()
+            assert rep["viewer_role"] == "student"
+            assert "test_pass_rate" not in rep
+            assert "hidden_passed_count" not in rep
+            assert "hidden_total_count" not in rep
+            assert rep["hidden_test_status"] == "not_all_passed"
             assert streamed_summary == rep["summary_markdown"]
             assert rep["guardrail_audit"]["l1_l2_triggered"] is True
             assert rep["guardrail_audit"]["retried_once"] is True
             assert rep["guardrail_audit"]["fallback_applied"] is True
+
+            mine_items = (
+                await client.get(f"/api/v1/assignments/{asg_id}/submissions/mine", headers=stu_h)
+            ).json()
+            assert len(mine_items) == 1
+            assert "test_pass_rate" not in mine_items[0]
+            assert mine_items[0]["hidden_test_status"] == "not_all_passed"
     finally:
         sse_app.dependency_overrides.clear()
+
+
+async def test_student_hidden_test_leakage_regression_sse_report_degraded_and_teacher_view(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """专项回归：学生端 SSE/报告/历史/降级零隐藏明细与精确计数；教师端保留完整核验。"""
+    from review_engine.schemas import UpstreamLLMError
+
+    _, [stu] = await _seed_classroom_users(
+        session_factory,
+        [("2023300099", "隐私校验同学", "2023300099")],
+    )
+
+    class _DegradedOrEchoLLMClient(AsyncLLMClient):
+        def __init__(self) -> None:
+            self.api_key = "stub"
+            self.base_url = "https://stub.local"
+            self.model = "deepseek-chat"
+            self.timeout = 5.0
+            self.max_retries = 1
+            self._client = None
+            self.mode = "degraded"
+
+        async def complete_json(
+            self,
+            messages: list[dict[str, str]],
+            temperature: float = 0.2,
+        ) -> tuple[str, int]:
+            _ = (messages, temperature)
+            if self.mode == "degraded":
+                raise UpstreamLLMError("simulated upstream 503")
+            # 模拟模型恶意/意外复述隐藏用例 ID 与名称，验证后端兜底清洗
+            return (
+                json.dumps(
+                    {
+                        "overall_score": 50.0,
+                        "pass_rate": 0.0,
+                        "rubric_scores": [
+                            {
+                                "item_id": "correctness",
+                                "title": "核心功能正确性",
+                                "max_score": 60.0,
+                                "awarded_score": 35.0,
+                                "rationale": "公开通过但 PY_HID_EMPTY 失败",
+                            },
+                            {
+                                "item_id": "boundary",
+                                "title": "边界条件健壮性",
+                                "max_score": 40.0,
+                                "awarded_score": 15.0,
+                                "rationale": "隐藏首元素负值命中 未通过",
+                            },
+                        ],
+                        "annotations": [
+                            {
+                                "annotation_id": "ann-leak",
+                                "line_start": 1,
+                                "line_end": 1,
+                                "col_start": 1,
+                                "col_end": 1,
+                                "severity": "warning",
+                                "category": "logic",
+                                "rubric_item_id": "boundary",
+                                "evidence_source": "sandbox:PY_HID_EMPTY",
+                                "title": "PY_HID_EMPTY 边界异常",
+                                "diagnosis": "隐藏空列表边界 与 PY_HID_FIRST 均未通过。",
+                                "socratic_hint": "请检查空数组边界条件是否处理完善？",
+                                "minimal_fix": None,
+                            }
+                        ],
+                        "summary_markdown": (
+                            "### 总结\n\n请关注 PY_HID_EMPTY 与 隐藏首元素负值命中 边界。"
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                120,
+            )
+
+    llm_client = _DegradedOrEchoLLMClient()
+    app = create_app(enable_background_tasks=False)
+
+    async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db_session] = _override_get_db
+    app.dependency_overrides[get_db_session_factory] = lambda: session_factory
+    app.dependency_overrides[get_review_pipeline] = lambda: ReviewPipeline(llm_client=llm_client)
+
+    forbidden_student_tokens = (
+        "PY_HID_EMPTY",
+        "PY_HID_FIRST",
+        "隐藏空列表边界",
+        "隐藏首元素负值命中",
+        "739182",
+        "-864209",
+    )
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            tea_h = await _login_and_verify_me(client, "T2018042", expected_role="teacher")
+            stu_h = await _login_and_verify_me(client, stu.username, expected_role="student")
+
+            asg_id = (
+                await client.post(
+                    "/api/v1/teacher/assignments",
+                    headers=tea_h,
+                    json=_python_assignment_payload(),
+                )
+            ).json()["id"]
+
+            # 场景 1：确定性降级路径（上游 503）
+            llm_client.mode = "degraded"
+            deg_resp = await client.post(
+                f"/api/v1/assignments/{asg_id}/submissions/stream",
+                headers=stu_h,
+                json={"filename": "solution.py", "source_code": PYTHON_HIDDEN_BUGGY_CODE},
+            )
+            assert deg_resp.status_code == 200
+            for tok in forbidden_student_tokens:
+                assert tok not in deg_resp.text
+
+            deg_frames, _ = _simulate_frontend_sse_client_bytes(deg_resp.content)
+            deg_done = next(f for f in deg_frames if f.event_type == "done").payload
+            assert deg_done["is_degraded"] is True
+            assert "pass_rate" not in deg_done
+            assert deg_done["hidden_test_status"] == "not_all_passed"
+
+            deg_stu_rep = await client.get(
+                f"/api/v1/submissions/{deg_done['submission_id']}/report",
+                headers=stu_h,
+            )
+            assert deg_stu_rep.status_code == 200
+            for tok in forbidden_student_tokens:
+                assert tok not in deg_stu_rep.text
+            deg_stu_json = deg_stu_rep.json()
+            assert deg_stu_json["viewer_role"] == "student"
+            assert "test_pass_rate" not in deg_stu_json
+            assert "hidden_passed_count" not in deg_stu_json
+            assert "hidden_total_count" not in deg_stu_json
+            assert deg_stu_json["hidden_test_status"] == "not_all_passed"
+            assert "case_results" not in deg_stu_json["tool_evidence"]["tests"]
+
+            # 教师视角仍可看到完整隐藏明细与精确计数
+            deg_tea_rep = (
+                await client.get(
+                    f"/api/v1/submissions/{deg_done['submission_id']}/report",
+                    headers=tea_h,
+                )
+            ).json()
+            assert deg_tea_rep["viewer_role"] == "teacher"
+            assert deg_tea_rep["hidden_passed_count"] == 0
+            assert deg_tea_rep["hidden_total_count"] == 2
+            assert deg_tea_rep["test_pass_rate"] == pytest.approx(0.333, abs=1e-2)
+            assert len(deg_tea_rep["tool_evidence"]["tests"]["case_results"]) == 3
+
+            # 场景 2：模型输出复述隐藏 case_id/name，验证 SSE 与报告出口自动清洗
+            llm_client.mode = "echo_hidden"
+            echo_resp = await client.post(
+                f"/api/v1/assignments/{asg_id}/submissions/stream",
+                headers=stu_h,
+                json={"filename": "solution.py", "source_code": PYTHON_HIDDEN_BUGGY_CODE},
+            )
+            assert echo_resp.status_code == 200
+            for tok in forbidden_student_tokens:
+                assert tok not in echo_resp.text
+            echo_frames, _ = _simulate_frontend_sse_client_bytes(echo_resp.content)
+            echo_done = next(f for f in echo_frames if f.event_type == "done").payload
+            echo_stu_rep = await client.get(
+                f"/api/v1/submissions/{echo_done['submission_id']}/report",
+                headers=stu_h,
+            )
+            assert echo_stu_rep.status_code == 200
+            for tok in forbidden_student_tokens:
+                assert tok not in echo_stu_rep.text
+    finally:
+        app.dependency_overrides.clear()
 
 
 # ==============================================================================
@@ -1512,7 +1752,10 @@ async def test_live_llm_deepseek_dual_end_closed_loop_smoke(
             assert done_p["is_degraded"] is False
             assert done_p["short_circuited"] is False
             assert done_p["signature_gated"] is False
-            assert done_p["pass_rate"] == 1.0
+            assert "pass_rate" not in done_p
+            assert done_p["public_passed"] == 1
+            assert done_p["public_total"] == 1
+            assert done_p["hidden_test_status"] == "all_passed"
             assert done_p["passed_ai_gate"] is True
             assert done_p["status"] == "pending_teacher"
             sub_id = done_p["submission_id"]

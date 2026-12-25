@@ -6,8 +6,8 @@ import type {
   DryRunResponse,
   LeaderboardResponse,
   LoginRequest,
-  ReviewReportDetailResponse,
   StudentAssignmentDetailResponse,
+  StudentReviewReportDetailResponse,
   SubmissionDiffResponse,
   SubmissionHistoryItemResponse,
   SubmissionStatus,
@@ -16,6 +16,7 @@ import type {
   TeacherReviewDecisionRequest,
   TeacherReviewDecisionResponse,
   TeacherReviewQueueResponse,
+  TeacherReviewReportDetailResponse,
   TokenResponse,
   UserProfileResponse,
 } from "@/types/api";
@@ -126,11 +127,20 @@ export function getSubmissionDiffApi(
   });
 }
 
-/** 接口 13: GET /api/v1/submissions/{id}/report */
-export function getSubmissionReportApi(
+/** 接口 13 (学生视角): GET /api/v1/submissions/{id}/report */
+export function getStudentSubmissionReportApi(
   submissionId: string
-): Promise<ReviewReportDetailResponse> {
-  return httpGet<ReviewReportDetailResponse>(
+): Promise<StudentReviewReportDetailResponse> {
+  return httpGet<StudentReviewReportDetailResponse>(
+    `/api/v1/submissions/${encodeURIComponent(submissionId)}/report`
+  );
+}
+
+/** 接口 13 (教师视角): GET /api/v1/submissions/{id}/report */
+export function getTeacherSubmissionReportApi(
+  submissionId: string
+): Promise<TeacherReviewReportDetailResponse> {
+  return httpGet<TeacherReviewReportDetailResponse>(
     `/api/v1/submissions/${encodeURIComponent(submissionId)}/report`
   );
 }

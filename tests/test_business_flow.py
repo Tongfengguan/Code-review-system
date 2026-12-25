@@ -53,7 +53,7 @@ from app.services.review_service import (
 )
 from review_engine.llm_client import AsyncLLMClient
 from review_engine.pipeline import ReviewPipeline
-from review_engine.schemas import HIDDEN_CASE_REDACTED, StageEventType
+from review_engine.schemas import StageEventType
 
 TEST_DB_NAME = "educode_test_db"
 pytestmark = pytest.mark.asyncio
@@ -623,24 +623,30 @@ async def test_fn01_role_isolation_and_hidden_case_redaction(
     assert stream_resp.headers["content-type"].startswith("text/event-stream")
     assert "998877" not in stream_resp.text
     assert "-424242" not in stream_resp.text
+    assert "TC_HID_1" not in stream_resp.text
+    assert "TC_HID_2" not in stream_resp.text
+    assert "隐藏空列表边界" not in stream_resp.text
+    assert "隐藏负数边界命中" not in stream_resp.text
 
     frames, _ = _parse_sse_stream_text(stream_resp.text)
     sandbox_frames = [
         f for f in frames if f.event_type == "tool_result" and f.payload.get("tests") is not None
     ]
     assert len(sandbox_frames) == 1
-    sse_cases = sandbox_frames[0].payload["tests"]["case_results"]
-    assert len(sse_cases) == 3
-    for cr in sse_cases:
-        if not cr["is_public"]:
-            assert cr["input"] == HIDDEN_CASE_REDACTED
-            assert cr["expected"] == HIDDEN_CASE_REDACTED
-            assert cr["actual"] == HIDDEN_CASE_REDACTED
+    sse_tests = sandbox_frames[0].payload["tests"]
+    assert "case_results" not in sse_tests
+    assert "hidden_passed" not in sse_tests
+    assert "hidden_total" not in sse_tests
+    assert "pass_rate" not in sse_tests
+    assert sse_tests["hidden_test_status"] == "not_all_passed"
+    assert [c["case_id"] for c in sse_tests["public_case_results"]] == ["TC_PUB_1"]
 
     done_frame = next(f for f in frames if f.event_type == "done")
+    assert "pass_rate" not in done_frame.payload
+    assert done_frame.payload["hidden_test_status"] == "not_all_passed"
     sub_id = done_frame.payload["submission_id"]
 
-    # 其他学生越权读取该评审报告 -> 403；本人读取 -> 隐藏用例三重脱敏
+    # 其他学生越权读取该评审报告 -> 403；本人读取 -> 学生安全 DTO（零隐藏明细/精确计数）
     assert (
         await flow_client.get(f"/api/v1/submissions/{sub_id}/report", headers=stu_b_h)
     ).status_code == 403
@@ -649,12 +655,25 @@ async def test_fn01_role_isolation_and_hidden_case_redaction(
     assert report_resp.status_code == 200
     assert "998877" not in report_resp.text
     assert "-424242" not in report_resp.text
-    rep_cases = report_resp.json()["tool_evidence"]["tests"]["case_results"]
-    for cr in rep_cases:
-        if not cr["is_public"]:
-            assert cr["input"] == HIDDEN_CASE_REDACTED
-            assert cr["expected"] == HIDDEN_CASE_REDACTED
-            assert cr["actual"] == HIDDEN_CASE_REDACTED
+    assert "TC_HID_1" not in report_resp.text
+    assert "TC_HID_2" not in report_resp.text
+    rep_json = report_resp.json()
+    assert rep_json["viewer_role"] == "student"
+    assert "test_pass_rate" not in rep_json
+    assert "hidden_passed_count" not in rep_json
+    assert "hidden_total_count" not in rep_json
+    assert rep_json["hidden_test_status"] == "not_all_passed"
+    assert [c["case_id"] for c in rep_json["tool_evidence"]["tests"]["public_case_results"]] == [
+        "TC_PUB_1"
+    ]
+
+    # 教师读取同一提交报告 -> 保留完整隐藏用例明细与精确计数
+    tea_rep_resp = await flow_client.get(f"/api/v1/submissions/{sub_id}/report", headers=tea_h)
+    assert tea_rep_resp.status_code == 200
+    tea_rep = tea_rep_resp.json()
+    assert tea_rep["viewer_role"] == "teacher"
+    assert tea_rep["hidden_total_count"] == 2
+    assert len(tea_rep["tool_evidence"]["tests"]["case_results"]) == 3
 
 
 # ==============================================================================
@@ -1249,7 +1268,8 @@ async def test_fn08_cpp_compile_short_circuit_normal_flow_and_teacher_stats(
     ok_frames, _ = _parse_sse_stream_text(ok_stream.text)
     ok_done = next(f for f in ok_frames if f.event_type == "done").payload
     assert ok_done["status"] == "pending_teacher"
-    assert ok_done["pass_rate"] == 1.0
+    assert "pass_rate" not in ok_done
+    assert ok_done["hidden_test_status"] == "all_passed"
 
     approve_cpp = await flow_client.post(
         f"/api/v1/teacher/reviews/{ok_done['submission_id']}",
@@ -1281,7 +1301,8 @@ async def test_fn08_cpp_compile_short_circuit_normal_flow_and_teacher_stats(
         f for f in _parse_sse_stream_text(ov_stream.text)[0] if f.event_type == "done"
     ).payload
     assert ov_done["status"] == "ai_rejected"
-    assert ov_done["pass_rate"] == pytest.approx(0.5)
+    assert "pass_rate" not in ov_done
+    assert ov_done["hidden_test_status"] == "not_all_passed"
 
     # 4. 教师查询单题学情统计（3 名学生：2 人已交、1 人 correct、1 人 ai_rejected、1 人未交）
     stats_resp = await flow_client.get(
@@ -1749,10 +1770,15 @@ async def test_live_llm_deepseek_post_sse_end_to_end(
             assert report_data["total_tokens"] == done_payload["total_tokens"]
             assert report_data["total_tokens"] > 0
             assert len(report_data["summary_markdown"].strip()) > 0
-            for cr in report_data["tool_evidence"]["tests"]["case_results"]:
-                if not cr["is_public"]:
-                    assert cr["input"] == HIDDEN_CASE_REDACTED
-                    assert cr["expected"] == HIDDEN_CASE_REDACTED
-                    assert cr["actual"] == HIDDEN_CASE_REDACTED
+            assert report_data["viewer_role"] == "student"
+            assert "test_pass_rate" not in report_data
+            assert "hidden_passed_count" not in report_data
+            assert "hidden_total_count" not in report_data
+            assert "TC_HID_1" not in report_resp.text
+            assert "TC_HID_2" not in report_resp.text
+            assert all(
+                cr["is_public"] is True
+                for cr in report_data["tool_evidence"]["tests"]["public_case_results"]
+            )
     finally:
         live_app.dependency_overrides.clear()

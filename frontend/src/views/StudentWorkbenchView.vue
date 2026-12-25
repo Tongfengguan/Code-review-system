@@ -4,26 +4,26 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type {
   AssignmentListItemResponse,
-  CaseExecutionResult,
   CodeAnnotation,
   DryRunResponse,
   GuardrailAudit,
+  HiddenTestCoarseStatus,
   PipelineStepName,
-  ReviewReportDetailResponse,
+  PublicCaseExecutionResult,
   RubricItemScore,
-  SandboxRunResult,
   SSEGuardrailPayload,
   StaticAnalysisResult,
   StudentAssignmentDetailResponse,
+  StudentReviewReportDetailResponse,
+  StudentSandboxSummary,
   SubmissionHistoryItemResponse,
   SubmissionStatus,
   TeacherReviewSummaryDTO,
 } from "@/types/api";
-import { HIDDEN_CASE_REDACTED } from "@/types/api";
 import {
   dryRunAssignmentApi,
   getStudentAssignmentDetailApi,
-  getSubmissionReportApi,
+  getStudentSubmissionReportApi,
   listAssignmentsApi,
   listMySubmissionsApi,
 } from "@/api/endpoints";
@@ -91,19 +91,18 @@ const streamProgressMsg = ref<string>("");
 const currentPipelineStep = ref<PipelineStepName | null>(null);
 const streamGuardrailNotice = ref<SSEGuardrailPayload | null>(null);
 
-// 正式评审结果状态（来自实时 POST-SSE 或历史 ReviewReportDetailResponse）
+// 正式评审结果状态（来自实时 POST-SSE 或历史 StudentReviewReportDetailResponse）
 const activeReportStatus = ref<SubmissionStatus | null>(null);
 const activeVersionNo = ref<number | null>(null);
 const activeAiScore = ref<number | null>(null);
 const activeFinalScore = ref<number | null>(null);
-const activePassRate = ref<number | null>(null);
 const activeRubricScores = ref<RubricItemScore[]>([]);
 const activeAnnotations = ref<CodeAnnotation[]>([]);
 const activeSummaryMarkdown = ref<string>("");
 const activeStaticResult = shallowRef<StaticAnalysisResult | null>(null);
-const activeSandboxResult = shallowRef<SandboxRunResult | null>(null);
+const activeSandboxSummary = shallowRef<StudentSandboxSummary | null>(null);
 const activePublicCounts = ref<{ passed: number; total: number } | null>(null);
-const activeHiddenCounts = ref<{ passed: number; total: number } | null>(null);
+const activeHiddenTestStatus = ref<HiddenTestCoarseStatus | null>(null);
 const activeShortCircuited = ref<boolean>(false);
 const activeSignatureGated = ref<boolean>(false);
 const activeIsDegraded = ref<boolean>(false);
@@ -247,21 +246,72 @@ const pipelineSteps = computed<PipelineStepUI[]>(() => {
   }));
 });
 
-const displayedPublicCases = computed<CaseExecutionResult[]>(() => {
+const displayedPublicCases = computed<PublicCaseExecutionResult[]>(() => {
   if (feedbackMode.value === "dry_run" && dryRunResult.value?.sandbox_result) {
-    return dryRunResult.value.sandbox_result.case_results.filter((c) => c.is_public);
+    return dryRunResult.value.sandbox_result.case_results
+      .filter((c) => c.is_public)
+      .map((c) => ({
+        case_id: c.case_id,
+        is_public: true as const,
+        passed: c.passed,
+        input: c.input,
+        expected: c.expected,
+        actual: c.actual,
+        error: c.error,
+        error_line: c.error_line,
+      }));
   }
-  if (feedbackMode.value === "review" && activeSandboxResult.value) {
-    return activeSandboxResult.value.case_results.filter((c) => c.is_public);
+  if (feedbackMode.value === "review" && activeSandboxSummary.value) {
+    return activeSandboxSummary.value.public_case_results;
   }
   return [];
 });
 
-const displayedHiddenCases = computed<CaseExecutionResult[]>(() => {
-  if (feedbackMode.value === "review" && activeSandboxResult.value) {
-    return activeSandboxResult.value.case_results.filter((c) => !c.is_public);
+const hiddenStatusMeta = computed<{ label: string; badgeClass: string } | null>(() => {
+  const st = activeHiddenTestStatus.value ?? activeSandboxSummary.value?.hidden_test_status ?? null;
+  if (!st || st === "not_configured" || st === "not_evaluated") {
+    return null;
   }
-  return [];
+  if (st === "all_passed") {
+    return { label: "✓ 隐藏边界测试：全部通过", badgeClass: "b-green" };
+  }
+  return {
+    label: "✕ 隐藏边界测试：未全部通过（请继续排查极端边界条件）",
+    badgeClass: "b-amber",
+  };
+});
+
+const displayedSandboxStatus = computed<string | null>(() => {
+  if (feedbackMode.value === "dry_run") {
+    return dryRunResult.value?.sandbox_result?.status ?? null;
+  }
+  return activeSandboxSummary.value?.status ?? null;
+});
+
+const displayedSandboxStderr = computed<string>(() => {
+  if (feedbackMode.value === "dry_run") {
+    return dryRunResult.value?.sandbox_result?.stderr ?? "";
+  }
+  return activeSandboxSummary.value?.stderr ?? "";
+});
+
+const displayedPublicSummary = computed<{ passed: number; total: number } | null>(() => {
+  if (feedbackMode.value === "dry_run" && dryRunResult.value?.sandbox_result) {
+    return {
+      passed: dryRunResult.value.sandbox_result.public_passed,
+      total: dryRunResult.value.sandbox_result.public_total,
+    };
+  }
+  if (activePublicCounts.value) {
+    return activePublicCounts.value;
+  }
+  if (activeSandboxSummary.value) {
+    return {
+      passed: activeSandboxSummary.value.public_passed,
+      total: activeSandboxSummary.value.public_total,
+    };
+  }
+  return null;
 });
 
 function draftStorageKey(asgId: string): string {
@@ -288,12 +338,12 @@ function isStaticAnalysisResult(val: unknown): val is StaticAnalysisResult {
   );
 }
 
-function isSandboxRunResult(val: unknown): val is SandboxRunResult {
+function isStudentSandboxSummary(val: unknown): val is StudentSandboxSummary {
   return Boolean(
     val &&
       typeof val === "object" &&
-      typeof (val as SandboxRunResult).total_count === "number" &&
-      Array.isArray((val as SandboxRunResult).case_results)
+      typeof (val as StudentSandboxSummary).public_total === "number" &&
+      Array.isArray((val as StudentSandboxSummary).public_case_results)
   );
 }
 
@@ -337,14 +387,13 @@ async function ensureEditorMounted(code: string, language: "python" | "c" | "cpp
   bridge.setReadOnly(editorReadOnly.value);
 }
 
-function applyReportToFeedbackState(report: ReviewReportDetailResponse): void {
+function applyReportToFeedbackState(report: StudentReviewReportDetailResponse): void {
   feedbackMode.value = "review";
   activeReportStatus.value = report.status;
   activeVersionNo.value = report.version_no;
   activeAiScore.value = report.ai_score;
   activeFinalScore.value =
     report.teacher_review?.final_score ?? assignment.value?.my_final_score ?? null;
-  activePassRate.value = report.test_pass_rate;
   activeRubricScores.value = report.rubric_scores;
   activeAnnotations.value = report.annotations;
   activeSummaryMarkdown.value = report.summary_markdown;
@@ -358,18 +407,11 @@ function applyReportToFeedbackState(report: ReviewReportDetailResponse): void {
     passed: report.public_passed_count,
     total: report.public_total_count,
   };
-  activeHiddenCounts.value = {
-    passed: report.hidden_passed_count,
-    total: report.hidden_total_count,
-  };
+  activeHiddenTestStatus.value = report.hidden_test_status;
 
-  const evidence = report.tool_evidence as Record<string, unknown>;
-  activeStaticResult.value = isStaticAnalysisResult(evidence?.["static"])
-    ? evidence["static"]
-    : null;
-  activeSandboxResult.value = isSandboxRunResult(evidence?.["tests"])
-    ? evidence["tests"]
-    : null;
+  const evidence = report.tool_evidence;
+  activeStaticResult.value = isStaticAnalysisResult(evidence?.static) ? evidence.static : null;
+  activeSandboxSummary.value = isStudentSandboxSummary(evidence?.tests) ? evidence.tests : null;
 
   editorBridge?.syncAnnotations(report.annotations);
 }
@@ -382,14 +424,13 @@ function resetFeedbackState(): void {
   activeVersionNo.value = null;
   activeAiScore.value = null;
   activeFinalScore.value = null;
-  activePassRate.value = null;
   activeRubricScores.value = [];
   activeAnnotations.value = [];
   activeSummaryMarkdown.value = "";
   activeStaticResult.value = null;
-  activeSandboxResult.value = null;
+  activeSandboxSummary.value = null;
   activePublicCounts.value = null;
-  activeHiddenCounts.value = null;
+  activeHiddenTestStatus.value = null;
   activeShortCircuited.value = false;
   activeSignatureGated.value = false;
   activeIsDegraded.value = false;
@@ -424,14 +465,14 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
     historyList.value = [...mySubs].sort((a, b) => b.version_no - a.version_no);
 
     let initialSource = readLocalDraft(targetAssignmentId);
-    let latestReport: ReviewReportDetailResponse | null = null;
+    let latestReport: StudentReviewReportDetailResponse | null = null;
     const latestWithReport = historyList.value.find(
       (h) => h.status !== "failed" && h.status !== "ai_reviewing"
     );
 
     if (latestWithReport) {
       try {
-        latestReport = await getSubmissionReportApi(latestWithReport.id);
+        latestReport = await getStudentSubmissionReportApi(latestWithReport.id);
         if (detail.is_locked_correct || initialSource === null) {
           initialSource = latestReport.source_code;
         }
@@ -532,7 +573,14 @@ async function handleDryRun(): Promise<void> {
     dryRunResult.value = res;
     feedbackMode.value = "dry_run";
     activeStaticResult.value = res.static_check;
-    activeSandboxResult.value = res.sandbox_result ?? null;
+    activeSandboxSummary.value = null;
+    activePublicCounts.value = res.sandbox_result
+      ? {
+          passed: res.sandbox_result.public_passed,
+          total: res.sandbox_result.public_total,
+        }
+      : null;
+    activeHiddenTestStatus.value = null;
     activeShortCircuited.value = res.short_circuited;
     activeSignatureGated.value = res.signature_gated;
 
@@ -594,14 +642,13 @@ async function handleSubmitStreamReview(): Promise<void> {
 
   activeReportStatus.value = "ai_reviewing";
   activeAiScore.value = null;
-  activePassRate.value = null;
   activeRubricScores.value = [];
   activeAnnotations.value = [];
   activeSummaryMarkdown.value = "";
   activeStaticResult.value = null;
-  activeSandboxResult.value = null;
+  activeSandboxSummary.value = null;
   activePublicCounts.value = null;
-  activeHiddenCounts.value = null;
+  activeHiddenTestStatus.value = null;
   activeShortCircuited.value = false;
   activeSignatureGated.value = false;
   activeIsDegraded.value = false;
@@ -637,16 +684,13 @@ async function handleSubmitStreamReview(): Promise<void> {
           if (isStaticAnalysisResult(ev.payload.static)) {
             activeStaticResult.value = ev.payload.static;
           }
-          if (isSandboxRunResult(ev.payload.tests)) {
-            activeSandboxResult.value = ev.payload.tests;
+          if (isStudentSandboxSummary(ev.payload.tests)) {
+            activeSandboxSummary.value = ev.payload.tests;
             activePublicCounts.value = {
               passed: ev.payload.tests.public_passed,
               total: ev.payload.tests.public_total,
             };
-            activeHiddenCounts.value = {
-              passed: ev.payload.tests.hidden_passed,
-              total: ev.payload.tests.hidden_total,
-            };
+            activeHiddenTestStatus.value = ev.payload.tests.hidden_test_status;
           }
         },
         onGuardrail: (ev) => {
@@ -672,7 +716,11 @@ async function handleSubmitStreamReview(): Promise<void> {
           activeVersionNo.value = ev.payload.version_no;
           activeReportStatus.value = ev.payload.status;
           activeAiScore.value = ev.payload.overall_score;
-          activePassRate.value = ev.payload.pass_rate;
+          activePublicCounts.value = {
+            passed: ev.payload.public_passed,
+            total: ev.payload.public_total,
+          };
+          activeHiddenTestStatus.value = ev.payload.hidden_test_status;
           activeRubricScores.value = ev.payload.rubric_scores;
           activeShortCircuited.value = ev.payload.short_circuited;
           activeSignatureGated.value = ev.payload.signature_gated;
@@ -718,7 +766,7 @@ async function handleSubmitStreamReview(): Promise<void> {
       historyList.value = [...mySubs].sort((a, b) => b.version_no - a.version_no);
       if (finishedSubmissionId && !streamHadError) {
         try {
-          const fullReport = await getSubmissionReportApi(finishedSubmissionId);
+          const fullReport = await getStudentSubmissionReportApi(finishedSubmissionId);
           applyReportToFeedbackState(fullReport);
         } catch {
           // 保持已通过 SSE 收集的实时结果
@@ -782,7 +830,7 @@ async function handleInspectHistoryVersion(item: SubmissionHistoryItemResponse):
   if (isStreaming.value || !assignment.value) return;
   loadingReport.value = true;
   try {
-    const report = await getSubmissionReportApi(item.id);
+    const report = await getStudentSubmissionReportApi(item.id);
     viewingSubmissionId.value = item.id;
     editorBridge?.loadSource(report.source_code, report.language);
     applyReportToFeedbackState(report);
@@ -807,7 +855,7 @@ async function handleBackToDraft(): Promise<void> {
   );
   if (latestWithReport) {
     try {
-      const latestReport = await getSubmissionReportApi(latestWithReport.id);
+      const latestReport = await getStudentSubmissionReportApi(latestWithReport.id);
       applyReportToFeedbackState(latestReport);
     } catch {
       resetFeedbackState();
@@ -1412,27 +1460,33 @@ onBeforeUnmount(() => {
             <strong>签名校验提示：</strong>{{ activeStaticResult.signature_error }}
           </div>
 
-          <!-- 3. 测试执行结果面板（公开用例明细 + [HIDDEN_CASE_REDACTED] 隐藏用例通过状态） -->
+          <!-- 3. 测试执行结果面板（公开用例明细 + 粗粒度隐藏边界测试状态） -->
           <div
             v-if="
               displayedPublicCases.length > 0 ||
-              displayedHiddenCases.length > 0 ||
-              activePublicCounts ||
-              activeSandboxResult?.stderr
+              displayedPublicSummary ||
+              hiddenStatusMeta ||
+              displayedSandboxStderr
             "
             class="fb-section"
           >
             <div class="fb-sec-title">
               <span>沙箱测试执行结果</span>
-              <span v-if="activeSandboxResult" class="fb-sec-meta">
-                状态 {{ activeSandboxResult.status }} · 通过
-                {{ activeSandboxResult.passed_count }}/{{ activeSandboxResult.total_count }}
+              <span v-if="displayedSandboxStatus || displayedPublicSummary" class="fb-sec-meta">
+                <template v-if="displayedSandboxStatus">
+                  状态 {{ displayedSandboxStatus }}
+                </template>
+                <template v-if="displayedPublicSummary">
+                  · 公开用例通过 {{ displayedPublicSummary.passed }}/{{
+                    displayedPublicSummary.total
+                  }}
+                </template>
               </span>
             </div>
 
-            <div v-if="activeSandboxResult?.stderr" class="stderr-box">
+            <div v-if="displayedSandboxStderr" class="stderr-box">
               <div class="stderr-lbl">编译 / 运行错误输出 (stderr)：</div>
-              <pre>{{ activeSandboxResult.stderr }}</pre>
+              <pre>{{ displayedSandboxStderr }}</pre>
             </div>
 
             <!-- 公开用例明细 -->
@@ -1462,33 +1516,10 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- 隐藏用例脱敏通过状态 -->
-            <template v-if="displayedHiddenCases.length > 0">
-              <div
-                v-for="(hc, hIdx) in displayedHiddenCases"
-                :key="`hid-${hc.case_id}-${hIdx}`"
-                class="hidden-case-row"
-              >
-                <div class="hc-left">
-                  <strong>隐藏用例 #{{ hIdx + 1 }} ({{ hc.case_id }})</strong>
-                  <span class="redacted-pill">{{ HIDDEN_CASE_REDACTED }}</span>
-                  <span v-if="hc.error && hc.error !== HIDDEN_CASE_REDACTED" class="hc-err">
-                    {{ hc.error }}
-                  </span>
-                </div>
-                <span class="ec-badge" :class="hc.passed ? 'b-green' : 'b-red'">
-                  {{ hc.passed ? "✓ 通过" : "✕ 未通过" }}
-                </span>
-              </div>
-            </template>
-            <div
-              v-else-if="activeHiddenCounts && activeHiddenCounts.total > 0"
-              class="hidden-summary-strip"
-            >
-              <span>
-                🔒 隐藏边界测试（{{ HIDDEN_CASE_REDACTED }}）：通过
-                <strong>{{ activeHiddenCounts.passed }} / {{ activeHiddenCounts.total }}</strong>
-                组
+            <!-- 粗粒度隐藏测试状态（零隐藏 case_id、零逐条状态、零精确计数） -->
+            <div v-if="hiddenStatusMeta" class="hidden-summary-strip">
+              <span class="ec-badge" :class="hiddenStatusMeta.badgeClass">
+                {{ hiddenStatusMeta.label }}
               </span>
             </div>
           </div>

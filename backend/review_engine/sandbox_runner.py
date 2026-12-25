@@ -37,14 +37,13 @@ from review_engine.schemas import (
     SENTINEL_END,
     SENTINEL_START,
     CaseExecutionResult,
-    ContainerInputEnvelope,
+    ContainerSingleCaseEnvelope,
     EntrySignatureSpec,
     PathTraversalError,
     ProgrammingLanguage,
     SandboxRunResult,
     SandboxStatus,
     SandboxTestCaseSpec,
-    StrippedCaseInput,
 )
 
 SANDBOX_IMAGE = os.getenv("EDUCODE_SANDBOX_IMAGE", "educode-sandbox:alpine")
@@ -142,17 +141,20 @@ def validate_safe_filename(filename: str) -> str:
 _validate_safe_filename = validate_safe_filename
 
 
-def _safe_prepare_files(
+def _safe_prepare_single_case_files(
     source_code: str,
     filename: str,
-    active_cases: Sequence[SandboxTestCaseSpec],
+    case: SandboxTestCaseSpec,
     language: ProgrammingLanguage,
     entry_name: str | None,
     runtime_dir: Path | None = None,
 ) -> tuple[str, Path, Path, Path]:
-    """在宿主机安全准备隔离运行目录、只读源码文件与物理剥离 expected 后的 cases.json。
+    """在宿主机安全准备单用例隔离运行目录、只读源码文件与单用例纯输入 case.json。
 
-    返回 (run_id, run_dir, src_file, cases_file)，所有写入强制 UTF-8 + LF 且立即关闭文件句柄。
+    安全边界：
+    - 严禁挂载包含完整隐藏测试列表的 cases.json；
+    - 通过 ContainerSingleCaseEnvelope (extra="forbid") 仅写入当前单条用例的 input，
+      不包含 case_id、name、expected 及任何其他测试用例输入。
     """
     safe_name = _validate_safe_filename(filename)
     runtime_root = (runtime_dir or get_runtime_dir()).resolve()
@@ -163,44 +165,39 @@ def _safe_prepare_files(
     work_dir = (run_dir / "workspace").resolve()
     input_dir = (run_dir / "input").resolve()
     src_file = (work_dir / safe_name).resolve()
-    cases_file = (input_dir / "cases.json").resolve()
+    case_file = (input_dir / "case.json").resolve()
 
     if (
         not run_dir.is_relative_to(runtime_root)
         or not work_dir.is_relative_to(run_dir)
         or not src_file.is_relative_to(work_dir)
         or src_file.parent != work_dir
-        or not cases_file.is_relative_to(run_dir)
+        or not case_file.is_relative_to(run_dir)
     ):
         raise PathTraversalError("ERR_PATH_TRAVERSAL: 临时挂载文件路径越界")
 
     work_dir.mkdir(parents=True, exist_ok=True)
     input_dir.mkdir(parents=True, exist_ok=True)
 
-    # 关键物理防作弊：通过 StrippedCaseInput (extra="forbid") 彻底剥离 expected 真值
-    stripped_inputs = [
-        StrippedCaseInput(case_id=c.case_id, input=c.input)
-        for c in active_cases
-    ]
-    envelope = ContainerInputEnvelope(
+    envelope = ContainerSingleCaseEnvelope(
         language=language,
         entry_name=entry_name,
-        inputs=stripped_inputs,
+        input=case.input,
     )
 
     normalized_source = _normalize_newlines(source_code)
     with open(src_file, "w", encoding="utf-8", newline="\n") as src_fh:
         src_fh.write(normalized_source)
 
-    with open(cases_file, "w", encoding="utf-8", newline="\n") as cases_fh:
-        cases_fh.write(envelope.model_dump_json())
+    with open(case_file, "w", encoding="utf-8", newline="\n") as case_fh:
+        case_fh.write(envelope.model_dump_json())
 
     # 确保非特权容器用户 1000:1000 对宿主机只读挂载文件具备可读权限
     with contextlib.suppress(OSError):
         os.chmod(src_file, 0o644)
-        os.chmod(cases_file, 0o644)
+        os.chmod(case_file, 0o644)
 
-    return run_id, run_dir, src_file, cases_file
+    return run_id, run_dir, src_file, case_file
 
 
 def build_hardened_container_kwargs(
@@ -576,177 +573,88 @@ def _build_aborted_result(
     )
 
 
-def _evaluate_and_redact_on_host(
-    active_cases: Sequence[SandboxTestCaseSpec],
-    raw_exec: RawContainerExecResult,
+def _build_case_execution_result(
+    *,
+    case: SandboxTestCaseSpec,
+    passed: bool,
+    actual_val: Any,
+    err_msg: str | None,
+    err_line: int | None,
     language: ProgrammingLanguage,
-) -> SandboxRunResult:
-    """在宿主机内存解析哨兵结果、执行外置断言，并对所有隐藏用例强制脱敏。"""
-    match = _SENTINEL_RE.search(raw_exec.stdout)
-    if not match:
-        err_msg = (
-            raw_exec.stderr.strip()
-            or "沙箱执行器未返回合法哨兵输出（可能进程异常终止）"
+) -> CaseExecutionResult:
+    """按公私可见性构造单条用例执行结果（隐藏用例强制三重脱敏）。"""
+    if case.is_public:
+        display_actual = (
+            _normalize_clike_output(actual_val)
+            if (language in ("c", "cpp") and actual_val is not None)
+            else actual_val
         )
-        return _build_aborted_result(
-            active_cases=active_cases,
-            status="runtime_error",
-            exit_code=raw_exec.exit_code if raw_exec.exit_code != 0 else 1,
-            duration_ms=raw_exec.duration_ms,
-            stderr_msg=err_msg,
+        return CaseExecutionResult(
+            case_id=case.case_id,
+            is_public=True,
+            passed=passed,
+            input=case.input,
+            expected=case.expected,
+            actual=display_actual if err_msg is None else None,
+            error=err_msg,
+            error_line=err_line,
         )
-
-    envelope: dict[str, Any] = json.loads(match.group(1))
-    env_status = str(envelope.get("status", "ok"))
-
-    if env_status == "compile_error":
-        comp_err = str(
-            envelope.get("compile_stderr") or envelope.get("student_stderr") or "编译失败"
-        )
-        comp_code = int(envelope.get("exit_code", 1)) or 1
-        return _build_aborted_result(
-            active_cases=active_cases,
-            status="compile_error",
-            exit_code=comp_code,
-            duration_ms=raw_exec.duration_ms,
-            stderr_msg=comp_err,
-        )
-
-    if env_status == "oom":
-        return _build_aborted_result(
-            active_cases=active_cases,
-            status="oom",
-            exit_code=137,
-            duration_ms=raw_exec.duration_ms,
-            stderr_msg="触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归",
-        )
-
-    load_error: str | None = envelope.get("load_error")
-    load_error_line: int | None = envelope.get("load_error_line")
-    raw_case_map: dict[str, dict[str, Any]] = envelope.get("results", {})
-
-    public_stdout_parts: list[str] = []
-    public_stderr_parts: list[str] = []
-
-    top_out = str(envelope.get("student_stdout") or "")
-    top_err = str(envelope.get("student_stderr") or "")
-    if top_out:
-        public_stdout_parts.append(top_out)
-    if top_err:
-        public_stderr_parts.append(top_err)
-    if raw_exec.stderr.strip():
-        public_stderr_parts.append(raw_exec.stderr.strip())
-
-    case_results: list[CaseExecutionResult] = []
-    passed_count = 0
-    pub_passed = 0
-    pub_total = 0
-    hid_passed = 0
-    hid_total = 0
-    any_runtime_error = load_error is not None
-
-    for case in active_cases:
-        is_pub = bool(case.is_public)
-        rec = raw_case_map.get(case.case_id)
-
-        if load_error is not None:
-            actual_val = None
-            err_msg: str | None = load_error
-            err_line = load_error_line
-            passed = False
-        elif rec is None:
-            actual_val = None
-            err_msg = "未获取到该用例运行结果"
-            err_line = None
-            passed = False
-            any_runtime_error = True
-        else:
-            actual_val = rec.get("output")
-            err_msg = rec.get("error")
-            err_line = rec.get("line")
-            if is_pub:
-                c_out = str(rec.get("stdout") or "")
-                c_err = str(rec.get("stderr") or "")
-                if c_out:
-                    public_stdout_parts.append(c_out)
-                if c_err:
-                    public_stderr_parts.append(c_err)
-
-            if err_msg is not None:
-                passed = False
-                any_runtime_error = True
-            else:
-                passed = _outputs_equal(actual_val, case.expected, language=language)
-
-        if passed:
-            passed_count += 1
-        if is_pub:
-            pub_total += 1
-            if passed:
-                pub_passed += 1
-        else:
-            hid_total += 1
-            if passed:
-                hid_passed += 1
-
-        if is_pub:
-            display_actual = (
-                _normalize_clike_output(actual_val)
-                if (language in ("c", "cpp") and actual_val is not None)
-                else actual_val
-            )
-            case_results.append(
-                CaseExecutionResult(
-                    case_id=case.case_id,
-                    is_public=True,
-                    passed=passed,
-                    input=case.input,
-                    expected=case.expected,
-                    actual=display_actual if err_msg is None else None,
-                    error=err_msg,
-                    error_line=err_line,
-                )
-            )
-        else:
-            # 隐藏用例强制三重脱敏：input / expected / actual 一律置为 [HIDDEN_CASE_REDACTED]
-            case_results.append(
-                CaseExecutionResult(
-                    case_id=case.case_id,
-                    is_public=False,
-                    passed=passed,
-                    input=HIDDEN_CASE_REDACTED,
-                    expected=HIDDEN_CASE_REDACTED,
-                    actual=HIDDEN_CASE_REDACTED,
-                    error=_redact_hidden_error(err_msg, case),
-                    error_line=err_line,
-                )
-            )
-
-    total_count = len(active_cases)
-    pass_rate = round(passed_count / total_count, 4) if total_count > 0 else 0.0
-    final_status: SandboxStatus = (
-        "runtime_error" if (any_runtime_error or raw_exec.exit_code != 0) else "ok"
+    return CaseExecutionResult(
+        case_id=case.case_id,
+        is_public=False,
+        passed=passed,
+        input=HIDDEN_CASE_REDACTED,
+        expected=HIDDEN_CASE_REDACTED,
+        actual=HIDDEN_CASE_REDACTED,
+        error=_redact_hidden_error(err_msg, case),
+        error_line=err_line,
     )
 
-    agg_stdout = "\n".join(p for p in public_stdout_parts if p)[:MAX_OUTPUT_CHARS]
-    agg_stderr = "\n".join(p for p in public_stderr_parts if p)[:MAX_OUTPUT_CHARS]
 
-    return SandboxRunResult(
-        ok=(final_status == "ok"),
-        status=final_status,
-        exit_code=raw_exec.exit_code,
-        duration_ms=raw_exec.duration_ms,
-        passed_count=passed_count,
-        total_count=total_count,
-        pass_rate=pass_rate,
-        public_passed=pub_passed,
-        public_total=pub_total,
-        hidden_passed=hid_passed,
-        hidden_total=hid_total,
-        stdout=agg_stdout,
-        stderr=agg_stderr,
-        case_results=case_results,
+async def _run_single_case_in_isolated_container(
+    *,
+    source_code: str,
+    filename: str,
+    case: SandboxTestCaseSpec,
+    language: ProgrammingLanguage,
+    entry_name: str | None,
+    timeout_sec: float,
+) -> RawContainerExecResult:
+    """为单条测试用例启动独立加固容器，仅挂载当前单条用例输入 /runner_input/case.json。"""
+    run_id, run_dir, src_file, case_file = _safe_prepare_single_case_files(
+        source_code=source_code,
+        filename=filename,
+        case=case,
+        language=language,
+        entry_name=entry_name,
     )
+    try:
+        safe_name = src_file.name
+        volumes = {
+            str(src_file.resolve()): {
+                "bind": f"/workspace/{safe_name}",
+                "mode": "ro",
+            },
+            str(case_file.resolve()): {
+                "bind": "/runner_input/case.json",
+                "mode": "ro",
+            },
+        }
+        command = [
+            "python3",
+            "/runner/exec_runner.py",
+            f"/workspace/{safe_name}",
+            "/runner_input/case.json",
+        ]
+        return await execute_in_hardened_container(
+            command=command,
+            volumes=volumes,
+            language=language,
+            timeout_sec=timeout_sec,
+            run_id=run_id,
+        )
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
 
 
 async def run_tests_in_sandbox(
@@ -758,92 +666,297 @@ async def run_tests_in_sandbox(
     public_only: bool = False,
     timeout_sec: int | float = 5,
 ) -> SandboxRunResult:
-    """在单容器加固 Docker 沙箱中执行测试集，并在宿主机内存中完成外置断言与隐藏用例脱敏。"""
+    """按单用例隔离容器边界执行测试集，并在宿主机内存中完成外置断言与隐藏用例脱敏。
+
+    每条用例运行在独立容器实例中，仅可接触当前单条用例必需的纯输入，
+    杜绝通过 /runner_input/cases.json、进程内存、全局变量或 /tmp 跨用例窥探其他隐藏输入。
+    """
+    validate_safe_filename(filename)
     normalized_cases = _normalize_test_cases(test_cases)
     active_cases = [c for c in normalized_cases if c.is_public] if public_only else normalized_cases
     entry_name = _extract_entry_name(language, entry_signature)
 
-    run_id, run_dir, src_file, cases_file = _safe_prepare_files(
-        source_code=source_code,
-        filename=filename,
-        active_cases=active_cases,
-        language=language,
-        entry_name=entry_name,
-    )
-
-    try:
-        if not active_cases:
-            return SandboxRunResult(
-                ok=True,
-                status="ok",
-                exit_code=0,
-                duration_ms=0,
-                passed_count=0,
-                total_count=0,
-                pass_rate=0.0,
-                public_passed=0,
-                public_total=0,
-                hidden_passed=0,
-                hidden_total=0,
-                stdout="",
-                stderr="",
-                case_results=[],
-            )
-
-        safe_name = src_file.name
-        volumes = {
-            str(src_file.resolve()): {
-                "bind": f"/workspace/{safe_name}",
-                "mode": "ro",
-            },
-            str(cases_file.resolve()): {
-                "bind": "/runner_input/cases.json",
-                "mode": "ro",
-            },
-        }
-        command = [
-            "python3",
-            "/runner/exec_runner.py",
-            f"/workspace/{safe_name}",
-            "/runner_input/cases.json",
-        ]
-
-        raw_res = await execute_in_hardened_container(
-            command=command,
-            volumes=volumes,
-            language=language,
-            timeout_sec=float(timeout_sec),
-            run_id=run_id,
+    if not active_cases:
+        return SandboxRunResult(
+            ok=True,
+            status="ok",
+            exit_code=0,
+            duration_ms=0,
+            passed_count=0,
+            total_count=0,
+            pass_rate=0.0,
+            public_passed=0,
+            public_total=0,
+            hidden_passed=0,
+            hidden_total=0,
+            stdout="",
+            stderr="",
+            case_results=[],
         )
 
+    case_results: list[CaseExecutionResult] = []
+    public_stdout_parts: list[str] = []
+    public_stderr_parts: list[str] = []
+    passed_count = 0
+    pub_passed = 0
+    pub_total = 0
+    hid_passed = 0
+    hid_total = 0
+    total_duration_ms = 0
+    final_exit_code = 0
+    overall_status: SandboxStatus = "ok"
+
+    for idx, case in enumerate(active_cases):
+        raw_res = await _run_single_case_in_isolated_container(
+            source_code=source_code,
+            filename=filename,
+            case=case,
+            language=language,
+            entry_name=entry_name,
+            timeout_sec=float(timeout_sec),
+        )
+        total_duration_ms += raw_res.duration_ms
+
         if raw_res.timed_out:
-            return _build_aborted_result(
-                active_cases=active_cases,
-                status="timeout",
-                exit_code=-1,
-                duration_ms=raw_res.duration_ms,
-                stderr_msg=raw_res.stderr,
-            )
+            overall_status = "timeout"
+            final_exit_code = -1
+            if idx == 0:
+                return _build_aborted_result(
+                    active_cases=active_cases,
+                    status="timeout",
+                    exit_code=-1,
+                    duration_ms=total_duration_ms,
+                    stderr_msg=raw_res.stderr,
+                )
+            for rem in active_cases[idx:]:
+                if rem.is_public:
+                    pub_total += 1
+                    public_stderr_parts.append(raw_res.stderr)
+                else:
+                    hid_total += 1
+                case_results.append(
+                    _build_case_execution_result(
+                        case=rem,
+                        passed=False,
+                        actual_val=None,
+                        err_msg=raw_res.stderr[:500],
+                        err_line=None,
+                        language=language,
+                    )
+                )
+            break
 
         if raw_res.oom_killed:
             oom_msg = (
                 "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
             )
+            overall_status = "oom"
+            final_exit_code = 137
+            if idx == 0:
+                return _build_aborted_result(
+                    active_cases=active_cases,
+                    status="oom",
+                    exit_code=137,
+                    duration_ms=total_duration_ms,
+                    stderr_msg=oom_msg,
+                )
+            for rem in active_cases[idx:]:
+                if rem.is_public:
+                    pub_total += 1
+                    public_stderr_parts.append(oom_msg)
+                else:
+                    hid_total += 1
+                case_results.append(
+                    _build_case_execution_result(
+                        case=rem,
+                        passed=False,
+                        actual_val=None,
+                        err_msg=oom_msg,
+                        err_line=None,
+                        language=language,
+                    )
+                )
+            break
+
+        match = _SENTINEL_RE.search(raw_res.stdout)
+        if not match:
+            err_msg = (
+                raw_res.stderr.strip()
+                or "沙箱执行器未返回合法哨兵输出（可能进程异常终止）"
+            )
+            if overall_status == "ok":
+                overall_status = "runtime_error"
+            if final_exit_code == 0:
+                final_exit_code = raw_res.exit_code if raw_res.exit_code != 0 else 1
+            if case.is_public:
+                pub_total += 1
+                public_stderr_parts.append(err_msg)
+            else:
+                hid_total += 1
+            case_results.append(
+                _build_case_execution_result(
+                    case=case,
+                    passed=False,
+                    actual_val=None,
+                    err_msg=err_msg[:500],
+                    err_line=None,
+                    language=language,
+                )
+            )
+            continue
+
+        envelope: dict[str, Any] = json.loads(match.group(1))
+        env_status = str(envelope.get("status", "ok"))
+
+        if env_status == "compile_error":
+            comp_err = str(
+                envelope.get("compile_stderr") or envelope.get("student_stderr") or "编译失败"
+            )
+            comp_code = int(envelope.get("exit_code", 1)) or 1
             return _build_aborted_result(
                 active_cases=active_cases,
-                status="oom",
-                exit_code=137,
-                duration_ms=raw_res.duration_ms,
-                stderr_msg=oom_msg,
+                status="compile_error",
+                exit_code=comp_code,
+                duration_ms=total_duration_ms,
+                stderr_msg=comp_err,
             )
 
-        return _evaluate_and_redact_on_host(
-            active_cases=active_cases,
-            raw_exec=raw_res,
-            language=language,
+        if env_status == "oom":
+            oom_msg = (
+                "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
+            )
+            overall_status = "oom"
+            final_exit_code = 137
+            if idx == 0:
+                return _build_aborted_result(
+                    active_cases=active_cases,
+                    status="oom",
+                    exit_code=137,
+                    duration_ms=total_duration_ms,
+                    stderr_msg=oom_msg,
+                )
+            for rem in active_cases[idx:]:
+                if rem.is_public:
+                    pub_total += 1
+                    public_stderr_parts.append(oom_msg)
+                else:
+                    hid_total += 1
+                case_results.append(
+                    _build_case_execution_result(
+                        case=rem,
+                        passed=False,
+                        actual_val=None,
+                        err_msg=oom_msg,
+                        err_line=None,
+                        language=language,
+                    )
+                )
+            break
+
+        load_error: str | None = envelope.get("load_error")
+        load_error_line: int | None = envelope.get("load_error_line")
+        if load_error is not None:
+            overall_status = "runtime_error"
+            final_exit_code = raw_res.exit_code if raw_res.exit_code != 0 else 1
+            top_out = str(envelope.get("student_stdout") or "")
+            top_err = str(envelope.get("student_stderr") or load_error)
+            if top_out and case.is_public:
+                public_stdout_parts.append(top_out)
+            if top_err and case.is_public:
+                public_stderr_parts.append(top_err)
+            for rem in active_cases[idx:]:
+                if rem.is_public:
+                    pub_total += 1
+                else:
+                    hid_total += 1
+                case_results.append(
+                    _build_case_execution_result(
+                        case=rem,
+                        passed=False,
+                        actual_val=None,
+                        err_msg=load_error,
+                        err_line=load_error_line,
+                        language=language,
+                    )
+                )
+            break
+
+        rec = envelope.get("result")
+        if not isinstance(rec, dict):
+            actual_val = None
+            err_msg = "未获取到该用例运行结果"
+            err_line = None
+            passed = False
+            if overall_status == "ok":
+                overall_status = "runtime_error"
+        else:
+            actual_val = rec.get("output")
+            err_msg = rec.get("error")
+            err_line = rec.get("line")
+            if case.is_public:
+                top_out = str(envelope.get("student_stdout") or "")
+                top_err = str(envelope.get("student_stderr") or "")
+                c_out = str(rec.get("stdout") or "")
+                c_err = str(rec.get("stderr") or "")
+                for chunk in (top_out, c_out):
+                    if chunk:
+                        public_stdout_parts.append(chunk)
+                for chunk in (top_err, c_err, raw_res.stderr.strip()):
+                    if chunk:
+                        public_stderr_parts.append(chunk)
+
+            if err_msg is not None:
+                passed = False
+                if overall_status == "ok":
+                    overall_status = "runtime_error"
+                if final_exit_code == 0 and raw_res.exit_code != 0:
+                    final_exit_code = raw_res.exit_code
+            else:
+                passed = _outputs_equal(actual_val, case.expected, language=language)
+
+        if passed:
+            passed_count += 1
+        if case.is_public:
+            pub_total += 1
+            if passed:
+                pub_passed += 1
+        else:
+            hid_total += 1
+            if passed:
+                hid_passed += 1
+
+        case_results.append(
+            _build_case_execution_result(
+                case=case,
+                passed=passed,
+                actual_val=actual_val,
+                err_msg=err_msg,
+                err_line=err_line,
+                language=language,
+            )
         )
-    finally:
-        shutil.rmtree(run_dir, ignore_errors=True)
+
+    total_count = len(active_cases)
+    pass_rate = round(passed_count / total_count, 4) if total_count > 0 else 0.0
+    agg_stdout = "\n".join(p for p in public_stdout_parts if p)[:MAX_OUTPUT_CHARS]
+    agg_stderr = "\n".join(p for p in public_stderr_parts if p)[:MAX_OUTPUT_CHARS]
+
+    return SandboxRunResult(
+        ok=(overall_status == "ok"),
+        status=overall_status,
+        exit_code=final_exit_code,
+        duration_ms=total_duration_ms,
+        passed_count=passed_count,
+        total_count=total_count,
+        pass_rate=pass_rate,
+        public_passed=pub_passed,
+        public_total=pub_total,
+        hidden_passed=hid_passed,
+        hidden_total=hid_total,
+        stdout=agg_stdout,
+        stderr=agg_stderr,
+        case_results=case_results,
+    )
 
 
 def _parse_docker_created_utc(created_raw: str) -> datetime | None:

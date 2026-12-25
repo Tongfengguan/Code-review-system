@@ -62,12 +62,16 @@ from review_engine.schemas import (
     PipelineStepName,
     PolicyLevel,
     ProgrammingLanguage,
+    PublicCaseExecutionResult,
     ReviewContext,
     RubricDimensionSpec,
     SandboxRunResult,
     SandboxTestCaseSpec,
     StageEvent,
     StageEventType,
+    StudentSandboxSummary,
+    build_student_sandbox_summary,
+    compute_hidden_test_status,
 )
 from review_engine.static_analyzer import analyze_static
 
@@ -186,6 +190,160 @@ def _parse_rubric_specs(raw_rubric: list[dict[str, Any]] | None) -> list[RubricD
         else RubricDimensionSpec.model_validate(item)
         for item in (raw_rubric or [])
     ]
+
+
+def _collect_hidden_tokens(test_cases: list[SandboxTestCaseSpec]) -> tuple[list[str], list[str]]:
+    """提取隐藏用例 case_id 与名称列表，用于学生端 SSE 二次纵深脱敏。"""
+    hidden_ids: list[str] = []
+    hidden_names: list[str] = []
+    for tc in test_cases:
+        if not tc.is_public:
+            cid = str(tc.case_id or "").strip()
+            if cid:
+                hidden_ids.append(cid)
+            cname = str(tc.name or "").strip()
+            if cname and len(cname) >= 2:
+                hidden_names.append(cname)
+    hidden_ids.sort(key=len, reverse=True)
+    hidden_names.sort(key=len, reverse=True)
+    return hidden_ids, hidden_names
+
+
+def _scrub_student_text(text: str, hidden_ids: list[str], hidden_names: list[str]) -> str:
+    if not text or (not hidden_ids and not hidden_names):
+        return text
+    cleaned = text
+    for cid in hidden_ids:
+        cleaned = cleaned.replace(f"sandbox:{cid}", "sandbox:hidden_boundary")
+        cleaned = cleaned.replace(cid, "隐藏边界用例")
+    for cname in hidden_names:
+        cleaned = cleaned.replace(cname, "隐藏边界用例")
+    return cleaned
+
+
+def _project_tests_payload_for_student(
+    raw_tests: Any,
+    test_cases: list[SandboxTestCaseSpec],
+) -> dict[str, Any] | None:
+    """将 tests 载荷强制收敛为 StudentSandboxSummary（零隐藏明细与全量通过率）。"""
+    if raw_tests is None:
+        return None
+    if isinstance(raw_tests, SandboxRunResult):
+        return build_student_sandbox_summary(raw_tests).model_dump(mode="json")
+    if isinstance(raw_tests, StudentSandboxSummary):
+        return raw_tests.model_dump(mode="json")
+    if not isinstance(raw_tests, dict):
+        return None
+
+    hidden_id_set = {str(tc.case_id) for tc in test_cases if not tc.is_public}
+    configured_hidden_total = len(hidden_id_set)
+
+    # 若已经是 StudentSandboxSummary 结构，仍做隐藏 ID 过滤校验
+    raw_cases = raw_tests.get("public_case_results")
+    if raw_cases is None:
+        raw_cases = raw_tests.get("case_results")
+
+    public_case_results: list[PublicCaseExecutionResult] = []
+    if isinstance(raw_cases, list):
+        for cr in raw_cases:
+            if not isinstance(cr, dict):
+                continue
+            cid = str(cr.get("case_id", ""))
+            is_pub = bool(cr.get("is_public", True)) and (cid not in hidden_id_set)
+            if not is_pub:
+                continue
+            public_case_results.append(
+                PublicCaseExecutionResult(
+                    case_id=cid,
+                    is_public=True,
+                    passed=bool(cr.get("passed", False)),
+                    input=cr.get("input"),
+                    expected=cr.get("expected"),
+                    actual=cr.get("actual"),
+                    error=cr.get("error"),
+                    error_line=cr.get("error_line"),
+                )
+            )
+
+    raw_hidden_status = raw_tests.get("hidden_test_status")
+    if raw_hidden_status in ("not_configured", "not_evaluated", "all_passed", "not_all_passed"):
+        hidden_status = raw_hidden_status
+    else:
+        hid_passed = int(raw_tests.get("hidden_passed", 0) or 0)
+        hid_total = int(raw_tests.get("hidden_total", configured_hidden_total) or 0)
+        hidden_status = compute_hidden_test_status(hid_passed, hid_total, evaluated=True)
+
+    summary = StudentSandboxSummary(
+        ok=bool(raw_tests.get("ok", False)),
+        status=raw_tests.get("status", "runtime_error"),
+        duration_ms=max(0, int(raw_tests.get("duration_ms", 0) or 0)),
+        public_passed=max(
+            0,
+            int(
+                raw_tests.get(
+                    "public_passed",
+                    sum(1 for c in public_case_results if c.passed),
+                )
+                or 0
+            ),
+        ),
+        public_total=max(
+            0,
+            int(raw_tests.get("public_total", len(public_case_results)) or 0),
+        ),
+        hidden_test_status=hidden_status,
+        stdout=str(raw_tests.get("stdout") or ""),
+        stderr=str(raw_tests.get("stderr") or ""),
+        public_case_results=public_case_results,
+    )
+    return summary.model_dump(mode="json")
+
+
+def _sanitize_sse_event_payload_for_student(
+    ev: StageEvent,
+    test_cases: list[SandboxTestCaseSpec],
+) -> dict[str, Any]:
+    """学生端 POST-SSE 出口纵深脱敏：确保任何事件帧均不含隐藏用例标识、逐条结果或全量计数。"""
+    payload = dict(ev.payload or {})
+    hidden_ids, hidden_names = _collect_hidden_tokens(test_cases)
+
+    if ev.event_type == "tool_result":
+        return {
+            "static": payload.get("static"),
+            "tests": _project_tests_payload_for_student(payload.get("tests"), test_cases),
+        }
+
+    if ev.event_type == "annotation" and isinstance(payload.get("annotation"), dict):
+        ann = dict(payload["annotation"])
+        for field in ("evidence_source", "title", "diagnosis", "socratic_hint"):
+            if isinstance(ann.get(field), str):
+                ann[field] = _scrub_student_text(ann[field], hidden_ids, hidden_names)
+        payload["annotation"] = ann
+        return payload
+
+    if ev.event_type == "summary_chunk" and isinstance(payload.get("chunk"), str):
+        payload["chunk"] = _scrub_student_text(payload["chunk"], hidden_ids, hidden_names)
+        return payload
+
+    if ev.event_type == "guardrail":
+        if isinstance(payload.get("reason"), str):
+            payload["reason"] = _scrub_student_text(payload["reason"], hidden_ids, hidden_names)
+        if isinstance(payload.get("violations"), list):
+            payload["violations"] = [
+                {
+                    **v,
+                    "matched_excerpt": "",
+                    "reason": _scrub_student_text(
+                        str(v.get("reason", "")), hidden_ids, hidden_names
+                    ),
+                }
+                if isinstance(v, dict)
+                else v
+                for v in payload["violations"]
+            ]
+        return payload
+
+    return payload
 
 
 def encode_sse_frame(
@@ -528,6 +686,21 @@ async def finalize_submission_review_tx2(
             f"({prepared.ai_pass_threshold:.1f})，请根据行级启发引导修改后重新提交"
         )
 
+    hidden_status = compute_hidden_test_status(
+        hid_passed,
+        hid_total,
+        evaluated=(tests_res is not None),
+    )
+    hidden_ids, hidden_names = _collect_hidden_tokens(prepared.review_context.test_cases)
+    student_rubric_scores = [
+        item.model_copy(
+            update={
+                "rationale": _scrub_student_text(item.rationale, hidden_ids, hidden_names)[:400]
+            }
+        )
+        for item in report.rubric_scores
+    ]
+
     return SSEDonePayload(
         submission_id=prepared.submission_id,
         version_no=prepared.version_no,
@@ -535,8 +708,10 @@ async def finalize_submission_review_tx2(
         overall_score=float(report.overall_score),
         ai_pass_threshold=float(prepared.ai_pass_threshold),
         passed_ai_gate=effective_passed_ai_gate,
-        pass_rate=float(report.pass_rate),
-        rubric_scores=report.rubric_scores,
+        public_passed=pub_passed,
+        public_total=pub_total,
+        hidden_test_status=hidden_status,
+        rubric_scores=student_rubric_scores,
         short_circuited=bool(report.short_circuited),
         signature_gated=bool(report.signature_gated),
         is_degraded=bool(report.is_degraded),
@@ -650,11 +825,15 @@ async def stream_submission_review_events(
 
             current_step = ev.step_name
             seq += 1
+            student_safe_payload = _sanitize_sse_event_payload_for_student(
+                ev,
+                prepared.review_context.test_cases,
+            )
             yield encode_sse_frame(
                 seq=seq,
                 event_type=ev.event_type,
                 step_name=ev.step_name,
-                payload=ev.payload,
+                payload=student_safe_payload,
                 duration_ms=ev.duration_ms,
                 timestamp=ev.timestamp,
             )

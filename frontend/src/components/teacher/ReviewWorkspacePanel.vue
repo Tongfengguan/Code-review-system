@@ -6,13 +6,13 @@ import type {
   AnnotationSeverity,
   AssignmentLanguage,
   CaseExecutionResult,
-  ReviewReportDetailResponse,
   SandboxRunResult,
   StaticAnalysisResult,
   SubmissionStatus,
   TeacherAssignmentDetailResponse,
   TeacherQueueItemDTO,
   TeacherReviewDecisionRequest,
+  TeacherReviewReportDetailResponse,
 } from "@/types/api";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
 import {
@@ -28,7 +28,7 @@ import { renderSafeMarkdown } from "@/utils/markdown";
 const props = withDefaults(
   defineProps<{
     queueItem: TeacherQueueItemDTO | null;
-    report: ReviewReportDetailResponse | null;
+    report: TeacherReviewReportDetailResponse | null;
     assignmentDetail?: TeacherAssignmentDetailResponse | null;
     loadingReport?: boolean;
     reportError?: string;

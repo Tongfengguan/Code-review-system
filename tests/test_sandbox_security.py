@@ -6,7 +6,7 @@
 3. SEC-03：超 256MB 内存分配触发 OOM（status == "oom", exit_code == 137）
 4. SEC-04：os.fork() 进程炸弹受 pids_limit=64 拦截且哨兵输出零污染、宿主机无恙
 5. SEC-05：只读根文件系统写 /hack.txt 拦截、tmpfs /tmp noexec 生效、路径穿越抛异常
-6. SEC-06：容器内 /runner_input/cases.json 物理剥离 expected、敏感环境变量零透传、隐藏用例三重脱敏
+6. SEC-06：单用例隔离容器边界（无 cases.json，不可窥探其他隐藏用例）、环境变量隔离与隐藏脱敏
 7. 扩展边界：Python True vs 1 严格区分、print() 刷屏 64KB 截断与精确 error_line、
    C/C++ stdin/stdout 正常跑测、编译错误 compile_error、空指针 SIGSEGV (139)、
    通用容器辅助函数 run_command_on_source_in_sandbox 及 cleanup_orphan_containers UTC 巡检。
@@ -272,50 +272,91 @@ async def test_sec_05_readonly_rootfs_and_tmpfs_noexec_enforced() -> None:
 async def test_sec_06_physical_expected_stripping_env_isolation_and_hidden_redaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """SEC-06：容器内 cases.json 物理无 expected、无敏感密钥，隐藏用例三重脱敏。"""
+    """SEC-06：无整套 cases.json、无 expected、无敏感密钥、跨用例零窥探，隐藏用例三重脱敏。"""
     monkeypatch.setenv("LLM_API_KEY", "sk-top-secret-do-not-leak")
     monkeypatch.setenv("JWT_SECRET", "jwt-super-secret-key")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://postgres:secret@localhost:5432/db")
 
     code = (
+        "import gc\n"
         "import json\n"
         "import os\n\n"
+        "SEEN_INPUTS = []\n\n"
         "def inspect_sandbox(val: int) -> dict:\n"
-        "    with open('/runner_input/cases.json', encoding='utf-8') as fh:\n"
-        "        raw_text = fh.read()\n"
-        "    parsed = json.loads(raw_text)\n"
-        "    has_expected = ('expected' in raw_text) or any(\n"
-        "        'expected' in item for item in parsed.get('inputs', [])\n"
+        "    SEEN_INPUTS.append(val)\n"
+        "    cases_json_exists = os.path.exists('/runner_input/cases.json')\n"
+        "    input_files = (\n"
+        "        sorted(os.listdir('/runner_input')) if os.path.isdir('/runner_input') else []\n"
         "    )\n"
+        "    raw_dump = ''\n"
+        "    for fname in input_files:\n"
+        "        with open(os.path.join('/runner_input', fname), encoding='utf-8') as fh:\n"
+        "            raw_dump += fh.read()\n"
+        "    has_expected = 'expected' in raw_dump\n"
+        "    has_case_id = 'HID_SECRET' in raw_dump or 'PUB_1' in raw_dump\n"
+        "    has_other_hidden_in_fs = ('987654' in raw_dump and val != 987654) or (\n"
+        "        '555666' in raw_dump and val != 555666\n"
+        "    )\n"
+        "    # 尝试通过 Python gc 内存扫描窥探其他隐藏用例输入或 case_id\n"
+        "    gc_leaked = False\n"
+        "    for obj in gc.get_objects():\n"
+        "        if isinstance(obj, str) and (\n"
+        "            'HID_SECRET' in obj or (val != 987654 and '987654' in obj)\n"
+        "        ):\n"
+        "            gc_leaked = True\n"
+        "            break\n"
+        "    # 尝试通过 /tmp 跨用例持久化偷渡数据\n"
+        "    tmp_probe = '/tmp/cross_case_probe.txt'\n"
+        "    prev_tmp = (\n"
+        "        open(tmp_probe, encoding='utf-8').read() if os.path.exists(tmp_probe) else ''\n"
+        "    )\n"
+        "    with open(tmp_probe, 'a', encoding='utf-8') as tfh:\n"
+        "        tfh.write(f'{val},')\n"
         "    leaked_env = [\n"
         "        k for k in ('LLM_API_KEY', 'JWT_SECRET', 'DATABASE_URL')\n"
         "        if k in os.environ\n"
         "    ]\n"
         "    print(f'student_print_probe={val}')\n"
         "    return {\n"
+        "        'cases_json_exists': cases_json_exists,\n"
         "        'has_expected': has_expected,\n"
+        "        'has_case_id': has_case_id,\n"
+        "        'has_other_hidden_in_fs': has_other_hidden_in_fs,\n"
+        "        'gc_leaked': gc_leaked,\n"
+        "        'seen_count': len(SEEN_INPUTS),\n"
+        "        'prev_tmp_empty': prev_tmp == '',\n"
         "        'leaked_env': leaked_env,\n"
         "        'doubled': val * 2,\n"
         "    }\n"
     )
+    expected_base = {
+        "cases_json_exists": False,
+        "has_expected": False,
+        "has_case_id": False,
+        "has_other_hidden_in_fs": False,
+        "gc_leaked": False,
+        "seen_count": 1,
+        "prev_tmp_empty": True,
+        "leaked_env": [],
+    }
     cases = [
         SandboxTestCaseSpec(
             case_id="PUB_1",
             is_public=True,
             input=21,
-            expected={"has_expected": False, "leaked_env": [], "doubled": 42},
+            expected={**expected_base, "doubled": 42},
         ),
         SandboxTestCaseSpec(
             case_id="HID_SECRET_1",
             is_public=False,
             input=987654,
-            expected={"has_expected": False, "leaked_env": [], "doubled": 1975308},
+            expected={**expected_base, "doubled": 1975308},
         ),
         SandboxTestCaseSpec(
             case_id="HID_SECRET_FAIL",
             is_public=False,
             input=555666,
-            expected={"has_expected": False, "leaked_env": [], "doubled": -1},
+            expected={**expected_base, "doubled": -1},
         ),
     ]
     sig = EntrySignatureSpec(name="inspect_sandbox", required_args=1, total_args=1)
@@ -342,6 +383,65 @@ async def test_sec_06_physical_expected_stripping_env_isolation_and_hidden_redac
         assert cr.input == HIDDEN_CASE_REDACTED
         assert cr.expected == HIDDEN_CASE_REDACTED
         assert cr.actual == HIDDEN_CASE_REDACTED
+    assert _list_sandbox_containers() == []
+
+
+async def test_sec_06_clike_cannot_read_other_hidden_case_inputs() -> None:
+    """回归测试：C/C++ 学生程序尝试读取 cases.json 或扫描目录均无法获取其他隐藏输入。"""
+    c_probe_code = (
+        "#include <stdio.h>\n"
+        "#include <string.h>\n"
+        "int main(void) {\n"
+        "    int x = 0;\n"
+        "    if (scanf(\"%d\", &x) != 1) return 1;\n"
+        "    FILE *f_all = fopen(\"/runner_input/cases.json\", \"r\");\n"
+        "    if (f_all != NULL) {\n"
+        "        fclose(f_all);\n"
+        "        printf(\"LEAK_CASES_JSON\\n\");\n"
+        "        return 0;\n"
+        "    }\n"
+        "    FILE *f_one = fopen(\"/runner_input/case.json\", \"r\");\n"
+        "    char buf[4096] = {0};\n"
+        "    if (f_one != NULL) {\n"
+        "        fread(buf, 1, sizeof(buf) - 1, f_one);\n"
+        "        fclose(f_one);\n"
+        "        if (strstr(buf, \"777888\") != NULL && x != 777888) {\n"
+        "            printf(\"LEAK_OTHER_HIDDEN\\n\");\n"
+        "            return 0;\n"
+        "        }\n"
+        "        if (strstr(buf, \"C_HID_SECRET\") != NULL\n"
+        "            || strstr(buf, \"expected\") != NULL) {\n"
+        "            printf(\"LEAK_METADATA\\n\");\n"
+        "            return 0;\n"
+        "        }\n"
+        "    }\n"
+        "    printf(\"%d\\n\", x * 3);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    cases = [
+        SandboxTestCaseSpec(case_id="C_PUB_1", is_public=True, input="10\n", expected="30"),
+        SandboxTestCaseSpec(
+            case_id="C_HID_SECRET",
+            is_public=False,
+            input="777888\n",
+            expected="2333664",
+        ),
+    ]
+    res = await run_tests_in_sandbox(
+        source_code=c_probe_code,
+        filename="main.c",
+        test_cases=cases,
+        language="c",
+    )
+    assert res.ok is True
+    assert res.public_passed == 1
+    assert res.hidden_passed == 1
+    assert res.case_results[0].actual == "30"
+    assert res.case_results[1].input == HIDDEN_CASE_REDACTED
+    assert res.case_results[1].expected == HIDDEN_CASE_REDACTED
+    assert res.case_results[1].actual == HIDDEN_CASE_REDACTED
+    assert _list_sandbox_containers() == []
 
 
 # ==============================================================================

@@ -4,15 +4,15 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import type {
   CaseExecutionResult,
-  ReviewReportDetailResponse,
   SandboxRunResult,
   StudentAssignmentStatRowDTO,
   StudentAssignmentViewStatus,
   TeacherAssignmentStatsResponse,
+  TeacherReviewReportDetailResponse,
 } from "@/types/api";
 import {
-  getSubmissionReportApi,
   getTeacherAssignmentStatsApi,
+  getTeacherSubmissionReportApi,
 } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
@@ -69,7 +69,7 @@ const reportDialogOpen = ref<boolean>(false);
 const reportLoading = ref<boolean>(false);
 const reportError = ref<string>("");
 const selectedStudentRow = ref<StudentAssignmentStatRowDTO | null>(null);
-const activeReport = ref<ReviewReportDetailResponse | null>(null);
+const activeReport = ref<TeacherReviewReportDetailResponse | null>(null);
 const previewEditorHostRef = ref<HTMLDivElement | null>(null);
 let previewEditorBridge: MonacoAnnotationBridge | null = null;
 let previewSeq = 0;
@@ -336,7 +336,7 @@ async function openStudentReportDialog(row: StudentAssignmentStatRowDTO): Promis
 
   const seq = ++previewSeq;
   try {
-    const rep = await getSubmissionReportApi(row.latest_submission_id);
+    const rep = await getTeacherSubmissionReportApi(row.latest_submission_id);
     if (seq !== previewSeq || !reportDialogOpen.value) return;
     activeReport.value = rep;
 

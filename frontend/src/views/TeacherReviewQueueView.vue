@@ -5,16 +5,16 @@ import { ElMessage } from "element-plus";
 import type {
   AssignmentLanguage,
   AssignmentListItemResponse,
-  ReviewReportDetailResponse,
   SubmissionStatus,
   TeacherAssignmentDetailResponse,
   TeacherQueueItemDTO,
   TeacherReviewDecisionRequest,
+  TeacherReviewReportDetailResponse,
 } from "@/types/api";
 import {
-  getSubmissionReportApi,
   getTeacherAssignmentDetailApi,
   getTeacherReviewQueueApi,
+  getTeacherSubmissionReportApi,
   listAssignmentsApi,
   submitTeacherReviewDecisionApi,
 } from "@/api/endpoints";
@@ -53,7 +53,7 @@ const selectedSubmissionId = ref<string | null>(null);
 
 const loadingReport = ref<boolean>(false);
 const reportError = ref<string>("");
-const activeReport = ref<ReviewReportDetailResponse | null>(null);
+const activeReport = ref<TeacherReviewReportDetailResponse | null>(null);
 let reportFetchSeq = 0;
 
 const submittingDecision = ref<boolean>(false);
@@ -159,7 +159,7 @@ async function loadSubmissionReport(submissionId: string): Promise<void> {
   reportError.value = "";
 
   try {
-    const detail = await getSubmissionReportApi(submissionId);
+    const detail = await getTeacherSubmissionReportApi(submissionId);
     if (seq !== reportFetchSeq) return;
     activeReport.value = detail;
     void ensureAssignmentDetailLoaded(detail.assignment_id);
@@ -176,7 +176,7 @@ async function loadSubmissionReport(submissionId: string): Promise<void> {
 }
 
 function buildFallbackQueueItemFromReport(
-  rep: ReviewReportDetailResponse
+  rep: TeacherReviewReportDetailResponse
 ): TeacherQueueItemDTO {
   const hitAsg = assignments.value.find((a) => a.id === rep.assignment_id);
   return {
@@ -240,7 +240,7 @@ async function fetchQueue(preferredNextSubmissionId?: string | null): Promise<vo
     if (preferredNextSubmissionId) {
       // 从 URL query 指定直跳但不在当前页，直接拉取该提交报告进行定位
       try {
-        const directReport = await getSubmissionReportApi(preferredNextSubmissionId);
+        const directReport = await getTeacherSubmissionReportApi(preferredNextSubmissionId);
         const tabForReport = parseValidStatusTab(directReport.status);
         if (tabForReport && tabForReport !== activeStatus.value) {
           activeStatus.value = tabForReport;

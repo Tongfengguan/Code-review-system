@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -22,12 +22,14 @@ from review_engine.schemas import (
     CodeAnnotation,
     GuardrailAudit,
     GuardrailViolation,
+    HiddenTestCoarseStatus,
     PathTraversalError,
     PipelineStepName,
     RubricItemScore,
     SandboxRunResult,
     StageEventType,
     StaticAnalysisResult,
+    StudentSandboxSummary,
     ToolEvidenceBundle,
 )
 
@@ -103,10 +105,10 @@ class SSEStageProgressPayload(BaseModel):
 
 
 class SSEToolResultPayload(BaseModel):
-    """event: tool_result 载荷（静态检查结果或脱敏后的沙箱测试结果）。"""
+    """event: tool_result 载荷（静态检查结果或面向学生端的沙箱安全摘要，零隐藏明细）。"""
 
     static: StaticAnalysisResult | dict[str, Any] | None = None
-    tests: SandboxRunResult | dict[str, Any] | None = None
+    tests: StudentSandboxSummary | dict[str, Any] | None = None
 
 
 class SSEGuardrailPayload(BaseModel):
@@ -131,7 +133,9 @@ class SSESummaryChunkPayload(BaseModel):
 
 
 class SSEDonePayload(BaseModel):
-    """event: done 载荷（短事务 2 落库与状态流转完成后推送的终态帧）。"""
+    """event: done 载荷（面向学生端终态帧：仅含公开计数与粗粒度隐藏状态，严禁暴露全量通过率）。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     submission_id: UUID
     version_no: int = Field(..., ge=1)
@@ -139,7 +143,9 @@ class SSEDonePayload(BaseModel):
     overall_score: float = Field(..., ge=0, le=100)
     ai_pass_threshold: float = Field(..., ge=0, le=100)
     passed_ai_gate: bool
-    pass_rate: float = Field(..., ge=0.0, le=1.0)
+    public_passed: int = Field(default=0, ge=0)
+    public_total: int = Field(default=0, ge=0)
+    hidden_test_status: HiddenTestCoarseStatus = "not_evaluated"
     rubric_scores: list[RubricItemScore] = Field(default_factory=list)
     short_circuited: bool = False
     signature_gated: bool = False
@@ -175,9 +181,9 @@ class SSEEventFrame(BaseModel):
 
 
 class SubmissionHistoryItemResponse(BaseModel):
-    """GET /api/v1/assignments/{id}/submissions/mine 本人该题历史提交列表项。"""
+    """GET /api/v1/assignments/{id}/submissions/mine 本人该题历史提交列表项（零隐藏精确计数）。"""
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
 
     id: UUID
     assignment_id: UUID
@@ -187,7 +193,9 @@ class SubmissionHistoryItemResponse(BaseModel):
     status: SubmissionStatus
     ai_score: float | None = None
     passed_ai_gate: bool | None = None
-    test_pass_rate: float | None = None
+    public_passed_count: int | None = None
+    public_total_count: int | None = None
+    hidden_test_status: HiddenTestCoarseStatus | None = None
     short_circuited: bool = False
     signature_gated: bool = False
     is_degraded: bool = False
@@ -229,11 +237,58 @@ class TeacherReviewSummaryDTO(BaseModel):
     reviewed_at: datetime
 
 
-class ReviewReportDetailResponse(BaseModel):
-    """GET /api/v1/submissions/{id}/report 完整 AI 初审与教师终审报告详情。"""
+class StudentToolEvidenceDTO(BaseModel):
+    """面向学生端的工具取证摘要（严禁包含隐藏用例明细、精确隐藏计数与全量通过率）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    static: StaticAnalysisResult | dict[str, Any] = Field(default_factory=dict)
+    tests: StudentSandboxSummary | None = None
+
+
+class StudentReviewReportDetailResponse(BaseModel):
+    """GET /api/v1/submissions/{id}/report 学生视角评审报告详情（与教师视角严格隔离）。"""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    viewer_role: Literal["student"] = "student"
+    report_id: UUID
+    submission_id: UUID
+    assignment_id: UUID
+    student_id: UUID
+    version_no: int = Field(..., ge=1)
+    filename: str
+    language: AssignmentLanguage
+    source_code: str
+    code_sha256: str = Field(..., min_length=64, max_length=64)
+    status: SubmissionStatus
+    model_name: str
+    ai_score: float = Field(..., ge=0, le=100)
+    ai_pass_threshold: float = Field(..., ge=0, le=100)
+    passed_ai_gate: bool
+    public_passed_count: int = Field(default=0, ge=0)
+    public_total_count: int = Field(default=0, ge=0)
+    hidden_test_status: HiddenTestCoarseStatus = "not_evaluated"
+    rubric_scores: list[RubricItemScore] = Field(default_factory=list)
+    annotations: list[CodeAnnotation] = Field(default_factory=list)
+    tool_evidence: StudentToolEvidenceDTO = Field(default_factory=StudentToolEvidenceDTO)
+    guardrail_audit: GuardrailAudit = Field(default_factory=GuardrailAudit)
+    summary_markdown: str
+    short_circuited: bool = False
+    signature_gated: bool = False
+    is_degraded: bool = False
+    total_tokens: int = Field(default=0, ge=0)
+    latency_ms: int = Field(default=0, ge=0)
+    teacher_review: TeacherReviewSummaryDTO | None = None
+    created_at: datetime
+
+
+class TeacherReviewReportDetailResponse(BaseModel):
+    """GET /api/v1/submissions/{id}/report 教师视角完整核验报告详情（保留完整隐藏用例明细）。"""
 
     model_config = ConfigDict(from_attributes=True)
 
+    viewer_role: Literal["teacher"] = "teacher"
     report_id: UUID
     submission_id: UUID
     assignment_id: UUID
@@ -265,3 +320,9 @@ class ReviewReportDetailResponse(BaseModel):
     latency_ms: int = Field(default=0, ge=0)
     teacher_review: TeacherReviewSummaryDTO | None = None
     created_at: datetime
+
+
+ReviewReportDetailResponse = Annotated[
+    StudentReviewReportDetailResponse | TeacherReviewReportDetailResponse,
+    Field(discriminator="viewer_role"),
+]

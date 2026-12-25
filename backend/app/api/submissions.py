@@ -14,8 +14,10 @@ from app.core.security import get_current_student, get_current_user
 from app.models.user import User
 from app.schemas.submissions import (
     ReviewReportDetailResponse,
+    StudentReviewReportDetailResponse,
     SubmissionDiffResponse,
     SubmissionHistoryItemResponse,
+    TeacherReviewReportDetailResponse,
 )
 from app.services.submission_service import (
     get_submission_report_detail,
@@ -64,8 +66,8 @@ async def get_submission_report(
     submission_id: UUID,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> ReviewReportDetailResponse:
-    """接口 13：查询提交对应的完整 AI 初审与教师终审报告详情（学生端隐藏用例脱敏）。"""
+) -> StudentReviewReportDetailResponse | TeacherReviewReportDetailResponse:
+    """接口 13：查询提交对应的评审报告详情（学生端与教师端 DTO 严格隔离）。"""
     return await get_submission_report_detail(
         db=db,
         submission_id=submission_id,

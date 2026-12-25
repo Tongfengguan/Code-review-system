@@ -172,21 +172,20 @@ def _invoke_student_function(fn: Any, case_input: Any) -> Any:
     return fn(case_input)
 
 
-def _run_python_cases(
+def _run_python_single_case(
     solution_path: Path,
     entry_name: str | None,
-    inputs: list[dict[str, Any]],
+    case_input: Any,
 ) -> dict[str, Any]:
-    """执行 Python 函数模式测试用例集。"""
+    """在独立容器内执行单条 Python 函数模式测试用例（零其他用例接触）。"""
     load_out = BoundedStringIO()
     load_err = BoundedStringIO()
-    results: dict[str, dict[str, Any]] = {}
 
     spec = importlib.util.spec_from_file_location("student_solution", str(solution_path))
     if spec is None or spec.loader is None:
         return {
             "status": "runtime_error",
-            "results": {},
+            "result": None,
             "load_error": f"ImportError: 无法加载源文件 {solution_path.name}",
             "load_error_line": None,
             "student_stdout": "",
@@ -208,7 +207,7 @@ def _run_python_cases(
         err_msg = f"{type(top_exc).__name__}: {top_exc}"
         return {
             "status": "runtime_error",
-            "results": {},
+            "result": None,
             "load_error": err_msg,
             "load_error_line": err_line,
             "student_stdout": load_out.getvalue_bounded(),
@@ -218,7 +217,7 @@ def _run_python_cases(
     if not entry_name:
         return {
             "status": "runtime_error",
-            "results": {},
+            "result": None,
             "load_error": "ValueError: Python 函数模式未指定 entry_name",
             "load_error_line": None,
             "student_stdout": load_out.getvalue_bounded(),
@@ -230,56 +229,57 @@ def _run_python_cases(
         msg = f"AttributeError: 未找到可调用的入口函数 '{entry_name}'"
         return {
             "status": "runtime_error",
-            "results": {},
+            "result": None,
             "load_error": msg,
             "load_error_line": 1,
             "student_stdout": load_out.getvalue_bounded(),
             "student_stderr": (load_err.getvalue_bounded() + "\n" + msg).strip(),
         }
 
-    has_error = False
-    for item in inputs:
-        cid = str(item["case_id"])
-        case_out = BoundedStringIO()
-        case_err = BoundedStringIO()
-        try:
-            with contextlib.redirect_stdout(case_out), contextlib.redirect_stderr(case_err):
-                raw_val = _invoke_student_function(fn, item.get("input"))
-            if os.getpid() != _RUNNER_PID:
-                os._exit(1)
-            results[cid] = {
+    case_out = BoundedStringIO()
+    case_err = BoundedStringIO()
+    try:
+        with contextlib.redirect_stdout(case_out), contextlib.redirect_stderr(case_err):
+            raw_val = _invoke_student_function(fn, case_input)
+        if os.getpid() != _RUNNER_PID:
+            os._exit(1)
+        return {
+            "status": "ok",
+            "result": {
                 "output": _to_json_safe(raw_val),
                 "actual_type": type(raw_val).__name__,
                 "error": None,
                 "line": None,
                 "stdout": case_out.getvalue_bounded(),
                 "stderr": case_err.getvalue_bounded(),
-            }
-        except MemoryError:
-            os._exit(137)
-        except BaseException as exc:
-            if os.getpid() != _RUNNER_PID:
-                os._exit(1)
-            has_error = True
-            err_line = _extract_student_error_line(exc, solution_path)
-            err_text = f"{type(exc).__name__}: {exc}"
-            results[cid] = {
+            },
+            "load_error": None,
+            "load_error_line": None,
+            "student_stdout": load_out.getvalue_bounded(),
+            "student_stderr": load_err.getvalue_bounded(),
+        }
+    except MemoryError:
+        os._exit(137)
+    except BaseException as exc:
+        if os.getpid() != _RUNNER_PID:
+            os._exit(1)
+        err_line = _extract_student_error_line(exc, solution_path)
+        err_text = f"{type(exc).__name__}: {exc}"
+        return {
+            "status": "runtime_error",
+            "result": {
                 "output": None,
                 "actual_type": None,
                 "error": _normalize_newlines(err_text)[:2000],
                 "line": err_line,
                 "stdout": case_out.getvalue_bounded(),
                 "stderr": case_err.getvalue_bounded(),
-            }
-
-    return {
-        "status": "runtime_error" if has_error else "ok",
-        "results": results,
-        "load_error": None,
-        "load_error_line": None,
-        "student_stdout": load_out.getvalue_bounded(),
-        "student_stderr": load_err.getvalue_bounded(),
-    }
+            },
+            "load_error": None,
+            "load_error_line": None,
+            "student_stdout": load_out.getvalue_bounded(),
+            "student_stderr": load_err.getvalue_bounded(),
+        }
 
 
 def _run_binary_bounded(
@@ -364,12 +364,12 @@ def _map_clike_exit_error(returncode: int, err_txt: str) -> tuple[int, str]:
     return norm_code, f"非零退出码 ({norm_code})"
 
 
-def _run_clike_cases(
+def _run_clike_single_case(
     solution_path: Path,
     language: str,
-    inputs: list[dict[str, Any]],
+    raw_input: Any,
 ) -> dict[str, Any]:
-    """编译并执行 C11 / C++17 main() 标准输入输出模式测试用例集。"""
+    """在独立容器内编译并执行单条 C11 / C++17 main() 标准输入输出测试用例。"""
     bin_path = "/build/a.out"
     if language == "c":
         compiler_cmd = [
@@ -409,7 +409,7 @@ def _run_clike_cases(
         return {
             "status": "compile_error",
             "exit_code": 1,
-            "results": {},
+            "result": None,
             "compile_stderr": msg,
             "student_stdout": "",
             "student_stderr": msg,
@@ -420,46 +420,41 @@ def _run_clike_cases(
         return {
             "status": "compile_error",
             "exit_code": int(comp.returncode),
-            "results": {},
+            "result": None,
             "compile_stderr": comp_stderr,
             "student_stdout": "",
             "student_stderr": comp_stderr,
         }
 
-    results: dict[str, dict[str, Any]] = {}
-    has_runtime_error = False
-    saw_oom = False
-
-    for item in inputs:
-        cid = str(item["case_id"])
-        raw_input = item.get("input", "")
-        stdin_str = _normalize_newlines(raw_input if isinstance(raw_input, str) else str(raw_input))
-
-        rc, out_txt, err_txt, timed_out = _run_binary_bounded(
-            bin_path,
-            stdin_str,
-            timeout_sec=2.0,
-            max_bytes=MAX_CAPTURE_CHARS,
-        )
-        if timed_out:
-            has_runtime_error = True
-            results[cid] = {
+    stdin_str = _normalize_newlines(raw_input if isinstance(raw_input, str) else str(raw_input))
+    rc, out_txt, err_txt, timed_out = _run_binary_bounded(
+        bin_path,
+        stdin_str,
+        timeout_sec=2.0,
+        max_bytes=MAX_CAPTURE_CHARS,
+    )
+    if timed_out:
+        return {
+            "status": "runtime_error",
+            "result": {
                 "output": None,
                 "actual_type": None,
                 "error": "单条用例运行超过 2s 时限（请排查死循环或输入读取阻塞）",
                 "line": None,
                 "stdout": out_txt,
                 "stderr": err_txt,
-            }
-            continue
+            },
+            "compile_stderr": comp_stderr,
+            "student_stdout": "",
+            "student_stderr": comp_stderr,
+        }
 
-        exit_rc = 0 if rc is None else int(rc)
-        if exit_rc != 0:
-            has_runtime_error = True
-            norm_code, hint = _map_clike_exit_error(exit_rc, err_txt)
-            if norm_code == 137:
-                saw_oom = True
-            results[cid] = {
+    exit_rc = 0 if rc is None else int(rc)
+    if exit_rc != 0:
+        norm_code, hint = _map_clike_exit_error(exit_rc, err_txt)
+        return {
+            "status": "oom" if norm_code == 137 else "runtime_error",
+            "result": {
                 "output": None,
                 "actual_type": None,
                 "error": hint,
@@ -467,28 +462,23 @@ def _run_clike_cases(
                 "line": None,
                 "stdout": out_txt,
                 "stderr": err_txt,
-            }
-        else:
-            results[cid] = {
-                "output": out_txt,
-                "actual_type": "str",
-                "error": None,
-                "exit_code": 0,
-                "line": None,
-                "stdout": out_txt,
-                "stderr": err_txt,
-            }
-
-    if saw_oom:
-        status = "oom"
-    elif has_runtime_error:
-        status = "runtime_error"
-    else:
-        status = "ok"
+            },
+            "compile_stderr": comp_stderr,
+            "student_stdout": "",
+            "student_stderr": comp_stderr,
+        }
 
     return {
-        "status": status,
-        "results": results,
+        "status": "ok",
+        "result": {
+            "output": out_txt,
+            "actual_type": "str",
+            "error": None,
+            "exit_code": 0,
+            "line": None,
+            "stdout": out_txt,
+            "stderr": err_txt,
+        },
         "compile_stderr": comp_stderr,
         "student_stdout": "",
         "student_stderr": comp_stderr,
@@ -497,21 +487,21 @@ def _run_clike_cases(
 
 def main() -> None:
     if len(sys.argv) < 3:
-        sys.__stderr__.write("Usage: python3 /runner/exec_runner.py <source_file> <cases_json>\n")
+        sys.__stderr__.write("Usage: python3 /runner/exec_runner.py <source_file> <case_json>\n")
         sys.exit(2)
 
     solution_path = Path(sys.argv[1]).resolve()
-    cases_path = Path(sys.argv[2]).resolve()
+    case_path = Path(sys.argv[2]).resolve()
 
-    payload = json.loads(cases_path.read_text(encoding="utf-8"))
+    payload = json.loads(case_path.read_text(encoding="utf-8"))
     language = str(payload.get("language", "python")).lower()
     entry_name = payload.get("entry_name")
-    inputs: list[dict[str, Any]] = list(payload.get("inputs", []))
+    case_input = payload.get("input")
 
     if language in ("c", "cpp"):
-        envelope = _run_clike_cases(solution_path, language, inputs)
+        envelope = _run_clike_single_case(solution_path, language, case_input)
     else:
-        envelope = _run_python_cases(solution_path, entry_name, inputs)
+        envelope = _run_python_single_case(solution_path, entry_name, case_input)
 
     if os.getpid() != _RUNNER_PID:
         os._exit(1)

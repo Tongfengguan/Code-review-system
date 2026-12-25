@@ -340,8 +340,24 @@ async def test_step1_to_4_clean_pass_event_order_and_hidden_redaction() -> None:
     assert "<UNTRUSTED_STUDENT_CODE" in sent_user_prompt
     assert "<VERIFIED_TOOL_EVIDENCE>" in sent_user_prompt
     assert HIDDEN_CASE_REDACTED in sent_user_prompt
-    # 确保隐藏用例 TC_HID_SECRET 的真实输入 999 绝未出现在发给大模型的 Prompt 中
+    # 确保隐藏用例 TC_HID_SECRET 的真实输入 999 与隐藏 case_id 绝未出现在发给大模型的 Prompt 中
     assert "999" not in sent_user_prompt
+    assert "TC_HID_SECRET" not in sent_user_prompt
+
+    # 确保 SSE tool_result 事件仅含公开用例与粗粒度隐藏状态，无隐藏 case_id/精确计数/pass_rate
+    sandbox_tool_ev = next(
+        e for e in events if e.event_type == "tool_result" and e.payload.get("tests") is not None
+    )
+    emitted_tests = sandbox_tool_ev.payload["tests"]
+    assert "case_results" not in emitted_tests
+    assert "hidden_passed" not in emitted_tests
+    assert "hidden_total" not in emitted_tests
+    assert "pass_rate" not in emitted_tests
+    assert emitted_tests["hidden_test_status"] == "all_passed"
+    assert [c["case_id"] for c in emitted_tests["public_case_results"]] == [
+        "TC_PUB_1",
+        "TC_PUB_2",
+    ]
 
     assert output.report.total_tokens == 412
     assert output.report.overall_score == 65.0
@@ -519,6 +535,10 @@ async def test_step4_upstream_error_and_double_l1_failure_degraded_fallback() ->
     assert out_err.report.is_degraded is True
     assert out_err.report.overall_score > 0.0
     assert out_err.report.pass_rate == pytest.approx(2 / 3, abs=1e-3)
+    # 降级报告文案与批注严禁泄露隐藏用例 case_id 或精确通过率/隐藏通过数
+    assert "TC_HID_SECRET" not in out_err.report.summary_markdown
+    assert "67%" not in out_err.report.summary_markdown
+    assert all("TC_HID_SECRET" not in ann.evidence_source for ann in out_err.report.annotations)
     assert scan_review_leaks(out_err.report, student_code, "python", "strict_socratic") == []
     _assert_post_guardrail_streaming_order(events_err)
 

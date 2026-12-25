@@ -42,6 +42,12 @@ StageEventType = Literal[
 PipelineStepName = Literal["pre_check", "sandbox_test", "ai_review", "guardrail", "done"]
 GuardrailLayer = Literal["L1_SCHEMA", "L2_ANTI_LEAK"]
 SandboxStatus = Literal["ok", "runtime_error", "compile_error", "timeout", "oom"]
+HiddenTestCoarseStatus = Literal[
+    "not_configured",
+    "not_evaluated",
+    "all_passed",
+    "not_all_passed",
+]
 
 
 # ==============================================================================
@@ -153,6 +159,95 @@ class ContainerInputEnvelope(BaseModel):
     language: ProgrammingLanguage = "python"
     entry_name: str | None = None
     inputs: list[StrippedCaseInput] = Field(default_factory=list)
+
+
+class ContainerSingleCaseEnvelope(BaseModel):
+    """挂载进单用例隔离容器 /runner_input/case.json 的最小载荷（零 case_id、expected）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    language: ProgrammingLanguage = "python"
+    entry_name: str | None = None
+    input: Any
+
+
+class PublicCaseExecutionResult(BaseModel):
+    """面向学生端的公开测试用例执行结果（物理排除隐藏用例）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: str
+    is_public: Literal[True] = True
+    passed: bool
+    input: Any
+    expected: Any
+    actual: Any | None = None
+    error: str | None = None
+    error_line: int | None = None
+
+
+class StudentSandboxSummary(BaseModel):
+    """面向学生端的沙箱执行摘要（仅含公开用例明细与粗粒度隐藏状态，严禁暴露隐藏明细或全量通过率）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    status: SandboxStatus
+    duration_ms: int = Field(default=0, ge=0)
+    public_passed: int = Field(default=0, ge=0)
+    public_total: int = Field(default=0, ge=0)
+    hidden_test_status: HiddenTestCoarseStatus = "not_evaluated"
+    stdout: str = ""
+    stderr: str = ""
+    public_case_results: list[PublicCaseExecutionResult] = Field(default_factory=list)
+
+
+def compute_hidden_test_status(
+    hidden_passed: int,
+    hidden_total: int,
+    *,
+    evaluated: bool = True,
+) -> HiddenTestCoarseStatus:
+    """将隐藏测试内部计数映射为明确设计的粗粒度二值状态，避免暴露精确通过数。"""
+    if hidden_total <= 0:
+        return "not_configured"
+    if not evaluated:
+        return "not_evaluated"
+    return "all_passed" if hidden_passed >= hidden_total else "not_all_passed"
+
+
+def build_student_sandbox_summary(sandbox_res: SandboxRunResult) -> StudentSandboxSummary:
+    """将内部全量 SandboxRunResult 投影为学生安全摘要，彻底剥离隐藏用例与全量计数/通过率。"""
+    public_cases = [
+        PublicCaseExecutionResult(
+            case_id=cr.case_id,
+            is_public=True,
+            passed=cr.passed,
+            input=cr.input,
+            expected=cr.expected,
+            actual=cr.actual,
+            error=cr.error,
+            error_line=cr.error_line,
+        )
+        for cr in sandbox_res.case_results
+        if cr.is_public
+    ]
+    hidden_status = compute_hidden_test_status(
+        sandbox_res.hidden_passed,
+        sandbox_res.hidden_total,
+        evaluated=True,
+    )
+    return StudentSandboxSummary(
+        ok=sandbox_res.ok,
+        status=sandbox_res.status,
+        duration_ms=sandbox_res.duration_ms,
+        public_passed=sandbox_res.public_passed,
+        public_total=sandbox_res.public_total,
+        hidden_test_status=hidden_status,
+        stdout=sandbox_res.stdout,
+        stderr=sandbox_res.stderr,
+        public_case_results=public_cases,
+    )
 
 
 class CaseExecutionResult(BaseModel):

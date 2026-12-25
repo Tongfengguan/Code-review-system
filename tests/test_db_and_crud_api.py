@@ -40,7 +40,6 @@ from app.main import create_app
 from app.models import Assignment, ReviewReport, Submission, TeacherReview, User
 from app.schemas.enums import SubmissionStatus, TeacherDecision, UserRole
 from app.scripts.seed_db import seed_database
-from review_engine.schemas import HIDDEN_CASE_REDACTED
 
 TEST_DB_NAME = "educode_test_db"
 
@@ -961,13 +960,29 @@ async def test_submissions_teacher_reviews_leaderboard_and_stats_end_to_end(
     )
     assert rep_stu_resp.status_code == 200
     rep_stu_data = rep_stu_resp.json()
-    case_results_stu = rep_stu_data["tool_evidence"]["tests"]["case_results"]
-    assert case_results_stu[0]["expected"] == 2
-    for hid_cr in case_results_stu[1:]:
-        assert hid_cr["is_public"] is False
-        assert hid_cr["input"] == HIDDEN_CASE_REDACTED
-        assert hid_cr["expected"] == HIDDEN_CASE_REDACTED
-        assert hid_cr["actual"] == HIDDEN_CASE_REDACTED
+    assert rep_stu_data["viewer_role"] == "student"
+    assert "test_pass_rate" not in rep_stu_data
+    assert "hidden_passed_count" not in rep_stu_data
+    assert "hidden_total_count" not in rep_stu_data
+    assert rep_stu_data["hidden_test_status"] == "all_passed"
+    assert "TC_HID_1" not in rep_stu_resp.text
+    assert "TC_HID_2" not in rep_stu_resp.text
+    pub_cases_stu = rep_stu_data["tool_evidence"]["tests"]["public_case_results"]
+    assert len(pub_cases_stu) == 1
+    assert pub_cases_stu[0]["expected"] == 2
+
+    # 教师查询同一报告：保留完整隐藏用例明细与精确计数
+    rep_tea_resp = await api_client.get(
+        f"/api/v1/submissions/{sub_a_v3.id}/report",
+        headers=tea_h,
+    )
+    assert rep_tea_resp.status_code == 200
+    rep_tea_data = rep_tea_resp.json()
+    assert rep_tea_data["viewer_role"] == "teacher"
+    assert rep_tea_data["hidden_passed_count"] == 2
+    assert rep_tea_data["hidden_total_count"] == 2
+    assert rep_tea_data["test_pass_rate"] == pytest.approx(1.0)
+    assert len(rep_tea_data["tool_evidence"]["tests"]["case_results"]) == 3
 
     # ---------- 接口 14：GET /teacher/reviews/queue（排除 superseded） ----------
     stu_queue_forbid = await api_client.get("/api/v1/teacher/reviews/queue", headers=stu_a_h)
