@@ -30,7 +30,11 @@ from review_engine.guardrails import (
     scan_review_leaks,
 )
 from review_engine.llm_client import AsyncLLMClient, parse_and_validate_review
-from review_engine.sandbox_runner import run_tests_in_sandbox, validate_safe_filename
+from review_engine.sandbox_runner import (
+    SandboxRuntimeConfig,
+    run_tests_in_sandbox,
+    validate_safe_filename,
+)
 from review_engine.schemas import (
     HIDDEN_CASE_REDACTED,
     AnnotationCategory,
@@ -924,8 +928,13 @@ def _build_retry_messages(
 class ReviewPipeline:
     """4 步确定性单向 AI 评审流水线主编排器。"""
 
-    def __init__(self, llm_client: AsyncLLMClient | None = None) -> None:
+    def __init__(
+        self,
+        llm_client: AsyncLLMClient | None = None,
+        sandbox_config: SandboxRuntimeConfig | None = None,
+    ) -> None:
         self.llm_client = llm_client if llm_client is not None else AsyncLLMClient()
+        self.sandbox_config = sandbox_config
 
     async def execute(
         self,
@@ -960,6 +969,7 @@ class ReviewPipeline:
             entry_signature=review_ctx.entry_signature,
             filename=review_ctx.filename,
             timeout_sec=float(review_ctx.sandbox_timeout_sec),
+            sandbox_config=self.sandbox_config,
         )
         await _emit(
             emit,
@@ -1007,6 +1017,7 @@ class ReviewPipeline:
             entry_signature=review_ctx.entry_signature,
             public_only=False,
             timeout_sec=review_ctx.sandbox_timeout_sec,
+            sandbox_config=self.sandbox_config,
         )
         student_sandbox_summary = build_student_sandbox_summary(sandbox_res)
         await _emit(
@@ -1471,7 +1482,8 @@ async def run_review_pipeline(
     emit: EventEmitter | None = None,
     *,
     llm_client: AsyncLLMClient | None = None,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> PipelineExecutionOutput:
     """4 步确定性评审流水线函数式便捷入口。"""
-    pipeline = ReviewPipeline(llm_client=llm_client)
+    pipeline = ReviewPipeline(llm_client=llm_client, sandbox_config=sandbox_config)
     return await pipeline.execute(ctx=ctx, emit=emit)

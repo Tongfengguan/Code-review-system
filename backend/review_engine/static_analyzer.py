@@ -17,12 +17,16 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import importlib
+import importlib.util
 import json
 import re
 import sys
 from typing import Any, Literal
 
 from review_engine.sandbox_runner import (
+    SandboxRuntimeConfig,
+    get_sandbox_config,
     run_command_on_source_in_sandbox,
     validate_safe_filename,
 )
@@ -36,8 +40,38 @@ from review_engine.schemas import (
 )
 
 __all__ = [
+    "RuffExecutionError",
+    "RuffUnavailableError",
     "analyze_static",
+    "ensure_ruff_available",
 ]
+
+
+class RuffExecutionError(RuntimeError):
+    """Ruff 静态分析执行失败或输出异常（严禁静默吞错并返回无问题）。"""
+
+
+class RuffUnavailableError(RuffExecutionError):
+    """缺少运行时静态分析依赖 Ruff 或其可执行文件不可用。"""
+
+
+def ensure_ruff_available() -> None:
+    """校验当前 Python 运行环境中已安装且可定位 Ruff 可执行程序，缺失时立即显式报错。"""
+    if importlib.util.find_spec("ruff") is None:
+        raise RuffUnavailableError(
+            "缺少运行时静态分析依赖 `ruff`，请先在 backend 目录执行 `pip install -e .` 安装依赖。"
+        )
+    try:
+        ruff_mod = importlib.import_module("ruff")
+        find_bin = getattr(ruff_mod, "find_ruff_bin", None)
+        if callable(find_bin):
+            bin_path = find_bin()
+            if not bin_path:
+                raise RuffUnavailableError("已安装 `ruff` 包但无法定位可执行文件。")
+    except RuffUnavailableError:
+        raise
+    except Exception as exc:
+        raise RuffUnavailableError(f"运行时静态分析依赖 `ruff` 不可用: {exc}") from exc
 
 _PY_BUILTIN_RISKY_FUNCS = frozenset({"eval", "exec", "compile", "__import__"})
 _PY_OS_RISKY_ATTRS = frozenset(
@@ -422,7 +456,11 @@ async def _run_ruff_check(
     total_lines: int,
     timeout_sec: float,
 ) -> list[StaticIssue]:
-    """通过 sys.executable -m ruff check --isolated 异步执行静态规范与未定义变量检查。"""
+    """通过 sys.executable -m ruff check --isolated 异步执行静态规范与未定义变量检查。
+
+    若 Ruff 缺失、启动失败、超时或返回非预期输出，必须显式抛出 RuffExecutionError /
+    RuffUnavailableError，严禁静默返回空列表掩盖故障。
+    """
     cmd = [
         sys.executable,
         "-m",
@@ -445,32 +483,52 @@ async def _run_ruff_check(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-    except OSError:
-        return []
+    except OSError as exc:
+        raise RuffUnavailableError(f"无法启动 Ruff 静态分析进程: {exc}") from exc
 
+    effective_timeout = max(1.0, float(timeout_sec))
     try:
-        out_bytes, _ = await asyncio.wait_for(
+        out_bytes, err_bytes = await asyncio.wait_for(
             proc.communicate(input=normalized_source.encode("utf-8")),
-            timeout=max(1.0, float(timeout_sec)),
+            timeout=effective_timeout,
         )
-    except TimeoutError:
+    except TimeoutError as exc:
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         with contextlib.suppress(Exception):
             await proc.wait()
-        return []
+        raise RuffExecutionError(
+            f"Ruff 静态分析执行超过 {effective_timeout:.1f}s 时限"
+        ) from exc
 
     raw_json = out_bytes.decode("utf-8", errors="replace").strip()
+    stderr_text = err_bytes.decode("utf-8", errors="replace").strip()
+    returncode = proc.returncode
+
+    if "no module named ruff" in stderr_text.lower():
+        raise RuffUnavailableError(
+            "当前 Python 环境未安装运行时依赖 `ruff`，请先执行 `pip install -e .`。"
+        )
+
+    if returncode not in (0, 1):
+        detail = stderr_text or raw_json or "无错误输出"
+        raise RuffExecutionError(f"Ruff 静态分析异常退出 (exit={returncode}): {detail[:300]}")
+
     if not raw_json:
-        return []
+        detail = stderr_text or "stdout 为空"
+        raise RuffExecutionError(
+            f"Ruff 静态分析未返回合法 JSON 输出 (exit={returncode}): {detail[:300]}"
+        )
 
     try:
         items = json.loads(raw_json)
-    except json.JSONDecodeError:
-        return []
+    except json.JSONDecodeError as exc:
+        raise RuffExecutionError(
+            f"Ruff 静态分析 JSON 输出解析失败 (exit={returncode}): {exc}"
+        ) from exc
 
     if not isinstance(items, list):
-        return []
+        raise RuffExecutionError("Ruff 静态分析返回了非数组结构的 JSON 响应")
 
     issues: list[StaticIssue] = []
     for item in items:
@@ -780,6 +838,7 @@ async def _analyze_clike_static(
     total_lines: int,
     safe_name: str,
     timeout_sec: float,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> StaticAnalysisResult:
     """在无网只读加固容器内执行 gcc / g++ -fsyntax-only 编译语法与告警检查。"""
     compiler: Literal["gcc", "g++"] = "gcc" if language == "c" else "g++"
@@ -805,6 +864,7 @@ async def _analyze_clike_static(
         command=cmd,
         language=language,
         timeout_sec=min(5.0, max(1.0, float(timeout_sec))),
+        sandbox_config=sandbox_config,
     )
 
     compiler_issues, has_compile_error = _parse_gcc_diagnostics(
@@ -870,9 +930,15 @@ async def analyze_static(
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None,
     *,
     filename: str | None = None,
-    timeout_sec: float = 5.0,
+    timeout_sec: float | None = None,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> StaticAnalysisResult:
     """统一异步静态/编译前置取证入口（Python: AST + Ruff；C/C++: 容器内 gcc/g++ -fsyntax-only）。"""
+    effective_timeout = float(
+        timeout_sec
+        if timeout_sec is not None
+        else (sandbox_config or get_sandbox_config()).timeout_sec
+    )
     safe_name = _resolve_filename(filename, language)
     normalized = _normalize_newlines(source_code)
     total_lines = max(1, len(normalized.split("\n")))
@@ -928,7 +994,7 @@ async def analyze_static(
             total_lines=total_lines,
             safe_name=safe_name,
             spec=spec,
-            timeout_sec=timeout_sec,
+            timeout_sec=effective_timeout,
         )
 
     if language in ("c", "cpp"):
@@ -938,7 +1004,8 @@ async def analyze_static(
             file_size_bytes=norm_bytes,
             total_lines=total_lines,
             safe_name=safe_name,
-            timeout_sec=timeout_sec,
+            timeout_sec=effective_timeout,
+            sandbox_config=sandbox_config,
         )
 
     raise ValueError(f"不支持的编程语言类型: {language!r}")

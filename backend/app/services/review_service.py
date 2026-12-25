@@ -121,7 +121,10 @@ def get_review_pipeline() -> ReviewPipeline:
         timeout=settings.LLM_TIMEOUT_SEC,
         max_retries=settings.LLM_MAX_RETRIES,
     )
-    return ReviewPipeline(llm_client=llm_client)
+    return ReviewPipeline(
+        llm_client=llm_client,
+        sandbox_config=settings.to_sandbox_config(),
+    )
 
 
 def get_review_concurrency_semaphore() -> asyncio.Semaphore:
@@ -400,12 +403,14 @@ async def run_assignment_dry_run(
     # 提取纯内存配置后立即释放连接回池，避免容器执行期白占数据库连接
     await db.close()
 
+    sandbox_cfg = settings.to_sandbox_config()
     static_res = await analyze_static(
         source_code=req.source_code,
         language=lang,
         entry_signature=entry_sig,
         filename=req.filename,
-        timeout_sec=float(settings.SANDBOX_TIMEOUT_SEC),
+        timeout_sec=float(sandbox_cfg.timeout_sec),
+        sandbox_config=sandbox_cfg,
     )
 
     if not static_res.syntax_valid or static_res.signature_mismatch:
@@ -426,7 +431,8 @@ async def run_assignment_dry_run(
         language=lang,
         entry_signature=entry_sig,
         public_only=True,
-        timeout_sec=settings.SANDBOX_TIMEOUT_SEC,
+        timeout_sec=sandbox_cfg.timeout_sec,
+        sandbox_config=sandbox_cfg,
     )
 
     is_link_compile_err = sandbox_res.status == "compile_error"

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -19,7 +18,8 @@ from app.services.review_service import (
     recover_zombie_reviews,
     run_periodic_maintenance_loop,
 )
-from review_engine.sandbox_runner import cleanup_orphan_containers
+from review_engine.sandbox_runner import cleanup_orphan_containers, configure_sandbox
+from review_engine.static_analyzer import ensure_ruff_available
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +27,7 @@ logger = logging.getLogger(__name__)
 def _resolve_bg_tasks_enabled(explicit_flag: bool | None) -> bool:
     if explicit_flag is not None:
         return bool(explicit_flag)
-    raw = os.getenv("EDUCODE_DISABLE_BG_TASKS", "").strip().lower()
-    return raw not in {"1", "true", "yes"}
+    return not settings.EDUCODE_DISABLE_BG_TASKS
 
 
 def create_app(
@@ -41,7 +40,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        """应用生命周期钩子：启动时回收历史僵尸记录与孤儿容器，并维护 60s 周期后台巡检。"""
+        """应用生命周期钩子：启动时校验 Ruff 依赖、同步沙箱配置，并按需开启后台巡检。"""
+        ensure_ruff_available()
+        configure_sandbox(settings.to_sandbox_config())
+
         maintenance_task: asyncio.Task[None] | None = None
         if bg_enabled:
             factory_provider = application.dependency_overrides.get(

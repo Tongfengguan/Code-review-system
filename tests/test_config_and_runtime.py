@@ -1,0 +1,400 @@
+"""后端运行时依赖（Ruff）与统一配置读取（Settings -> SandboxRuntimeConfig）测试。
+
+覆盖范围：
+1. Settings 默认值、环境变量覆盖、.env 文件覆盖及优先级（env > .env > default）；
+2. .env.example 与 Settings 字段对齐校验（含 SANDBOX_IMAGE 统一命名）；
+3. 错误配置显式抛 ValidationError（空白镜像名、非法并发/超时、指向文件的运行目录、畸形 CORS JSON）；
+4. Settings -> SandboxRuntimeConfig -> sandbox_runner 统一配置生效（不直读 os.getenv）；
+5. Ruff 列入正常运行依赖，缺失/异常/超时/损坏输出时显式失败且应用启动期快速失败。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import tomllib
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from pydantic import ValidationError
+from pydantic_settings import SettingsError
+
+from app.core.config import BACKEND_DIR, REPO_ROOT, Settings
+from app.main import create_app
+from review_engine.sandbox_runner import (
+    SandboxRuntimeConfig,
+    _get_sandbox_semaphore,
+    build_hardened_container_kwargs,
+    configure_sandbox,
+    get_runtime_dir,
+    get_sandbox_config,
+)
+from review_engine.static_analyzer import (
+    RuffExecutionError,
+    RuffUnavailableError,
+    analyze_static,
+    ensure_ruff_available,
+)
+
+_ISOLATED_ENV_KEYS = (
+    "APP_ENV",
+    "BACKEND_PORT",
+    "CORS_ORIGINS",
+    "SANDBOX_IMAGE",
+    "EDUCODE_SANDBOX_IMAGE",
+    "SANDBOX_TIMEOUT_SEC",
+    "SANDBOX_CONCURRENCY_LIMIT",
+    "REVIEW_CONCURRENCY_LIMIT",
+    "ORPHAN_CONTAINER_MAX_AGE_SEC",
+    "ZOMBIE_REVIEW_TIMEOUT_SEC",
+    "EDUCODE_RUNTIME_DIR",
+    "EDUCODE_DISABLE_BG_TASKS",
+)
+
+
+@pytest.fixture
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """清理测试涉及的环境变量，确保不依赖宿主机环境。"""
+    for key in _ISOLATED_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture
+def restore_sandbox_config() -> Iterator[None]:
+    """在修改全局沙箱配置后自动还原，避免跨用例污染。"""
+    original = get_sandbox_config()
+    try:
+        yield
+    finally:
+        configure_sandbox(original)
+
+
+# ==============================================================================
+# 1. Settings 默认值、环境变量覆盖、.env 覆盖与优先级
+# ==============================================================================
+
+
+def test_settings_defaults_without_env_file(clean_env: None) -> None:
+    """无 .env 与环境变量时，Settings 返回全部预期默认值且 runtime_dir 跨平台回退。"""
+    cfg = Settings(_env_file=None)
+
+    assert cfg.SANDBOX_IMAGE == "educode-sandbox:alpine"
+    assert cfg.SANDBOX_TIMEOUT_SEC == 5
+    assert cfg.SANDBOX_CONCURRENCY_LIMIT == 4
+    assert cfg.REVIEW_CONCURRENCY_LIMIT == 4
+    assert cfg.ORPHAN_CONTAINER_MAX_AGE_SEC == 60
+    assert cfg.ZOMBIE_REVIEW_TIMEOUT_SEC == 180
+    assert cfg.EDUCODE_RUNTIME_DIR is None
+    assert cfg.EDUCODE_DISABLE_BG_TASKS is False
+    assert cfg.runtime_dir == (Path(tempfile.gettempdir()) / "educode_runtime").resolve()
+
+
+def test_settings_env_vars_override_defaults(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """进程环境变量可覆盖沙箱镜像、超时、并发上限、临时目录与后台巡检开关。"""
+    custom_dir = tmp_path / "runtime_from_env"
+    monkeypatch.setenv("SANDBOX_IMAGE", "custom-sandbox:v2")
+    monkeypatch.setenv("SANDBOX_TIMEOUT_SEC", "12")
+    monkeypatch.setenv("SANDBOX_CONCURRENCY_LIMIT", "7")
+    monkeypatch.setenv("REVIEW_CONCURRENCY_LIMIT", "6")
+    monkeypatch.setenv("EDUCODE_RUNTIME_DIR", str(custom_dir))
+    monkeypatch.setenv("EDUCODE_DISABLE_BG_TASKS", "true")
+
+    cfg = Settings(_env_file=None)
+
+    assert cfg.SANDBOX_IMAGE == "custom-sandbox:v2"
+    assert cfg.SANDBOX_TIMEOUT_SEC == 12
+    assert cfg.SANDBOX_CONCURRENCY_LIMIT == 7
+    assert cfg.REVIEW_CONCURRENCY_LIMIT == 6
+    assert cfg.runtime_dir == custom_dir.resolve()
+    assert cfg.EDUCODE_DISABLE_BG_TASKS is True
+
+
+def test_settings_dotenv_override_and_env_precedence(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """临时 .env 文件可覆盖默认值，且进程环境变量优先级高于 .env 文件。"""
+    dotenv_runtime = tmp_path / "runtime_from_dotenv"
+    env_file = tmp_path / ".env.test"
+    env_file.write_text(
+        "\n".join(
+            [
+                "SANDBOX_IMAGE=dotenv-sandbox:v1",
+                "SANDBOX_TIMEOUT_SEC=9",
+                "SANDBOX_CONCURRENCY_LIMIT=3",
+                f"EDUCODE_RUNTIME_DIR={dotenv_runtime}",
+                "EDUCODE_DISABLE_BG_TASKS=true",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    cfg_from_file = Settings(_env_file=env_file)
+    assert cfg_from_file.SANDBOX_IMAGE == "dotenv-sandbox:v1"
+    assert cfg_from_file.SANDBOX_TIMEOUT_SEC == 9
+    assert cfg_from_file.SANDBOX_CONCURRENCY_LIMIT == 3
+    assert cfg_from_file.runtime_dir == dotenv_runtime.resolve()
+    assert cfg_from_file.EDUCODE_DISABLE_BG_TASKS is True
+
+    # 进程环境变量应覆盖 .env 中的同名项
+    monkeypatch.setenv("SANDBOX_IMAGE", "env-wins-sandbox:v3")
+    monkeypatch.setenv("SANDBOX_CONCURRENCY_LIMIT", "8")
+    cfg_precedence = Settings(_env_file=env_file)
+    assert cfg_precedence.SANDBOX_IMAGE == "env-wins-sandbox:v3"
+    assert cfg_precedence.SANDBOX_CONCURRENCY_LIMIT == 8
+    assert cfg_precedence.SANDBOX_TIMEOUT_SEC == 9
+    assert cfg_precedence.runtime_dir == dotenv_runtime.resolve()
+
+
+def test_env_example_keys_aligned_with_settings() -> None:
+    """.env.example 中的全部配置键均在 Settings 中声明，且不使用旧名 EDUCODE_SANDBOX_IMAGE。"""
+    env_example = REPO_ROOT / ".env.example"
+    assert env_example.is_file()
+
+    keys: set[str] = set()
+    for raw_line in env_example.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key:
+            keys.add(key)
+
+    assert "SANDBOX_IMAGE" in keys
+    assert "EDUCODE_SANDBOX_IMAGE" not in keys
+    missing = keys - set(Settings.model_fields.keys())
+    assert missing == set(), f".env.example 存在未在 Settings 声明的配置键: {missing}"
+
+
+# ==============================================================================
+# 2. 错误配置可见失败校验
+# ==============================================================================
+
+
+@pytest.mark.parametrize(
+    ("env_key", "bad_value"),
+    [
+        ("SANDBOX_IMAGE", "   "),
+        ("SANDBOX_TIMEOUT_SEC", "0"),
+        ("SANDBOX_TIMEOUT_SEC", "-5"),
+        ("SANDBOX_TIMEOUT_SEC", "not-an-int"),
+        ("SANDBOX_CONCURRENCY_LIMIT", "0"),
+        ("SANDBOX_CONCURRENCY_LIMIT", "-2"),
+        ("SANDBOX_CONCURRENCY_LIMIT", "abc"),
+        ("REVIEW_CONCURRENCY_LIMIT", "0"),
+        ("ORPHAN_CONTAINER_MAX_AGE_SEC", "0"),
+        ("ZOMBIE_REVIEW_TIMEOUT_SEC", "0"),
+        ("BACKEND_PORT", "70000"),
+        ("CORS_ORIGINS", "[invalid-json"),
+    ],
+)
+def test_invalid_settings_raise_visible_validation_error(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    env_key: str,
+    bad_value: str,
+) -> None:
+    """非法配置必须触发可见的 ValidationError / SettingsError，禁止静默吞错。"""
+    monkeypatch.setenv(env_key, bad_value)
+    with pytest.raises((ValidationError, SettingsError)):
+        Settings(_env_file=None)
+
+
+def test_runtime_dir_pointing_to_regular_file_raises_validation_error(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """EDUCODE_RUNTIME_DIR 指向已存在的普通文件时必须抛出 ValidationError。"""
+    regular_file = tmp_path / "not_a_dir.txt"
+    regular_file.write_text("occupied", encoding="utf-8")
+    monkeypatch.setenv("EDUCODE_RUNTIME_DIR", str(regular_file))
+
+    with pytest.raises(ValidationError, match="非目录路径"):
+        Settings(_env_file=None)
+
+
+# ==============================================================================
+# 3. Settings -> sandbox_runner 统一消费校验（不直读 os.getenv）
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_sandbox_runner_consumes_settings_not_direct_os_getenv(
+    clean_env: None,
+    restore_sandbox_config: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """sandbox_runner 统一消费 Settings 注入配置，忽略零散 os.getenv 与旧变量名。"""
+    # 即使宿主机环境变量存在旧变量名 EDUCODE_SANDBOX_IMAGE，也不应影响 sandbox_runner
+    monkeypatch.setenv("EDUCODE_SANDBOX_IMAGE", "legacy-should-be-ignored:latest")
+
+    custom_runtime = tmp_path / "unified_runtime"
+    env_file = tmp_path / ".env.unified"
+    env_file.write_text(
+        "\n".join(
+            [
+                "SANDBOX_IMAGE=unified-sandbox:2026",
+                "SANDBOX_TIMEOUT_SEC=8",
+                "SANDBOX_CONCURRENCY_LIMIT=2",
+                f"EDUCODE_RUNTIME_DIR={custom_runtime}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = Settings(_env_file=env_file)
+    configure_sandbox(loaded.to_sandbox_config())
+
+    assert get_runtime_dir() == custom_runtime.resolve()
+    kwargs = build_hardened_container_kwargs(
+        command=["python3", "-V"],
+        volumes={},
+        language="python",
+        run_id="cfgtest",
+    )
+    assert kwargs["image"] == "unified-sandbox:2026"
+    sem = _get_sandbox_semaphore()
+    assert sem._value == 2
+
+    # 显式传入另一个 SandboxRuntimeConfig 时按调用级配置覆盖而不受 os.getenv 干扰
+    override_dir = tmp_path / "override_runtime"
+    override_cfg = SandboxRuntimeConfig(
+        image="override-sandbox:v9",
+        timeout_sec=11,
+        concurrency_limit=5,
+        runtime_dir=override_dir,
+    )
+    assert get_runtime_dir(override_cfg) == override_dir.resolve()
+    override_kwargs = build_hardened_container_kwargs(
+        command=["python3", "-V"],
+        volumes={},
+        language="python",
+        run_id="cfgtest2",
+        sandbox_config=override_cfg,
+    )
+    assert override_kwargs["image"] == "override-sandbox:v9"
+    assert _get_sandbox_semaphore(override_cfg.concurrency_limit)._value == 5
+
+
+# ==============================================================================
+# 4. Ruff 运行时依赖声明与非静默失败校验
+# ==============================================================================
+
+
+def test_ruff_is_declared_in_runtime_dependencies() -> None:
+    """pyproject.toml 必须将 ruff 列入 [project].dependencies（正常运行依赖）。"""
+    pyproject_path = BACKEND_DIR / "pyproject.toml"
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    runtime_deps: list[str] = data["project"]["dependencies"]
+    assert any(dep.lower().startswith("ruff") for dep in runtime_deps)
+
+
+def test_ensure_ruff_available_succeeds_and_fails_loudly_when_missing() -> None:
+    """ensure_ruff_available 正常环境通过，缺少 ruff 模块时抛出 RuffUnavailableError。"""
+    ensure_ruff_available()
+
+    with (
+        patch("review_engine.static_analyzer.importlib.util.find_spec", return_value=None),
+        pytest.raises(RuffUnavailableError, match="ruff"),
+    ):
+        ensure_ruff_available()
+
+
+@pytest.mark.asyncio
+async def test_analyze_static_fails_loudly_when_ruff_missing_or_broken() -> None:
+    """Ruff 不可用、退出异常、超时或输出畸形 JSON 时必须显式抛错，严禁静默返回无问题。"""
+    sample_code = "def add(a: int, b: int) -> int:\n    return a + b\n"
+
+    # 1) 启动进程 OSError（可执行文件缺失）
+    with (
+        patch(
+            "review_engine.static_analyzer.asyncio.create_subprocess_exec",
+            side_effect=FileNotFoundError("ruff not found"),
+        ),
+        pytest.raises(RuffUnavailableError),
+    ):
+        await analyze_static(sample_code, language="python")
+
+    # 2) python -m ruff 返回 No module named ruff（旧实现会误当 stdout="" 返回 []）
+    missing_proc = MagicMock()
+    missing_proc.returncode = 1
+    missing_proc.communicate = AsyncMock(
+        return_value=(b"", b"C:\\Python311\\python.exe: No module named ruff\n")
+    )
+    with (
+        patch(
+            "review_engine.static_analyzer.asyncio.create_subprocess_exec",
+            return_value=missing_proc,
+        ),
+        pytest.raises(RuffUnavailableError, match="ruff"),
+    ):
+        await analyze_static(sample_code, language="python")
+
+    # 3) Ruff 内部错误退出码 2
+    crash_proc = MagicMock()
+    crash_proc.returncode = 2
+    crash_proc.communicate = AsyncMock(return_value=(b"", b"error: unexpected argument"))
+    with (
+        patch(
+            "review_engine.static_analyzer.asyncio.create_subprocess_exec",
+            return_value=crash_proc,
+        ),
+        pytest.raises(RuffExecutionError, match="exit=2"),
+    ):
+        await analyze_static(sample_code, language="python")
+
+    # 4) Ruff 输出非合法 JSON
+    bad_json_proc = MagicMock()
+    bad_json_proc.returncode = 0
+    bad_json_proc.communicate = AsyncMock(return_value=(b"not-json", b""))
+    with (
+        patch(
+            "review_engine.static_analyzer.asyncio.create_subprocess_exec",
+            return_value=bad_json_proc,
+        ),
+        pytest.raises(RuffExecutionError, match="JSON"),
+    ):
+        await analyze_static(sample_code, language="python")
+
+    # 5) Ruff 执行超时
+    timeout_proc = MagicMock()
+    timeout_proc.kill = MagicMock()
+    timeout_proc.wait = AsyncMock(return_value=-9)
+
+    async def _hang(*args: object, **kwargs: object) -> tuple[bytes, bytes]:
+        await asyncio.sleep(5.0)
+        return b"[]", b""
+
+    timeout_proc.communicate = _hang
+    with (
+        patch(
+            "review_engine.static_analyzer.asyncio.create_subprocess_exec",
+            return_value=timeout_proc,
+        ),
+        pytest.raises(RuffExecutionError, match="时限"),
+    ):
+        await analyze_static(sample_code, language="python", timeout_sec=0.05)
+
+
+@pytest.mark.asyncio
+async def test_app_lifespan_fails_fast_when_ruff_missing() -> None:
+    """FastAPI 应用启动阶段缺少 Ruff 时必须立即失败，不带病启动。"""
+    app = create_app(enable_background_tasks=False)
+    with (
+        patch(
+            "app.main.ensure_ruff_available",
+            side_effect=RuffUnavailableError("missing ruff at startup"),
+        ),
+        pytest.raises(RuffUnavailableError, match="missing ruff at startup"),
+    ):
+        async with app.router.lifespan_context(app):
+            pass

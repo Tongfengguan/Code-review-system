@@ -31,6 +31,7 @@ from typing import Any
 
 import docker
 from docker.errors import APIError, NotFound
+from pydantic import BaseModel, Field, field_validator
 
 from review_engine.schemas import (
     HIDDEN_CASE_REDACTED,
@@ -46,29 +47,81 @@ from review_engine.schemas import (
     SandboxTestCaseSpec,
 )
 
-SANDBOX_IMAGE = os.getenv("EDUCODE_SANDBOX_IMAGE", "educode-sandbox:alpine")
+DEFAULT_SANDBOX_IMAGE = "educode-sandbox:alpine"
+DEFAULT_SANDBOX_TIMEOUT_SEC = 5
+DEFAULT_SANDBOX_CONCURRENCY_LIMIT = 4
 MAX_OUTPUT_CHARS = 65536
-SANDBOX_CONCURRENCY_LIMIT = max(1, int(os.getenv("SANDBOX_CONCURRENCY_LIMIT", "4")))
+
+
+class SandboxRuntimeConfig(BaseModel):
+    """纯内核沙箱运行时配置对象（由应用层 Settings 统一注入，禁止在内核内直读 os.getenv）。"""
+
+    image: str = Field(default=DEFAULT_SANDBOX_IMAGE, min_length=1)
+    timeout_sec: int = Field(default=DEFAULT_SANDBOX_TIMEOUT_SEC, ge=1, le=300)
+    concurrency_limit: int = Field(default=DEFAULT_SANDBOX_CONCURRENCY_LIMIT, ge=1, le=64)
+    runtime_dir: Path | None = None
+
+    @field_validator("image")
+    @classmethod
+    def validate_image(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("SANDBOX_IMAGE 不能为空白字符串")
+        return cleaned
+
+    @field_validator("runtime_dir", mode="before")
+    @classmethod
+    def validate_runtime_dir(cls, v: Any) -> Path | None:
+        if v is None:
+            return None
+        raw = str(v).strip()
+        if not raw:
+            return None
+        if "\x00" in raw:
+            raise ValueError("EDUCODE_RUNTIME_DIR 不能包含空字符")
+        resolved = Path(raw).resolve()
+        if resolved.exists() and not resolved.is_dir():
+            raise ValueError(f"EDUCODE_RUNTIME_DIR 指向已存在的非目录路径: {resolved}")
+        return resolved
+
+    @property
+    def resolved_runtime_dir(self) -> Path:
+        """返回跨平台宿主机沙箱临时运行根目录（未指定时回退至系统临时目录）。"""
+        if self.runtime_dir is not None:
+            return self.runtime_dir.resolve()
+        return (Path(tempfile.gettempdir()) / "educode_runtime").resolve()
+
+
+_ACTIVE_SANDBOX_CONFIG = SandboxRuntimeConfig()
+SANDBOX_IMAGE = _ACTIVE_SANDBOX_CONFIG.image
+SANDBOX_CONCURRENCY_LIMIT = _ACTIVE_SANDBOX_CONFIG.concurrency_limit
 SANDBOX_CONCURRENCY_SEM = asyncio.Semaphore(SANDBOX_CONCURRENCY_LIMIT)
 
 __all__ = [
+    "DEFAULT_SANDBOX_CONCURRENCY_LIMIT",
+    "DEFAULT_SANDBOX_IMAGE",
+    "DEFAULT_SANDBOX_TIMEOUT_SEC",
     "MAX_OUTPUT_CHARS",
     "RawContainerExecResult",
     "SANDBOX_CONCURRENCY_LIMIT",
     "SANDBOX_CONCURRENCY_SEM",
     "SANDBOX_IMAGE",
+    "SandboxRuntimeConfig",
     "build_hardened_container_kwargs",
     "cleanup_orphan_containers",
+    "configure_sandbox",
     "execute_in_hardened_container",
     "get_runtime_dir",
+    "get_sandbox_config",
     "run_command_on_source_in_sandbox",
     "run_tests_in_sandbox",
     "validate_safe_filename",
 ]
 
-_LOOP_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+_LOOP_SEMAPHORES: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop,
+    tuple[int, asyncio.Semaphore],
+] = weakref.WeakKeyDictionary()
 _DOCKER_CLIENT: docker.DockerClient | None = None
 
 _SENTINEL_RE = re.compile(
@@ -91,11 +144,33 @@ class RawContainerExecResult:
     stderr: str
 
 
-def get_runtime_dir() -> Path:
-    """获取跨平台宿主机沙箱临时运行根目录（优先读取 EDUCODE_RUNTIME_DIR 环境变量）。"""
-    configured = os.getenv("EDUCODE_RUNTIME_DIR", "").strip()
-    base = Path(configured) if configured else (Path(tempfile.gettempdir()) / "educode_runtime")
-    return base.resolve()
+def configure_sandbox(config: SandboxRuntimeConfig) -> SandboxRuntimeConfig:
+    """由上层应用统一注入沙箱运行时配置，并同步更新内核默认配置快照与并发信号量。"""
+    global _ACTIVE_SANDBOX_CONFIG, SANDBOX_IMAGE, SANDBOX_CONCURRENCY_LIMIT, SANDBOX_CONCURRENCY_SEM
+    validated = (
+        config
+        if isinstance(config, SandboxRuntimeConfig)
+        else SandboxRuntimeConfig.model_validate(config)
+    )
+    limit_changed = validated.concurrency_limit != _ACTIVE_SANDBOX_CONFIG.concurrency_limit
+    _ACTIVE_SANDBOX_CONFIG = validated
+    SANDBOX_IMAGE = validated.image
+    SANDBOX_CONCURRENCY_LIMIT = validated.concurrency_limit
+    if limit_changed:
+        SANDBOX_CONCURRENCY_SEM = asyncio.Semaphore(validated.concurrency_limit)
+        _LOOP_SEMAPHORES.clear()
+    return validated
+
+
+def get_sandbox_config() -> SandboxRuntimeConfig:
+    """获取当前生效的沙箱运行时配置快照。"""
+    return _ACTIVE_SANDBOX_CONFIG
+
+
+def get_runtime_dir(sandbox_config: SandboxRuntimeConfig | None = None) -> Path:
+    """获取跨平台宿主机沙箱临时运行根目录（优先使用显式配置或全局注入的 Settings 配置）。"""
+    cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
+    return cfg.resolved_runtime_dir
 
 
 def _normalize_newlines(text: str) -> str:
@@ -103,15 +178,23 @@ def _normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _get_sandbox_semaphore() -> asyncio.Semaphore:
-    """按当前运行事件循环获取沙箱并发信号量，兼容生产单循环与 pytest 多事件循环。"""
+def _get_sandbox_semaphore(concurrency_limit: int | None = None) -> asyncio.Semaphore:
+    """按当前运行事件循环与生效并发上限获取沙箱并发信号量。"""
     loop = asyncio.get_running_loop()
-    sem = _LOOP_SEMAPHORES.get(loop)
-    if sem is None:
-        limit = max(1, int(os.getenv("SANDBOX_CONCURRENCY_LIMIT", str(SANDBOX_CONCURRENCY_LIMIT))))
+    limit = max(
+        1,
+        int(
+            concurrency_limit
+            if concurrency_limit is not None
+            else _ACTIVE_SANDBOX_CONFIG.concurrency_limit
+        ),
+    )
+    cached = _LOOP_SEMAPHORES.get(loop)
+    if cached is None or cached[0] != limit:
         sem = asyncio.Semaphore(limit)
-        _LOOP_SEMAPHORES[loop] = sem
-    return sem
+        _LOOP_SEMAPHORES[loop] = (limit, sem)
+        return sem
+    return cached[1]
 
 
 async def _get_docker_client() -> docker.DockerClient:
@@ -206,9 +289,15 @@ def build_hardened_container_kwargs(
     volumes: dict[str, dict[str, str]],
     language: ProgrammingLanguage,
     run_id: str,
-    image: str = SANDBOX_IMAGE,
+    image: str | None = None,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> dict[str, Any]:
     """构造不可妥协的单容器安全加固参数字典（严禁注入宿主机环境变量）。"""
+    effective_image = (
+        image
+        if image is not None
+        else (sandbox_config or _ACTIVE_SANDBOX_CONFIG).image
+    )
     tmpfs_mounts: dict[str, str] = {
         "/tmp": "rw,noexec,nosuid,nodev,size=32m",
     }
@@ -216,7 +305,7 @@ def build_hardened_container_kwargs(
         tmpfs_mounts["/build"] = "rw,exec,nosuid,nodev,size=32m,uid=1000,gid=1000"
 
     return {
-        "image": image,
+        "image": effective_image,
         "command": command,
         "network_mode": "none",
         "cap_drop": ["ALL"],
@@ -256,11 +345,14 @@ async def execute_in_hardened_container(
     volumes: dict[str, dict[str, str]],
     *,
     language: ProgrammingLanguage = "python",
-    timeout_sec: float = 5.0,
+    timeout_sec: float | None = None,
     run_id: str | None = None,
-    image: str = SANDBOX_IMAGE,
+    image: str | None = None,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> RawContainerExecResult:
     """在加固单容器中异步非阻塞执行命令，start() 后开始挂钟计时并在 finally 无条件销毁容器。"""
+    cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
+    effective_timeout = float(timeout_sec if timeout_sec is not None else cfg.timeout_sec)
     actual_run_id = run_id or uuid.uuid4().hex
     create_kwargs = build_hardened_container_kwargs(
         command=command,
@@ -268,9 +360,10 @@ async def execute_in_hardened_container(
         language=language,
         run_id=actual_run_id,
         image=image,
+        sandbox_config=cfg,
     )
 
-    sem = _get_sandbox_semaphore()
+    sem = _get_sandbox_semaphore(cfg.concurrency_limit)
     async with sem:
         client = await _get_docker_client()
         container = None
@@ -283,7 +376,7 @@ async def execute_in_hardened_container(
             try:
                 wait_res = await asyncio.wait_for(
                     asyncio.to_thread(container.wait),
-                    timeout=float(timeout_sec),
+                    timeout=effective_timeout,
                 )
                 duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
                 exit_code = int(wait_res.get("StatusCode", -1))
@@ -292,7 +385,8 @@ async def execute_in_hardened_container(
                 with contextlib.suppress(NotFound, APIError):
                     await asyncio.to_thread(container.kill)
                 timeout_err = (
-                    f"代码执行超过 {timeout_sec}s 时限触发挂钟强杀（请排查死循环或阻塞等待）"
+                    f"代码执行超过 {effective_timeout}s 时限触发挂钟强杀"
+                    "（请排查死循环或阻塞等待）"
                 )
                 return RawContainerExecResult(
                     run_id=actual_run_id,
@@ -337,17 +431,19 @@ async def run_command_on_source_in_sandbox(
     command: list[str],
     *,
     language: ProgrammingLanguage = "c",
-    timeout_sec: float = 5.0,
+    timeout_sec: float | None = None,
     run_id: str | None = None,
     runtime_dir: Path | None = None,
-    image: str = SANDBOX_IMAGE,
+    image: str | None = None,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> RawContainerExecResult:
     """将单份学生源码以只读 UTF-8+LF 挂载至 /workspace/<filename> 并在加固容器内执行命令。
 
     专供 C/C++ 容器化 -fsyntax-only 编译语法检查等零宿主执行场景复用同一套安全限额与信号量。
     """
+    cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
     safe_name = validate_safe_filename(filename)
-    runtime_root = (runtime_dir or get_runtime_dir()).resolve()
+    runtime_root = (runtime_dir or get_runtime_dir(cfg)).resolve()
     runtime_root.mkdir(parents=True, exist_ok=True)
 
     actual_run_id = run_id or uuid.uuid4().hex
@@ -383,6 +479,7 @@ async def run_command_on_source_in_sandbox(
             timeout_sec=timeout_sec,
             run_id=actual_run_id,
             image=image,
+            sandbox_config=cfg,
         )
     finally:
         shutil.rmtree(run_dir, ignore_errors=True)
@@ -618,15 +715,18 @@ async def _run_single_case_in_isolated_container(
     case: SandboxTestCaseSpec,
     language: ProgrammingLanguage,
     entry_name: str | None,
-    timeout_sec: float,
+    timeout_sec: float | None,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> RawContainerExecResult:
     """为单条测试用例启动独立加固容器，仅挂载当前单条用例输入 /runner_input/case.json。"""
+    cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
     run_id, run_dir, src_file, case_file = _safe_prepare_single_case_files(
         source_code=source_code,
         filename=filename,
         case=case,
         language=language,
         entry_name=entry_name,
+        runtime_dir=cfg.resolved_runtime_dir,
     )
     try:
         safe_name = src_file.name
@@ -652,6 +752,7 @@ async def _run_single_case_in_isolated_container(
             language=language,
             timeout_sec=timeout_sec,
             run_id=run_id,
+            sandbox_config=cfg,
         )
     finally:
         shutil.rmtree(run_dir, ignore_errors=True)
@@ -664,7 +765,8 @@ async def run_tests_in_sandbox(
     language: ProgrammingLanguage = "python",
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None,
     public_only: bool = False,
-    timeout_sec: int | float = 5,
+    timeout_sec: int | float | None = None,
+    sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> SandboxRunResult:
     """按单用例隔离容器边界执行测试集，并在宿主机内存中完成外置断言与隐藏用例脱敏。
 
@@ -706,6 +808,9 @@ async def run_tests_in_sandbox(
     final_exit_code = 0
     overall_status: SandboxStatus = "ok"
 
+    cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
+    effective_timeout = float(timeout_sec if timeout_sec is not None else cfg.timeout_sec)
+
     for idx, case in enumerate(active_cases):
         raw_res = await _run_single_case_in_isolated_container(
             source_code=source_code,
@@ -713,7 +818,8 @@ async def run_tests_in_sandbox(
             case=case,
             language=language,
             entry_name=entry_name,
-            timeout_sec=float(timeout_sec),
+            timeout_sec=effective_timeout,
+            sandbox_config=cfg,
         )
         total_duration_ms += raw_res.duration_ms
 

@@ -203,7 +203,7 @@ docker build -t educode-sandbox:alpine ./sandbox
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+pip install -e ".[dev]"              # 仅运行服务可执行 pip install -e .（ruff 已包含在运行时依赖中）
 alembic upgrade head
 python -m app.scripts.seed_db        # 幂等导入演示账号与题库
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
@@ -225,7 +225,7 @@ npm run dev
 
 ## ⚙️ 配置说明
 
-所有配置通过 `.env` 注入，完整模板见 [`.env.example`](./.env.example)。
+所有后端与沙箱配置均由 `backend/app/core/config.py` 中的 Pydantic `Settings` 统一读取与校验（环境变量优先于 `.env`，未设置时使用默认值），完整模板见 [`.env.example`](./.env.example)。
 
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
@@ -234,12 +234,14 @@ npm run dev
 | `LLM_API_KEY` | DeepSeek API Key | — |
 | `LLM_BASE_URL` / `LLM_MODEL` | OpenAI 兼容地址与模型 | `https://api.deepseek.com` / `deepseek-chat` |
 | `LLM_TIMEOUT_SEC` / `LLM_MAX_RETRIES` | 单次超时与外层退避重试次数 | `25.0` / `3` |
-| `SANDBOX_IMAGE` | 沙箱镜像名 | `educode-sandbox:alpine` |
+| `SANDBOX_IMAGE` | 沙箱镜像名（统一变量名，不再使用旧前缀名） | `educode-sandbox:alpine` |
 | `SANDBOX_TIMEOUT_SEC` | 沙箱挂钟超时（从容器 start 后计时） | `5` |
 | `SANDBOX_CONCURRENCY_LIMIT` | 沙箱容器并发上限 | `4` |
 | `REVIEW_CONCURRENCY_LIMIT` | 评审并发上限，超限返回 `429` | `4` |
-| `ZOMBIE_REVIEW_TIMEOUT_SEC` | `ai_reviewing` 僵尸记录回收阈值 | `180` |
+| `ORPHAN_CONTAINER_MAX_AGE_SEC` | 沙箱孤儿容器回收阈值（秒） | `60` |
+| `ZOMBIE_REVIEW_TIMEOUT_SEC` | `ai_reviewing` 僵尸记录回收阈值（秒） | `180` |
 | `EDUCODE_RUNTIME_DIR` | 宿主机沙箱临时目录，留空则用系统临时目录 | — |
+| `EDUCODE_DISABLE_BG_TASKS` | 是否禁用启动后的后台巡检任务 | `false` |
 
 ## 🔌 API 概览
 
