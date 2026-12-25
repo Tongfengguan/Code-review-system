@@ -133,7 +133,13 @@ class SSESummaryChunkPayload(BaseModel):
 
 
 class SSEDonePayload(BaseModel):
-    """event: done 载荷（面向学生端终态帧：仅含公开计数与粗粒度隐藏状态，严禁暴露全量通过率）。"""
+    """event: done 载荷（面向学生端终态帧：仅含公开计数与粗粒度隐藏状态，严禁暴露全量通过率）。
+
+    说明：
+    - `overall_score` 为 AI 建议分，仅供参考与启发反馈；
+    - `passed_ai_gate` 与 `status` 严格由后端确定性规则计算
+      （默认要求全量测试通过、非降级且达到门槛分）。
+    """
 
     model_config = ConfigDict(extra="forbid")
 

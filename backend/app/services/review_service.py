@@ -72,6 +72,7 @@ from review_engine.schemas import (
     StudentSandboxSummary,
     build_student_sandbox_summary,
     compute_hidden_test_status,
+    evaluate_ai_gate,
 )
 from review_engine.static_analyzer import analyze_static
 
@@ -560,29 +561,28 @@ async def finalize_submission_review_tx2(
     output: PipelineExecutionOutput,
     model_name: str,
 ) -> SSEDonePayload:
-    """短事务 2：落库 review_reports，按 FOR UPDATE + flush() 顺序更新 superseded 并流转。"""
+    """短事务 2：按确定性门控落库报告，并按 FOR UPDATE + flush() 更新 superseded 并流转。"""
     report = output.report
     tool_evidence = output.tool_evidence
 
-    raw_passed_ai_gate = (
-        (not report.short_circuited)
-        and (not report.signature_gated)
-        and (float(report.overall_score) >= float(prepared.ai_pass_threshold))
+    expected_test_count = len(prepared.review_context.test_cases)
+    gate = evaluate_ai_gate(
+        report=report,
+        tool_evidence=tool_evidence,
+        ai_pass_threshold=float(prepared.ai_pass_threshold),
+        expected_test_count=expected_test_count,
+        gate_policy="all_tests_pass",
     )
+    raw_passed_ai_gate = gate.passed_ai_gate
 
     tests_res = tool_evidence.tests
-    if isinstance(tests_res, SandboxRunResult):
-        pub_passed = tests_res.public_passed
-        pub_total = tests_res.public_total
-        hid_passed = tests_res.hidden_passed
-        hid_total = tests_res.hidden_total
-    elif isinstance(tests_res, dict):
-        pub_passed = int(tests_res.get("public_passed", 0) or 0)
-        pub_total = int(tests_res.get("public_total", 0) or 0)
-        hid_passed = int(tests_res.get("hidden_passed", 0) or 0)
-        hid_total = int(tests_res.get("hidden_total", 0) or 0)
-    else:
-        pub_passed = pub_total = hid_passed = hid_total = 0
+    pub_passed = gate.public_passed
+    pub_total = gate.public_total
+    hid_passed = gate.hidden_passed
+    hid_total = gate.hidden_total
+    authoritative_pass_rate = (
+        round(gate.total_passed / gate.total_count, 3) if gate.total_count > 0 else 0.0
+    )
 
     superseded_submission_id: UUID | None = None
 
@@ -617,7 +617,7 @@ async def finalize_submission_review_tx2(
             model_name=(model_name or settings.LLM_MODEL)[:64],
             ai_score=round(float(report.overall_score), 2),
             passed_ai_gate=effective_passed_ai_gate,
-            test_pass_rate=round(float(report.pass_rate), 3),
+            test_pass_rate=authoritative_pass_rate,
             public_passed_count=pub_passed,
             public_total_count=pub_total,
             hidden_passed_count=hid_passed,
@@ -660,12 +660,16 @@ async def finalize_submission_review_tx2(
             final_status = SubmissionStatus.PENDING_TEACHER
             sub.status = final_status.value
             sub.updated_at = now_utc
+        elif correct_exists is not None and raw_passed_ai_gate:
+            final_status = SubmissionStatus.SUPERSEDED
+            sub.status = final_status.value
+            sub.updated_at = now_utc
+        elif gate.outcome == "failed":
+            final_status = SubmissionStatus.FAILED
+            sub.status = final_status.value
+            sub.updated_at = now_utc
         else:
-            final_status = (
-                SubmissionStatus.SUPERSEDED
-                if (correct_exists is not None and raw_passed_ai_gate)
-                else SubmissionStatus.AI_REJECTED
-            )
+            final_status = SubmissionStatus.AI_REJECTED
             sub.status = final_status.value
             sub.updated_at = now_utc
 
@@ -673,23 +677,56 @@ async def finalize_submission_review_tx2(
 
     if effective_passed_ai_gate:
         done_msg = (
-            f"AI 初审达标（{report.overall_score:.1f} >= {prepared.ai_pass_threshold:.1f}），"
+            f"全量确定性测试通过且 AI 初审建议分达标"
+            f"（{report.overall_score:.1f} >= {prepared.ai_pass_threshold:.1f}），"
             "已自动流转至教师人工终审队列"
         )
     elif correct_exists is not None and raw_passed_ai_gate:
         done_msg = "本题在评审期间已通过教师人工终审锁定，当前提交已归档为被覆盖版本"
-    elif report.short_circuited or report.signature_gated:
-        done_msg = "命中前置语法或入口函数签名门控（0 Token 短路），请修复后重新提交"
+    elif gate.reason_code in ("short_circuited", "signature_gated"):
+        done_msg = "命中前置语法/编译或入口函数签名门控（0 Token 短路），请修复后重新提交"
+    elif gate.reason_code == "review_degraded":
+        done_msg = (
+            "AI 评审服务触发降级，未能完成完整初审校验，"
+            "本次提交未通过初审并标记为 failed，请稍后重试"
+        )
+    elif gate.reason_code in (
+        "missing_test_results",
+        "sandbox_infra_error",
+        "incomplete_test_results",
+    ):
+        done_msg = (
+            "沙箱测试结果缺失或基础设施异常，无法完成确定性验证，"
+            "本次提交已标记为 failed，请稍后重试"
+        )
+    elif gate.reason_code in (
+        "sandbox_tests_failed",
+        "sandbox_compile_error",
+        "sandbox_timeout",
+        "sandbox_oom",
+        "sandbox_runtime_error",
+    ):
+        done_msg = (
+            f"未通过确定性测试用例门槛（AI 建议分 {report.overall_score:.1f} 不可覆盖测试失败），"
+            "请根据行级启发引导排查公开与隐藏边界后重新提交"
+        )
     else:
         done_msg = (
-            f"AI 初审得分 {report.overall_score:.1f} 未达过审门槛 "
-            f"({prepared.ai_pass_threshold:.1f})，请根据行级启发引导修改后重新提交"
+            f"全量测试用例已通过，但 AI 建议分 {report.overall_score:.1f} 未达过审门槛 "
+            f"({prepared.ai_pass_threshold:.1f})，请根据代码质量与启发引导优化后重新提交"
         )
 
+    configured_hidden_total = sum(
+        1 for tc in prepared.review_context.test_cases if not tc.is_public
+    )
+    tests_evaluated = (tests_res is not None) and (
+        gate.reason_code
+        not in ("missing_test_results", "sandbox_infra_error", "incomplete_test_results")
+    )
     hidden_status = compute_hidden_test_status(
         hid_passed,
-        hid_total,
-        evaluated=(tests_res is not None),
+        max(hid_total, configured_hidden_total),
+        evaluated=tests_evaluated,
     )
     hidden_ids, hidden_names = _collect_hidden_tokens(prepared.review_context.test_cases)
     student_rubric_scores = [

@@ -66,7 +66,13 @@ export type PipelineStepName =
 
 export type GuardrailLayer = "L1_SCHEMA" | "L2_ANTI_LEAK";
 
-export type SandboxStatus = "ok" | "runtime_error" | "compile_error" | "timeout" | "oom";
+export type SandboxStatus =
+  | "ok"
+  | "runtime_error"
+  | "compile_error"
+  | "timeout"
+  | "oom"
+  | "infra_error";
 
 export type HiddenTestCoarseStatus =
   | "not_configured"

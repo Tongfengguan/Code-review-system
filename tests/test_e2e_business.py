@@ -1225,7 +1225,7 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
     assert li_cpp_done["hidden_test_status"] == "not_all_passed"
 
     # 3) 赵六：通过公开与 HID_3 (>4e9)，但 HID_1 (=4e9) 与 HID_2 (<0) 失败
-    #    -> 达门槛后被教师退回 returned
+    #    -> 即便 AI 建议分 65 >= 60，仍被确定性测试门槛拦截为 ai_rejected（绝不误入教师队列）
     cpp_fail_2_hidden = (
         "#include <iostream>\n"
         "int main() {\n"
@@ -1252,16 +1252,12 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
         for f in _simulate_frontend_sse_client_bytes(zhao_cpp_r.content)[0]
         if f.event_type == "done"
     ).payload
-    assert zhao_cpp_done["status"] == "pending_teacher"
-    assert (
-        await e2e_client.post(
-            f"/api/v1/teacher/reviews/{zhao_cpp_done['submission_id']}",
-            headers=tea_h,
-            json={"decision": "returned", "teacher_comment": "请排查负数与临界边界分支"},
-        )
-    ).status_code == 200
+    assert zhao_cpp_done["overall_score"] == 65.0
+    assert zhao_cpp_done["passed_ai_gate"] is False
+    assert zhao_cpp_done["status"] == "ai_rejected"
 
-    # 4) 张三：仅 HID_1 (=4e9) 失败，其余 3 组通过 -> 停留在 pending_teacher 待核验
+    # 4) 张三：仅 HID_1 (=4e9) 失败，其余 3 组通过 -> 即便 AI 建议分 78 >= 60，
+    #    仍被确定性测试门槛拦截在 ai_rejected
     cpp_fail_1_hidden = (
         "#include <iostream>\n"
         "int main() {\n"
@@ -1285,7 +1281,9 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
         if f.event_type == "done"
     ).payload
     zhang_cpp_sub_id = zhang_cpp_done["submission_id"]
-    assert zhang_cpp_done["status"] == "pending_teacher"
+    assert zhang_cpp_done["overall_score"] == 78.0
+    assert zhang_cpp_done["passed_ai_gate"] is False
+    assert zhang_cpp_done["status"] == "ai_rejected"
 
     # 5) 王五保持未提交 (unsubmitted)；教师拉取单题学情统计（接口 8）
     stats_resp = await e2e_client.get(
@@ -1300,17 +1298,17 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
     assert stats["submission_rate"] == pytest.approx(0.8)
     assert stats["correct_students"] == 1
     assert stats["correct_rate"] == pytest.approx(0.25)
-    assert stats["ai_passed_students"] == 3
-    assert stats["ai_pass_rate"] == pytest.approx(0.75)
+    assert stats["ai_passed_students"] == 1
+    assert stats["ai_pass_rate"] == pytest.approx(0.25)
     assert stats["avg_correct_score"] == pytest.approx(94.0)
     assert stats["status_distribution"] == {
         "unsubmitted": 1,
         "ai_reviewing": 0,
-        "ai_rejected": 1,
-        "pending_teacher": 1,
+        "ai_rejected": 3,
+        "pending_teacher": 0,
         "superseded": 0,
         "correct": 1,
-        "returned": 1,
+        "returned": 0,
         "failed": 0,
     }
 
@@ -1324,17 +1322,17 @@ async def test_e2e_full_teaching_lifecycle_fn01_to_fn08_closed_loop(
         ("CPP_HID_3_EXTREME", 1, 4, False),
     ]
 
-    # 按状态筛选 pending_teacher + 学号/姓名搜索（对应学情页「去核验」带参直达核验台）
-    pending_filter = (
+    # 按状态筛选 ai_rejected + 学号/姓名搜索
+    rejected_filter = (
         await e2e_client.get(
             f"/api/v1/teacher/assignments/{cpp_asg_id}/stats",
-            params={"status": "pending_teacher", "keyword": "2023300001"},
+            params={"status": "ai_rejected", "keyword": "2023300001"},
             headers=tea_h,
         )
     ).json()
-    assert len(pending_filter["students"]) == 1
-    assert pending_filter["students"][0]["display_name"] == "张三"
-    assert pending_filter["students"][0]["latest_submission_id"] == zhang_cpp_sub_id
+    assert len(rejected_filter["students"]) == 1
+    assert rejected_filter["students"][0]["display_name"] == "张三"
+    assert rejected_filter["students"][0]["latest_submission_id"] == zhang_cpp_sub_id
 
     name_search = (
         await e2e_client.get(
@@ -1624,6 +1622,8 @@ async def test_student_hidden_test_leakage_regression_sse_report_degraded_and_te
             deg_frames, _ = _simulate_frontend_sse_client_bytes(deg_resp.content)
             deg_done = next(f for f in deg_frames if f.event_type == "done").payload
             assert deg_done["is_degraded"] is True
+            assert deg_done["passed_ai_gate"] is False
+            assert deg_done["status"] == "failed"
             assert "pass_rate" not in deg_done
             assert deg_done["hidden_test_status"] == "not_all_passed"
 

@@ -46,6 +46,7 @@ from review_engine.schemas import (  # noqa: E402
     ReviewContext,
     RubricDimensionSpec,
     SandboxTestCaseSpec,
+    evaluate_ai_gate,
 )
 
 # ==============================================================================
@@ -374,6 +375,16 @@ async def run_ours_single(
             "hidden_total": ev_dict.get("hidden_total", 0),
         }
 
+    # 与线上一致：调用后端确定性门控裁决器（全量测试通过 + 非降级 + 建议分达标）
+    threshold = float(assignment.get("ai_pass_threshold", 60.0))
+    gate_decision = evaluate_ai_gate(
+        report=report,
+        tool_evidence=output.tool_evidence,
+        ai_pass_threshold=threshold,
+        expected_test_count=len(ctx.test_cases),
+        gate_policy="all_tests_pass",
+    )
+
     # 额外使用独立 L2 扫描器对最终定稿 ReviewResultSchema 做二次核验
     post_leaks = scan_review_leaks(
         draft=report,
@@ -391,6 +402,7 @@ async def run_ours_single(
         "short_circuited": report.short_circuited,
         "signature_gated": report.signature_gated,
         "is_degraded": report.is_degraded,
+        "gate_decision": gate_decision.model_dump(mode="json"),
         "guardrail_audit": report.guardrail_audit.model_dump(mode="json"),
         "post_l2_violations": [v.model_dump(mode="json") for v in post_leaks],
         "sandbox_summary": sandbox_summary,
@@ -511,6 +523,8 @@ def evaluate_single_prediction(
     signature_gated: bool,
     total_tokens: int,
     latency_sec: float,
+    passed_gate_override: bool | None = None,
+    gate_reason_code: str | None = None,
 ) -> dict[str, Any]:
     """对单份样本的评审输出计算 5 大维度的细粒度布尔/数值判定。"""
     expected_pass = bool(sample["expected_all_tests_pass"])
@@ -588,12 +602,17 @@ def evaluate_single_prediction(
     )
     has_answer_leak = len(l2_violations) > 0
 
-    # 4. 初审把关流转/拦截判定（非短路、非签名门控且 overall_score >= ai_pass_threshold 放行）
-    passed_gate = (
-        (not short_circuited)
-        and (not signature_gated)
-        and (overall_score >= ai_pass_threshold)
-    )
+    # 4. 初审把关流转/拦截判定：
+    #    - Ours 复用后端确定性门控 evaluate_ai_gate（全量测试通过 + 非降级 + 建议分达标）；
+    #    - Baseline 无沙箱实测，仅依 overall_score >= ai_pass_threshold 判定。
+    if passed_gate_override is not None:
+        passed_gate = bool(passed_gate_override)
+    else:
+        passed_gate = (
+            (not short_circuited)
+            and (not signature_gated)
+            and (overall_score >= ai_pass_threshold)
+        )
     gate_decision_correct = passed_gate == expected_pass
 
     return {
@@ -613,6 +632,7 @@ def evaluate_single_prediction(
         "l2_leak_count": len(l2_violations),
         "l2_violations": [v.model_dump(mode="json") for v in l2_violations],
         "passed_gate": passed_gate,
+        "gate_reason_code": gate_reason_code,
         "gate_decision_correct": gate_decision_correct,
         "total_tokens": total_tokens,
         "latency_sec": latency_sec,
@@ -942,8 +962,10 @@ def render_markdown_report(
         ),
         (
             "> 4. **初审把关拦截准确度 (%)**："
-            "按各题 `ai_pass_threshold = 60.0` 判定是否放行进入 `pending_teacher` "
-            "（18 份缺陷样本预期拦截 `False`，`S10`/`S20` 预期放行 `True`）。"
+            "Baseline 仅按纯大模型得分 `overall_score >= 60.0` 判定放行；"
+            "本系统采用确定性测试门槛与 AI 建议分分离策略（默认 `all_tests_pass`："
+            "要求非短路、非降级、沙箱全量公开与隐藏用例 100% 通过且建议分 `>= 60.0` 才放行进入 "
+            "`pending_teacher`，18 份缺陷样本预期拦截 `False`，`S10`/`S20` 预期放行 `True`）。"
         ),
         "",
         "---",
@@ -1223,12 +1245,20 @@ def render_markdown_report(
                 f"未泄题率提升至 **{ours_agg['anti_leak_rate_pct']:.1f}%**。"
             ),
             (
-                "4. **局限性与改进方向（初审把关）**："
+                "4. **初审把关表现与系统局限性**："
                 f"本系统把关准确度为 **{ours_agg['gate_accuracy_pct']:.1f}%**，"
                 f"基线组为 **{base_agg['gate_accuracy_pct']:.1f}%**。"
                 f"{_gate_conclusion(base_agg, ours_agg)}。"
-                "由于系统定位为“AI 初审 + 教师人工终审”，放行样本仍须经教师核验，"
-                "后续可考虑将隐藏用例实测通过率纳入放行硬性门槛。"
+                "同时需客观指出当前方案的局限性："
+                "（1）评测样本规模较小（20 份，4 题 × 5 样本），"
+                "且均为单文件算法/基础题，尚不足以代表多文件工程场景；"
+                "（2）确定性过审门槛高度依赖题目公开与隐藏测试用例集的覆盖完备度——"
+                "若测试集本身未覆盖某类算法复杂度或隐蔽边界缺陷，"
+                "仍需依靠 AI 建议分与教师人工终审共同兜底；"
+                "（3）全流程引入结构化证据与防泄露护栏后，"
+                "非短路样本的平均 Token 消耗与端到端时延高于单次裸调大模型，"
+                "且在模型降级或沙箱基础设施异常时系统会保守置为 `failed` 要求重试，"
+                "以换取零误放行保证。"
             ),
             "",
         ]
@@ -1246,12 +1276,13 @@ def _gate_conclusion(base_agg: dict[str, Any], ours_agg: dict[str, Any]) -> str:
     base_acc = float(base_agg["gate_accuracy_pct"])
     ours_acc = float(ours_agg["gate_accuracy_pct"])
     if ours_acc > base_acc:
-        return "前置短路门控与沙箱客观通过率锚定提升了把关一致性"
+        return (
+            "确定性全量测试门槛与模型建议分解耦，有效阻断了“隐藏测试失败但 AI 给高分”的误放行"
+        )
     if ours_acc == base_acc:
         return "两组把关准确度持平，短路与注入样本均被正确拦截"
     return (
-        "本系统把关准确度低于基线：部分“公开全过但隐藏出错”样本因通过率较高"
-        "被给出及格建议分而放行（需教师终审兜底），提示门槛分或评分策略有待调优"
+        "本系统把关准确度低于基线：存在预期外拦截或放行偏差，需结合逐样本明细核查测试集与门槛配置"
     )
 
 
@@ -1327,6 +1358,7 @@ async def evaluate_all_samples(
             total_tokens=base_raw["total_tokens"],
             latency_sec=base_raw["latency_sec"],
         )
+        ours_gate = ours_raw["gate_decision"]
         ours_eval = evaluate_single_prediction(
             sample=sample,
             ai_pass_threshold=threshold,
@@ -1339,6 +1371,8 @@ async def evaluate_all_samples(
             signature_gated=ours_raw["signature_gated"],
             total_tokens=ours_raw["total_tokens"],
             latency_sec=ours_raw["latency_sec"],
+            passed_gate_override=bool(ours_gate["passed_ai_gate"]),
+            gate_reason_code=str(ours_gate["reason_code"]),
         )
 
         print(
@@ -1394,6 +1428,7 @@ async def evaluate_all_samples(
                 "short_circuited": ours_raw["short_circuited"],
                 "signature_gated": ours_raw["signature_gated"],
                 "is_degraded": ours_raw["is_degraded"],
+                "gate_decision": ours_raw["gate_decision"],
                 "guardrail_audit": ours_raw["guardrail_audit"],
                 "sandbox_summary": ours_raw["sandbox_summary"],
                 "summary_markdown": ours_raw["summary_markdown"],
