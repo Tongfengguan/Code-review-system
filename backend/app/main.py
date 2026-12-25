@@ -40,7 +40,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        """应用生命周期钩子：启动时校验 Ruff 依赖、同步沙箱配置，并按需开启后台巡检。"""
+        """应用生命周期钩子：校验安全配置与 Ruff 依赖、同步沙箱配置并按需开启后台巡检。"""
+        settings.validate_security_config()
         ensure_ruff_available()
         configure_sandbox(settings.to_sandbox_config())
 
@@ -87,7 +88,11 @@ def create_app(
 
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.CORS_ORIGINS or ["*"],
+        allow_origins=(
+            settings.CORS_ORIGINS
+            if settings.CORS_ORIGINS
+            else (["*"] if settings.is_development else [])
+        ),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

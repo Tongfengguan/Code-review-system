@@ -1309,3 +1309,302 @@ async def test_leaderboard_top_10_truncation_with_my_rank_beyond_top_10(
     assert len(body["top_entries"]) == 10
     assert body["my_rank"] == 12
     assert body["my_final_score"] == 88.0
+
+
+# ==============================================================================
+# 4. 双教师双作业归属隔离（越权拦截）与非开发环境演示账号保护测试
+# ==============================================================================
+
+
+async def test_two_teachers_two_assignments_ownership_isolation(
+    api_client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """两个教师、两个作业的完整越权测试，同时保留学生/教师角色隔离断言。"""
+    base_time = datetime(2027, 2, 1, 9, 0, 0, tzinfo=UTC)
+
+    async with session_factory() as session:
+        # 非 development 环境下 seed_database 必须拒绝创建演示账号
+        with pytest.raises(RuntimeError, match="APP_ENV=development"):
+            await seed_database(session, app_env="production")
+
+        teacher_1 = User(
+            username="T_OWNER_1",
+            display_name="张老师",
+            student_no=None,
+            password_hash=hash_password("TeacherPass1!"),
+            role=UserRole.TEACHER.value,
+        )
+        teacher_2 = User(
+            username="T_OWNER_2",
+            display_name="李老师",
+            student_no=None,
+            password_hash=hash_password("TeacherPass2!"),
+            role=UserRole.TEACHER.value,
+        )
+        student = User(
+            username="2023309901",
+            display_name="王同学",
+            student_no="2023309901",
+            password_hash=hash_password("StudentPass1!"),
+            role=UserRole.STUDENT.value,
+        )
+        session.add_all([teacher_1, teacher_2, student])
+        await session.flush()
+
+        spec_1 = _sample_assignment_payload(title="教师1的作业：数组去重")
+        asg_1 = Assignment(
+            teacher_id=teacher_1.id,
+            title=spec_1["title"],
+            description_md=spec_1["description_md"],
+            language="python",
+            starter_code=spec_1["starter_code"],
+            entry_signature=spec_1["entry_signature"],
+            rubric_config=spec_1["rubric_config"],
+            test_cases_config=spec_1["test_cases_config"],
+            ai_pass_threshold=60.0,
+            max_score=100.0,
+            policy_level="strict_socratic",
+            deadline=datetime(2027, 6, 30, 23, 59, 59, tzinfo=UTC),
+            is_published=True,
+        )
+        spec_2 = _sample_assignment_payload(title="教师2的作业：链表反转")
+        asg_2 = Assignment(
+            teacher_id=teacher_2.id,
+            title=spec_2["title"],
+            description_md=spec_2["description_md"],
+            language="python",
+            starter_code=spec_2["starter_code"],
+            entry_signature=spec_2["entry_signature"],
+            rubric_config=spec_2["rubric_config"],
+            test_cases_config=spec_2["test_cases_config"],
+            ai_pass_threshold=70.0,
+            max_score=100.0,
+            policy_level="strict_socratic",
+            deadline=datetime(2027, 6, 30, 23, 59, 59, tzinfo=UTC),
+            is_published=True,
+        )
+        session.add_all([asg_1, asg_2])
+        await session.flush()
+
+        code_a1_v1 = "def binary_search(nums, target):\n    return -1\n"
+        code_a1_v2 = "def binary_search(nums, target):\n    return 0\n"
+        code_a2_v1 = "def binary_search(nums, target):\n    return 2\n"
+
+        sub_a1_v1 = Submission(
+            assignment_id=asg_1.id,
+            student_id=student.id,
+            version_no=1,
+            filename="solution.py",
+            source_code=code_a1_v1,
+            code_sha256=_sha256(code_a1_v1),
+            status=SubmissionStatus.AI_REJECTED.value,
+            created_at=base_time,
+            updated_at=base_time,
+        )
+        sub_a1_v2 = Submission(
+            assignment_id=asg_1.id,
+            student_id=student.id,
+            version_no=2,
+            filename="solution.py",
+            source_code=code_a1_v2,
+            code_sha256=_sha256(code_a1_v2),
+            status=SubmissionStatus.PENDING_TEACHER.value,
+            created_at=base_time + timedelta(minutes=5),
+            updated_at=base_time + timedelta(minutes=5),
+        )
+        sub_a2_v1 = Submission(
+            assignment_id=asg_2.id,
+            student_id=student.id,
+            version_no=1,
+            filename="solution.py",
+            source_code=code_a2_v1,
+            code_sha256=_sha256(code_a2_v1),
+            status=SubmissionStatus.PENDING_TEACHER.value,
+            created_at=base_time + timedelta(minutes=10),
+            updated_at=base_time + timedelta(minutes=10),
+        )
+        session.add_all([sub_a1_v1, sub_a1_v2, sub_a2_v1])
+        await session.flush()
+
+        for sub_obj, score in ((sub_a1_v1, 45.0), (sub_a1_v2, 82.0), (sub_a2_v1, 88.0)):
+            session.add(
+                ReviewReport(
+                    submission_id=sub_obj.id,
+                    model_name="deepseek-chat",
+                    ai_score=score,
+                    passed_ai_gate=score >= 60.0,
+                    test_pass_rate=1.0 if score >= 60.0 else 0.0,
+                    public_passed_count=1 if score >= 60.0 else 0,
+                    public_total_count=1,
+                    hidden_passed_count=2 if score >= 60.0 else 0,
+                    hidden_total_count=2,
+                    rubric_scores=[],
+                    annotations=[],
+                    tool_evidence={"static": {}, "tests": {"case_results": []}},
+                    guardrail_audit={},
+                    summary_markdown="评审总结",
+                    short_circuited=False,
+                    signature_gated=False,
+                    is_degraded=False,
+                    total_tokens=100,
+                    latency_ms=300,
+                )
+            )
+
+        await session.commit()
+
+    t1_headers = _auth_headers(teacher_1)
+    t2_headers = _auth_headers(teacher_2)
+    stu_headers = _auth_headers(student)
+
+    # 1) 作业列表与详情归属隔离
+    t1_list = (await api_client.get("/api/v1/assignments", headers=t1_headers)).json()
+    t2_list = (await api_client.get("/api/v1/assignments", headers=t2_headers)).json()
+    stu_list = (await api_client.get("/api/v1/assignments", headers=stu_headers)).json()
+    assert [a["id"] for a in t1_list] == [str(asg_1.id)]
+    assert [a["id"] for a in t2_list] == [str(asg_2.id)]
+    assert {a["id"] for a in stu_list} == {str(asg_1.id), str(asg_2.id)}
+
+    assert (
+        await api_client.get(f"/api/v1/assignments/{asg_2.id}", headers=t1_headers)
+    ).status_code == 403
+    assert (
+        await api_client.get(f"/api/v1/assignments/{asg_1.id}", headers=t2_headers)
+    ).status_code == 403
+    assert (
+        await api_client.get(f"/api/v1/assignments/{asg_1.id}", headers=t1_headers)
+    ).status_code == 200
+
+    # 2) 更新作业归属校验（含学生角色 403 校验）
+    assert (
+        await api_client.put(
+            f"/api/v1/teacher/assignments/{asg_2.id}",
+            headers=t1_headers,
+            json=_sample_assignment_payload(title="越权篡改标题"),
+        )
+    ).status_code == 403
+    assert (
+        await api_client.put(
+            f"/api/v1/teacher/assignments/{asg_1.id}",
+            headers=stu_headers,
+            json=_sample_assignment_payload(title="学生越权篡改"),
+        )
+    ).status_code == 403
+    ok_update = await api_client.put(
+        f"/api/v1/teacher/assignments/{asg_2.id}",
+        headers=t2_headers,
+        json=_sample_assignment_payload(title="教师2本人修订标题", ai_pass_threshold=72.0),
+    )
+    assert ok_update.status_code == 200
+    assert ok_update.json()["title"] == "教师2本人修订标题"
+
+    # 3) 单题学情统计归属校验（含学生角色 403 校验）
+    assert (
+        await api_client.get(
+            f"/api/v1/teacher/assignments/{asg_2.id}/stats",
+            headers=t1_headers,
+        )
+    ).status_code == 403
+    assert (
+        await api_client.get(
+            f"/api/v1/teacher/assignments/{asg_1.id}/stats",
+            headers=t2_headers,
+        )
+    ).status_code == 403
+    assert (
+        await api_client.get(
+            f"/api/v1/teacher/assignments/{asg_1.id}/stats",
+            headers=stu_headers,
+        )
+    ).status_code == 403
+    t1_stats = await api_client.get(
+        f"/api/v1/teacher/assignments/{asg_1.id}/stats",
+        headers=t1_headers,
+    )
+    assert t1_stats.status_code == 200
+    assert t1_stats.json()["assignment_id"] == str(asg_1.id)
+
+    # 4) 教师待审队列归属过滤与指定作业越权拦截（含学生角色 403 校验）
+    assert (
+        await api_client.get("/api/v1/teacher/reviews/queue", headers=stu_headers)
+    ).status_code == 403
+
+    t1_queue_resp = await api_client.get("/api/v1/teacher/reviews/queue", headers=t1_headers)
+    assert t1_queue_resp.status_code == 200
+    t1_queue = t1_queue_resp.json()
+    assert t1_queue["total"] == 1
+    assert t1_queue["pending_total_count"] == 1
+    assert [item["submission_id"] for item in t1_queue["items"]] == [str(sub_a1_v2.id)]
+
+    t2_queue_resp = await api_client.get("/api/v1/teacher/reviews/queue", headers=t2_headers)
+    assert t2_queue_resp.status_code == 200
+    t2_queue = t2_queue_resp.json()
+    assert t2_queue["total"] == 1
+    assert t2_queue["pending_total_count"] == 1
+    assert [item["submission_id"] for item in t2_queue["items"]] == [str(sub_a2_v1.id)]
+
+    # 跨教师指定 assignment_id 查询队列 -> 403
+    assert (
+        await api_client.get(
+            f"/api/v1/teacher/reviews/queue?assignment_id={asg_2.id}",
+            headers=t1_headers,
+        )
+    ).status_code == 403
+    assert (
+        await api_client.get(
+            f"/api/v1/teacher/reviews/queue?assignment_id={asg_1.id}",
+            headers=t2_headers,
+        )
+    ).status_code == 403
+
+    # 5) 教师提交终审归属校验（含学生角色 403 校验）
+    assert (
+        await api_client.post(
+            f"/api/v1/teacher/reviews/{sub_a2_v1.id}",
+            headers=t1_headers,
+            json={"decision": "correct", "final_score": 95.0, "teacher_comment": "越权终审"},
+        )
+    ).status_code == 403
+    assert (
+        await api_client.post(
+            f"/api/v1/teacher/reviews/{sub_a1_v2.id}",
+            headers=stu_headers,
+            json={"decision": "correct", "final_score": 95.0, "teacher_comment": "学生越权"},
+        )
+    ).status_code == 403
+
+    # 归属教师本人终审应当成功
+    t2_decide = await api_client.post(
+        f"/api/v1/teacher/reviews/{sub_a2_v1.id}",
+        headers=t2_headers,
+        json={"decision": "correct", "final_score": 92.0, "teacher_comment": "归属教师通过"},
+    )
+    assert t2_decide.status_code == 200
+    assert t2_decide.json()["status"] == "correct"
+
+    # 6) 评审报告与版本 Diff 跨教师越权拦截
+    assert (
+        await api_client.get(
+            f"/api/v1/submissions/{sub_a2_v1.id}/report",
+            headers=t1_headers,
+        )
+    ).status_code == 403
+    assert (
+        await api_client.get(
+            f"/api/v1/submissions/{sub_a2_v1.id}/report",
+            headers=t2_headers,
+        )
+    ).status_code == 200
+    assert (
+        await api_client.get(
+            f"/api/v1/submissions/diff?base_id={sub_a1_v1.id}&target_id={sub_a1_v2.id}",
+            headers=t2_headers,
+        )
+    ).status_code == 403
+    assert (
+        await api_client.get(
+            f"/api/v1/submissions/diff?base_id={sub_a1_v1.id}&target_id={sub_a1_v2.id}",
+            headers=t1_headers,
+        )
+    ).status_code == 200

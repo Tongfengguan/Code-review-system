@@ -21,8 +21,16 @@ import pytest
 from pydantic import ValidationError
 from pydantic_settings import SettingsError
 
-from app.core.config import BACKEND_DIR, REPO_ROOT, Settings
+from app.core.config import (
+    BACKEND_DIR,
+    INSECURE_DEFAULT_JWT_SECRET,
+    INSECURE_DEFAULT_POSTGRES_PASSWORD,
+    REPO_ROOT,
+    Settings,
+)
+from app.core.security import ensure_runtime_jwt_security
 from app.main import create_app
+from app.scripts.seed_db import ensure_demo_seed_allowed
 from review_engine.sandbox_runner import (
     SandboxRuntimeConfig,
     _get_sandbox_semaphore,
@@ -42,6 +50,11 @@ _ISOLATED_ENV_KEYS = (
     "APP_ENV",
     "BACKEND_PORT",
     "CORS_ORIGINS",
+    "ALLOW_DEMO_ACCOUNTS",
+    "POSTGRES_PASSWORD",
+    "DATABASE_URL",
+    "JWT_SECRET",
+    "JWT_ALGORITHM",
     "SANDBOX_IMAGE",
     "EDUCODE_SANDBOX_IMAGE",
     "SANDBOX_TIMEOUT_SEC",
@@ -398,3 +411,114 @@ async def test_app_lifespan_fails_fast_when_ruff_missing() -> None:
     ):
         async with app.router.lifespan_context(app):
             pass
+
+
+# ==============================================================================
+# 5. 非 development 环境安全默认值拒绝、无秘密泄露报错、演示种子限制与端口绑定校验
+# ==============================================================================
+
+
+def test_non_dev_rejects_default_secrets_and_never_leaks_secret_values(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """非 development 环境拒绝默认 JWT 密钥、开发数据库密码和演示账号，且报错不含秘密。"""
+    weak_jwt = "too_short_weak_jwt_secret_123"
+    custom_pg_secret = "StrongPgPwd_2026_NotLeaked!"
+    strong_jwt_secret = "S" * 40
+
+    # 1) 全默认配置切至 production 立即失败，且不泄露默认密钥/密码
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(ValidationError) as exc_all_defaults:
+        Settings(_env_file=None)
+    err_text = str(exc_all_defaults.value)
+    assert "JWT_SECRET" in err_text
+    assert "POSTGRES_PASSWORD" in err_text
+    assert "DATABASE_URL" in err_text
+    assert INSECURE_DEFAULT_JWT_SECRET not in err_text
+    assert INSECURE_DEFAULT_POSTGRES_PASSWORD not in err_text
+
+    # 2) 短弱 JWT 密钥被拒绝且明文不出现在错误信息中
+    monkeypatch.setenv("JWT_SECRET", weak_jwt)
+    monkeypatch.setenv("POSTGRES_PASSWORD", custom_pg_secret)
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        f"postgresql+asyncpg://educode:{custom_pg_secret}@127.0.0.1:5432/educode_db",
+    )
+    with pytest.raises(ValidationError) as exc_weak_jwt:
+        Settings(_env_file=None)
+    weak_err = str(exc_weak_jwt.value)
+    assert "JWT_SECRET" in weak_err
+    assert weak_jwt not in weak_err
+    assert custom_pg_secret not in weak_err
+
+    # 3) 启用 ALLOW_DEMO_ACCOUNTS=true 在 staging 环境被拒绝
+    monkeypatch.setenv("APP_ENV", "staging")
+    monkeypatch.setenv("JWT_SECRET", strong_jwt_secret)
+    monkeypatch.setenv("ALLOW_DEMO_ACCOUNTS", "true")
+    with pytest.raises(ValidationError, match="ALLOW_DEMO_ACCOUNTS"):
+        Settings(_env_file=None)
+
+    # 4) 正确配置所有生产安全项后通过，且 repr(cfg) 不打印任何敏感字段
+    monkeypatch.setenv("ALLOW_DEMO_ACCOUNTS", "false")
+    prod_cfg = Settings(_env_file=None)
+    assert prod_cfg.is_development is False
+    cfg_repr = repr(prod_cfg)
+    assert strong_jwt_secret not in cfg_repr
+    assert custom_pg_secret not in cfg_repr
+
+
+def test_jwt_algorithm_none_and_runtime_security_guard(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """禁止 JWT_ALGORITHM=none，且运行期 JWT 安全守卫在非 development 弱配置下快速失败。"""
+    monkeypatch.setenv("JWT_ALGORITHM", "none")
+    with pytest.raises(ValidationError, match="JWT_ALGORITHM"):
+        Settings(_env_file=None)
+
+    monkeypatch.delenv("JWT_ALGORITHM", raising=False)
+    fake_prod_settings = Settings(_env_file=None)
+    object.__setattr__(fake_prod_settings, "APP_ENV", "production")
+    with (
+        patch("app.core.security.settings", fake_prod_settings),
+        pytest.raises(RuntimeError) as exc_runtime,
+    ):
+        ensure_runtime_jwt_security()
+    assert INSECURE_DEFAULT_JWT_SECRET not in str(exc_runtime.value)
+    assert INSECURE_DEFAULT_POSTGRES_PASSWORD not in str(exc_runtime.value)
+
+
+@pytest.mark.asyncio
+async def test_app_lifespan_fails_fast_on_insecure_non_dev_settings(clean_env: None) -> None:
+    """应用启动阶段若检测到非 development 缺少安全配置，必须立即启动失败且不泄露秘密。"""
+    fake_prod_settings = Settings(_env_file=None)
+    object.__setattr__(fake_prod_settings, "APP_ENV", "production")
+    app = create_app(enable_background_tasks=False)
+    with (
+        patch("app.main.settings", fake_prod_settings),
+        pytest.raises(ValueError) as exc_startup,
+    ):
+        async with app.router.lifespan_context(app):
+            pass
+    startup_msg = str(exc_startup.value)
+    assert "JWT_SECRET" in startup_msg
+    assert INSECURE_DEFAULT_JWT_SECRET not in startup_msg
+    assert INSECURE_DEFAULT_POSTGRES_PASSWORD not in startup_msg
+
+
+def test_demo_seed_only_allowed_in_development() -> None:
+    """演示账号种子初始化仅允许在明确的 development 模式下执行，非 development 一律拒绝。"""
+    ensure_demo_seed_allowed(app_env="development")
+    for non_dev in ("production", "staging", "test", ""):
+        with pytest.raises(RuntimeError, match="APP_ENV=development"):
+            ensure_demo_seed_allowed(app_env=non_dev)
+
+
+def test_docker_compose_postgres_binds_loopback_only() -> None:
+    """docker-compose.yml 默认 PostgreSQL 端口必须仅绑定 127.0.0.1，避免对局域网开放。"""
+    compose_path = REPO_ROOT / "docker-compose.yml"
+    assert compose_path.is_file()
+    content = compose_path.read_text(encoding="utf-8")
+    assert '"127.0.0.1:${POSTGRES_PORT:-5432}:5432"' in content
+    assert '"${POSTGRES_PORT:-5432}:5432"' not in content

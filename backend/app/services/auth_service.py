@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import DEMO_USERNAMES, settings
 from app.core.security import create_access_token, verify_password
 from app.models.user import User
 from app.schemas.auth import LoginRequest, TokenResponse, UserProfileResponse
@@ -16,7 +17,14 @@ async def authenticate_and_issue_token(
     req: LoginRequest,
 ) -> TokenResponse:
     """校验用户名与 pwdlib 密码哈希，成功则签发 JWT Bearer Token，失败返 401。"""
-    stmt = select(User).where(User.username == req.username.strip())
+    username = req.username.strip()
+    if not settings.is_development and username in DEMO_USERNAMES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="非 development 环境禁止使用演示账号登录",
+        )
+
+    stmt = select(User).where(User.username == username)
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 

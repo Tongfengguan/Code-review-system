@@ -38,14 +38,20 @@ from app.schemas.teacher import (
 async def get_teacher_assignment_stats(
     db: AsyncSession,
     assignment_id: UUID,
+    teacher: User,
     status_filter: StudentAssignmentViewStatus | None = None,
     keyword: str | None = None,
 ) -> TeacherAssignmentStatsResponse:
-    """基于现有 5 表聚合单题提交率、正确率、AI 过关率、状态分布、失败用例 Top 3 与学生明细。"""
+    """基于现有 5 表聚合单题学情统计、状态分布、失败用例 Top 3 与学生明细（校验作业归属）。"""
     asg_res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
     asg = asg_res.scalar_one_or_none()
     if asg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标作业不存在")
+    if asg.teacher_id != teacher.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：无权查看其他教师作业的学情统计",
+        )
 
     stu_stmt = (
         select(User)
@@ -287,13 +293,26 @@ async def get_teacher_assignment_stats(
 
 async def get_teacher_review_queue(
     db: AsyncSession,
+    teacher: User,
     assignment_id: UUID | None = None,
     status_param: str | None = SubmissionStatus.PENDING_TEACHER.value,
     page: int = 1,
     page_size: int = 20,
 ) -> TeacherReviewQueueResponse:
-    """分页拉取教师人工核验队列（默认 pending_teacher 并排除 superseded，附带上一版本 ID）。"""
-    filters = []
+    """分页拉取当前教师归属作业的核验队列（默认 pending_teacher 并排除 superseded）。"""
+    if assignment_id is not None:
+        asg = (
+            await db.execute(select(Assignment).where(Assignment.id == assignment_id))
+        ).scalar_one_or_none()
+        if asg is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标作业不存在")
+        if asg.teacher_id != teacher.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：无权查看其他教师作业的待审队列",
+            )
+
+    filters = [Assignment.teacher_id == teacher.id]
     if assignment_id is not None:
         filters.append(Submission.assignment_id == assignment_id)
 
@@ -316,17 +335,29 @@ async def get_teacher_review_queue(
             ) from exc
         filters.append(Submission.status == enum_status.value)
 
-    total_stmt = select(func.count(Submission.id)).where(*filters)
+    total_stmt = (
+        select(func.count(Submission.id))
+        .join(Assignment, Submission.assignment_id == Assignment.id)
+        .where(*filters)
+    )
     total = int((await db.execute(total_stmt)).scalar_one() or 0)
 
-    pending_filters = [Submission.status == SubmissionStatus.PENDING_TEACHER.value]
+    pending_filters = [
+        Assignment.teacher_id == teacher.id,
+        Submission.status == SubmissionStatus.PENDING_TEACHER.value,
+    ]
     if assignment_id is not None:
         pending_filters.append(Submission.assignment_id == assignment_id)
-    pending_total_stmt = select(func.count(Submission.id)).where(*pending_filters)
+    pending_total_stmt = (
+        select(func.count(Submission.id))
+        .join(Assignment, Submission.assignment_id == Assignment.id)
+        .where(*pending_filters)
+    )
     pending_total_count = int((await db.execute(pending_total_stmt)).scalar_one() or 0)
 
     items_stmt = (
         select(Submission)
+        .join(Assignment, Submission.assignment_id == Assignment.id)
         .options(
             selectinload(Submission.assignment),
             selectinload(Submission.student),
@@ -435,11 +466,18 @@ async def submit_teacher_review_decision(
     teacher: User,
     req: TeacherReviewDecisionRequest,
 ) -> TeacherReviewDecisionResponse:
-    """事务内 SELECT ... FOR UPDATE 行锁核验提交处于 pending_teacher，写入终审记录并流转状态。"""
+    """行锁核验作业归属与 pending_teacher 状态，写入终审记录并流转提交状态。"""
     lock_stmt = select(Submission).where(Submission.id == submission_id).with_for_update()
     sub = (await db.execute(lock_stmt)).scalar_one_or_none()
     if sub is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标提交记录不存在")
+
+    asg = await db.get(Assignment, sub.assignment_id)
+    if asg is None or asg.teacher_id != teacher.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：无权终审其他教师作业的提交记录",
+        )
 
     if sub.status != SubmissionStatus.PENDING_TEACHER.value:
         raise HTTPException(

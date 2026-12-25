@@ -7,11 +7,19 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from review_engine.sandbox_runner import SandboxRuntimeConfig, configure_sandbox
+
+DEV_ENV_NAME = "development"
+INSECURE_DEFAULT_JWT_SECRET = "replace_with_at_least_32_bytes_random_secret_key"
+INSECURE_DEFAULT_POSTGRES_PASSWORD = "educode_dev_pass"
+MIN_PRODUCTION_JWT_SECRET_BYTES = 32
+ALLOWED_JWT_ALGORITHMS = frozenset({"HS256", "HS384", "HS512"})
+DEMO_USERNAMES = frozenset({"T2018042", "2023300057", "2023300058", "2023300059"})
 
 # backend/app/core/config.py -> parents[0]=core, [1]=app, [2]=backend, [3]=Code review system
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -32,29 +40,37 @@ class Settings(BaseSettings):
     )
 
     # 1. 基础服务配置
-    APP_ENV: str = "development"
+    APP_ENV: str = DEV_ENV_NAME
     APP_NAME: str = "EduCode AI Review System"
     API_V1_PREFIX: str = "/api/v1"
     BACKEND_HOST: str = "127.0.0.1"
     BACKEND_PORT: int = Field(default=8000, ge=1, le=65535)
     CORS_ORIGINS: list[str] = ["http://127.0.0.1:5173", "http://localhost:5173"]
+    ALLOW_DEMO_ACCOUNTS: bool = False
 
     # 2. PostgreSQL 16 异步数据库连接
     POSTGRES_USER: str = "educode"
-    POSTGRES_PASSWORD: str = "educode_dev_pass"
+    POSTGRES_PASSWORD: str = Field(
+        default=INSECURE_DEFAULT_POSTGRES_PASSWORD,
+        repr=False,
+    )
     POSTGRES_DB: str = "educode_db"
     POSTGRES_PORT: int = Field(default=5432, ge=1, le=65535)
-    DATABASE_URL: str = (
-        "postgresql+asyncpg://educode:educode_dev_pass@127.0.0.1:5432/educode_db"
+    DATABASE_URL: str = Field(
+        default=(
+            f"postgresql+asyncpg://educode:{INSECURE_DEFAULT_POSTGRES_PASSWORD}"
+            "@127.0.0.1:5432/educode_db"
+        ),
+        repr=False,
     )
 
     # 3. JWT 认证鉴权配置
-    JWT_SECRET: str = "replace_with_at_least_32_bytes_random_secret_key"
+    JWT_SECRET: str = Field(default=INSECURE_DEFAULT_JWT_SECRET, repr=False)
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=1440, ge=1)
 
     # 4. 主力大模型配置 (DeepSeek OpenAI 兼容接口)
-    LLM_API_KEY: str = ""
+    LLM_API_KEY: str = Field(default="", repr=False)
     LLM_BASE_URL: str = "https://api.deepseek.com"
     LLM_MODEL: str = "deepseek-chat"
     LLM_TIMEOUT_SEC: float = Field(default=25.0, gt=0)
@@ -69,6 +85,22 @@ class Settings(BaseSettings):
     ZOMBIE_REVIEW_TIMEOUT_SEC: int = Field(default=180, ge=1)
     EDUCODE_RUNTIME_DIR: str | None = None
     EDUCODE_DISABLE_BG_TASKS: bool = False
+
+    @field_validator("APP_ENV")
+    @classmethod
+    def validate_app_env(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not cleaned:
+            raise ValueError("APP_ENV 不能为空白字符串")
+        return cleaned
+
+    @field_validator("JWT_ALGORITHM")
+    @classmethod
+    def validate_jwt_algorithm(cls, v: str) -> str:
+        cleaned = v.strip().upper()
+        if cleaned not in ALLOWED_JWT_ALGORITHMS:
+            raise ValueError("JWT_ALGORITHM 仅支持 HS256 / HS384 / HS512")
+        return cleaned
 
     @field_validator("SANDBOX_IMAGE")
     @classmethod
@@ -109,6 +141,64 @@ class Settings(BaseSettings):
                 return [str(item).strip() for item in parsed if str(item).strip()]
             return [item.strip() for item in raw.split(",") if item.strip()]
         raise ValueError("CORS_ORIGINS 必须是字符串列表或逗号/JSON 字符串")
+
+    @property
+    def is_development(self) -> bool:
+        """是否明确处于本地开发模式（APP_ENV == 'development'）。"""
+        return self.APP_ENV == DEV_ENV_NAME
+
+    def validate_security_config(self) -> None:
+        """校验非 development 环境的关键安全配置，缺失或使用开发默认值时抛出不含秘密的错误。"""
+        algorithm = (self.JWT_ALGORITHM or "").strip().upper()
+        if algorithm not in ALLOWED_JWT_ALGORITHMS:
+            raise ValueError("安全配置错误：JWT_ALGORITHM 仅支持 HS256 / HS384 / HS512")
+
+        if self.is_development:
+            return
+
+        errors: list[str] = []
+
+        jwt_secret = (self.JWT_SECRET or "").strip()
+        if (
+            not jwt_secret
+            or jwt_secret == INSECURE_DEFAULT_JWT_SECRET
+            or jwt_secret.lower().startswith("replace_with_")
+            or len(jwt_secret.encode("utf-8")) < MIN_PRODUCTION_JWT_SECRET_BYTES
+        ):
+            errors.append(
+                "JWT_SECRET 未正确配置：非 development 环境必须显式提供至少 32 字节"
+                "随机密钥，禁止使用默认固定密钥或占位值"
+            )
+
+        pg_password = (self.POSTGRES_PASSWORD or "").strip()
+        if not pg_password or pg_password == INSECURE_DEFAULT_POSTGRES_PASSWORD:
+            errors.append(
+                "POSTGRES_PASSWORD 未正确配置：非 development 环境禁止使用空密码"
+                "或默认开发数据库密码"
+            )
+
+        db_url = (self.DATABASE_URL or "").strip()
+        if not db_url:
+            errors.append("DATABASE_URL 未配置")
+        else:
+            parsed = urlsplit(db_url)
+            db_pwd = unquote(parsed.password) if parsed.password is not None else ""
+            if not db_pwd.strip() or db_pwd.strip() == INSECURE_DEFAULT_POSTGRES_PASSWORD:
+                errors.append(
+                    "DATABASE_URL 未正确配置：非 development 环境必须提供独立数据库密码，"
+                    "禁止使用默认开发凭据"
+                )
+
+        if self.ALLOW_DEMO_ACCOUNTS:
+            errors.append("ALLOW_DEMO_ACCOUNTS 非法：非 development 环境禁止启用演示账号")
+
+        if errors:
+            raise ValueError("非 development 环境安全配置校验失败：" + "；".join(errors))
+
+    @model_validator(mode="after")
+    def _enforce_non_dev_security(self) -> Settings:
+        self.validate_security_config()
+        return self
 
     @property
     def runtime_dir(self) -> Path:

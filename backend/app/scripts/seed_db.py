@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import REPO_ROOT
+from app.core.config import DEV_ENV_NAME, REPO_ROOT, settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password, verify_password
 from app.models.assignment import Assignment
@@ -21,6 +21,15 @@ from app.schemas.assignments import AssignmentCreateRequest
 from app.schemas.enums import UserRole
 
 DEFAULT_FUTURE_DEADLINE = datetime(2027, 6, 30, 23, 59, 59, tzinfo=UTC)
+
+
+def ensure_demo_seed_allowed(app_env: str | None = None) -> None:
+    """演示账号与默认密码仅允许在明确的 APP_ENV=development 开发模式下创建。"""
+    effective_env = (settings.APP_ENV if app_env is None else app_env).strip().lower()
+    if effective_env != DEV_ENV_NAME:
+        raise RuntimeError(
+            "安全限制：演示账号与默认密码仅允许在 APP_ENV=development 开发模式下创建"
+        )
 
 DEMO_USERS: tuple[dict[str, str | None], ...] = (
     {
@@ -344,8 +353,11 @@ def _load_seed_assignment_specs(
 async def seed_database(
     session: AsyncSession,
     assignments_json_path: Path | None = None,
+    *,
+    app_env: str | None = None,
 ) -> dict[str, Any]:
-    """幂等初始化演示师生账号与课程种子作业（在传入的 session 内执行并提交）。"""
+    """幂等初始化演示师生账号与课程种子作业（仅允许在 development 模式下执行）。"""
+    ensure_demo_seed_allowed(app_env=app_env)
     now = datetime.now(UTC)
     teacher_user: User | None = None
     users_created = 0
@@ -450,10 +462,19 @@ async def seed_database(
     }
 
 
-async def run_seed(assignments_json_path: Path | None = None) -> dict[str, Any]:
-    """使用全局异步会话工厂执行种子初始化。"""
+async def run_seed(
+    assignments_json_path: Path | None = None,
+    *,
+    app_env: str | None = None,
+) -> dict[str, Any]:
+    """使用全局异步会话工厂执行种子初始化（非 development 环境提前拒绝）。"""
+    ensure_demo_seed_allowed(app_env=app_env)
     async with AsyncSessionLocal() as session:
-        return await seed_database(session, assignments_json_path=assignments_json_path)
+        return await seed_database(
+            session,
+            assignments_json_path=assignments_json_path,
+            app_env=app_env,
+        )
 
 
 def main() -> None:
@@ -465,7 +486,10 @@ def main() -> None:
         help="可选的外部种子题库 JSON 文件路径",
     )
     args = parser.parse_args()
-    summary = asyncio.run(run_seed(assignments_json_path=args.assignments_json))
+    try:
+        summary = asyncio.run(run_seed(assignments_json_path=args.assignments_json))
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from None
     print(f"Seed completed: {json.dumps(summary, ensure_ascii=False)}")
 
 

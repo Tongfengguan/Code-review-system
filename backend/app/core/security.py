@@ -13,13 +13,29 @@ from pwdlib import PasswordHash
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import ALLOWED_JWT_ALGORITHMS, settings
 from app.core.database import get_db_session
 from app.models.user import User
 from app.schemas.enums import UserRole
 
 password_hasher = PasswordHash.recommended()
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def ensure_runtime_jwt_security() -> None:
+    """校验运行期 JWT 算法与密钥安全性（非 development 环境禁止固定/弱密钥，错误信息不含秘密）。"""
+    algorithm = (settings.JWT_ALGORITHM or "").strip().upper()
+    if algorithm not in ALLOWED_JWT_ALGORITHMS:
+        raise RuntimeError(
+            "JWT 安全配置错误：JWT_ALGORITHM 仅支持 HS256 / HS384 / HS512"
+        )
+    if not (settings.JWT_SECRET or "").strip():
+        raise RuntimeError("JWT 安全配置错误：JWT_SECRET 不能为空")
+    if not settings.is_development:
+        try:
+            settings.validate_security_config()
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from None
 
 
 def hash_password(password: str) -> str:
@@ -41,6 +57,7 @@ def create_access_token(
     expires_delta: timedelta | None = None,
 ) -> tuple[str, int]:
     """签发包含 sub (user.id)、role、exp 的 JWT Bearer Token，返回 (token, expires_in_sec)。"""
+    ensure_runtime_jwt_security()
     now = datetime.now(UTC)
     delta = (
         expires_delta
@@ -61,6 +78,7 @@ def create_access_token(
 
 def decode_access_token(token: str) -> dict[str, Any]:
     """解析并校验 JWT Token，失败统一抛出 401 HTTPException。"""
+    ensure_runtime_jwt_security()
     try:
         payload = jwt.decode(
             token,

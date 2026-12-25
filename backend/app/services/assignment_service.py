@@ -147,10 +147,12 @@ async def list_assignments_for_user(
     db: AsyncSession,
     current_user: User,
 ) -> list[AssignmentListItemResponse]:
-    """查询作业大厅列表（学生仅看已发布作业，教师看全量作业）。"""
+    """查询作业大厅列表（学生仅看已发布作业，教师仅看本人创建的作业）。"""
     stmt = select(Assignment).order_by(Assignment.created_at.desc(), Assignment.id.asc())
     if current_user.role == UserRole.STUDENT.value:
         stmt = stmt.where(Assignment.is_published.is_(True))
+    elif current_user.role == UserRole.TEACHER.value:
+        stmt = stmt.where(Assignment.teacher_id == current_user.id)
 
     assignments = (await db.execute(stmt)).scalars().all()
     asg_ids = [a.id for a in assignments]
@@ -240,6 +242,11 @@ async def get_assignment_detail_for_user(
     passed_cnt, participant_cnt, pending_cnt = agg_map.get(asg.id, (0, 0, 0))
 
     if current_user.role == UserRole.TEACHER.value:
+        if asg.teacher_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：无权查看其他教师创建的作业详情",
+            )
         return _build_teacher_assignment_detail(
             asg,
             passed_count=passed_cnt,
@@ -334,13 +341,19 @@ async def create_assignment(
 async def update_assignment(
     db: AsyncSession,
     assignment_id: UUID,
+    teacher: User,
     req: AssignmentUpdateRequest,
 ) -> TeacherAssignmentDetailResponse:
-    """教师更新已有课程作业配置。"""
+    """教师更新已有课程作业配置（严格校验当前教师为作业归属者）。"""
     res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
     asg = res.scalar_one_or_none()
     if asg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标作业不存在")
+    if asg.teacher_id != teacher.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：无权修改其他教师创建的作业",
+        )
 
     asg.title = req.title.strip()
     asg.description_md = req.description_md

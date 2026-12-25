@@ -259,6 +259,11 @@ async def get_submissions_diff(
     asg = base_sub.assignment
     if current_user.role == UserRole.STUDENT.value and not asg.is_published:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在或尚未发布")
+    if current_user.role == UserRole.TEACHER.value and asg.teacher_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：无权对比其他教师作业的提交版本",
+        )
 
     base_norm = base_sub.source_code.replace("\r\n", "\n")
     target_norm = target_sub.source_code.replace("\r\n", "\n")
@@ -310,6 +315,11 @@ async def get_submission_report_detail(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="无权查看非本人的评审报告",
+        )
+    if current_user.role == UserRole.TEACHER.value and sub.assignment.teacher_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：无权查看其他教师作业的评审报告",
         )
 
     rep = sub.review_report

@@ -25,7 +25,7 @@ router = APIRouter(prefix="/teacher/reviews", tags=["teacher-reviews"])
 
 @router.get("/queue", response_model=TeacherReviewQueueResponse)
 async def list_review_queue(
-    _current_teacher: Annotated[User, Depends(get_current_teacher)],
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     assignment_id: Annotated[UUID | None, Query()] = None,
     status_param: Annotated[str | None, Query(alias="status")] = (
@@ -34,9 +34,10 @@ async def list_review_queue(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> TeacherReviewQueueResponse:
-    """接口 14：分页拉取教师人工核验队列（默认 pending_teacher 且排除 superseded）。"""
+    """接口 14：分页拉取当前教师归属作业的核验队列（默认 pending_teacher 且排除 superseded）。"""
     return await get_teacher_review_queue(
         db=db,
+        teacher=current_teacher,
         assignment_id=assignment_id,
         status_param=status_param,
         page=page,
