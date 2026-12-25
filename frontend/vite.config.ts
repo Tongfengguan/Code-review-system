@@ -1,6 +1,9 @@
+import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+
+const backendProxyTarget = process.env.EDUCODE_BACKEND_URL || "http://127.0.0.1:8000";
 
 // Vite 本地联调配置：固定 127.0.0.1:5173，并将 /api 代理转发至 127.0.0.1:8000（禁用 SSE 响应缓冲）
 export default defineConfig({
@@ -27,7 +30,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8000",
+        target: backendProxyTarget,
         changeOrigin: true,
         ws: false,
         configure: (proxy) => {

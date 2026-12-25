@@ -153,8 +153,10 @@ Code review system/
 ├── sandbox/              # Dockerfile + 容器内双语言执行器 exec_runner.py
 ├── frontend/             # Vue 3 + Pinia + Element Plus + Monaco
 ├── datasets/             # seed_assignments.json（题库）/ eval_20_samples.jsonl（对比评测样本）
-├── scripts/              # 离线验证与评测脚本
+├── scripts/              # 一键启动编排 (start_dev.py)、离线验证与评测脚本
 ├── tests/                # 功能 FN-01~08 / 安全 SEC-01~06 / 单元测试
+├── start.ps1             # Windows PowerShell 一键启动入口
+├── start.bat             # Windows 资源管理器双击一键启动入口
 ├── docker-compose.yml    # PostgreSQL 16
 └── .env.example
 ```
@@ -183,7 +185,28 @@ Code review system/
 - Node.js 18+
 - 一个可用的 [DeepSeek](https://platform.deepseek.com/) API Key
 
-### 1. 克隆并配置环境变量
+### 方式一：一键启动（推荐，适合日常联调与答辩演示）
+
+首次运行前建议先复制 `.env.example` 为 `.env` 并填入 `LLM_API_KEY`（若未创建 `.env`，启动脚本也会自动从模板生成）。随后在仓库根目录任选一种方式启动：
+
+```powershell
+# PowerShell 一键启动（自动检查/唤醒 Docker、拉起 PostgreSQL 16、按需构建沙箱镜像、安装依赖、执行迁移与题库种子、并发启动前后端并打开浏览器）
+.\start.ps1
+
+# 答辩演示稳定模式（关闭后端热重载，跳过重复种子写入）
+.\start.ps1 --no-reload --no-seed
+
+# 停止后台 PostgreSQL 容器
+.\start.ps1 --down
+```
+
+也可以在 Windows 资源管理器中直接双击 **`start.bat`** 一键启动，或跨平台直接运行 `python scripts/start_dev.py`。
+
+---
+
+### 方式二：分步手动启动
+
+#### 1. 克隆并配置环境变量
 
 ```powershell
 git clone https://github.com/Tongfengguan/Code-review-system.git
@@ -192,14 +215,14 @@ Copy-Item .env.example .env
 # 编辑 .env，至少填入 LLM_API_KEY，并将 JWT_SECRET 改为 ≥32 字节的随机串
 ```
 
-### 2. 启动数据库并构建沙箱镜像
+#### 2. 启动数据库并构建沙箱镜像
 
 ```powershell
 docker compose up -d postgres
 docker build -t educode-sandbox:alpine ./sandbox
 ```
 
-### 3. 启动后端
+#### 3. 启动后端
 
 ```powershell
 cd backend
@@ -211,7 +234,7 @@ python -m app.scripts.seed_db        # 幂等导入演示账号与题库
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-### 4. 启动前端
+#### 4. 启动前端
 
 ```powershell
 cd frontend
