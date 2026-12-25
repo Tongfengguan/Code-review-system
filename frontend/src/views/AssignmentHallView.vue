@@ -115,6 +115,14 @@ function goWorkbench(assignmentId: string): void {
   void router.push(`/workbench/${encodeURIComponent(assignmentId)}`);
 }
 
+function goProfile(tab: "info" | "class" | "problems" | "submissions" = "info"): void {
+  void router.push({ path: "/profile", query: { tab } });
+}
+
+function goPublicProblems(): void {
+  void router.push("/problems");
+}
+
 function openLeaderboard(item: AssignmentListItemResponse): void {
   leaderboardAssignmentId.value = item.id;
   leaderboardAssignmentTitle.value = item.title;
@@ -142,12 +150,33 @@ onMounted(() => {
       </div>
 
       <div class="top-right">
-        <span v-if="authStore.user" class="user-chip">
-          {{ authStore.user.display_name }}
+        <button
+          v-if="authStore.user"
+          type="button"
+          class="user-chip user-chip-btn"
+          title="进入个人中心"
+          @click="goProfile('info')"
+        >
+          <AppIcon name="user" :size="13" />
+          <span>{{ authStore.user.display_name }}</span>
           <span v-if="authStore.user.student_no || authStore.user.username" class="user-no">
             （{{ authStore.user.student_no || authStore.user.username }}）
           </span>
-        </span>
+        </button>
+        <button
+          type="button"
+          class="ec-btn ec-btn-sm"
+          @click="goPublicProblems"
+        >
+          公开题库
+        </button>
+        <button
+          type="button"
+          class="ec-btn ec-btn-sm"
+          @click="goProfile('info')"
+        >
+          个人中心
+        </button>
         <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchAssignments">
           刷新
         </button>
@@ -279,21 +308,27 @@ onMounted(() => {
               </td>
 
               <td>
-                <span class="dl-date">{{ formatShortDateTime(item.deadline) }}</span>
-                <span
-                  class="dl-sub"
-                  :class="{
-                    soon:
-                      item.my_latest_status !== 'correct' &&
-                      getDeadlineCountdown(item.deadline).urgent,
-                  }"
-                >
-                  {{
-                    item.my_latest_status === "correct"
-                      ? "已终审归档"
-                      : getDeadlineCountdown(item.deadline).text
-                  }}
-                </span>
+                <template v-if="item.deadline">
+                  <span class="dl-date">{{ formatShortDateTime(item.deadline) }}</span>
+                  <span
+                    class="dl-sub"
+                    :class="{
+                      soon:
+                        item.my_latest_status !== 'correct' &&
+                        getDeadlineCountdown(item.deadline).urgent,
+                    }"
+                  >
+                    {{
+                      item.my_latest_status === "correct"
+                        ? "已终审归档"
+                        : getDeadlineCountdown(item.deadline).text
+                    }}
+                  </span>
+                </template>
+                <template v-else>
+                  <span class="dl-date">不限时间</span>
+                  <span class="dl-sub">日常训练 · 长期开放</span>
+                </template>
               </td>
 
               <td class="action-td" @click.stop>
@@ -392,6 +427,23 @@ onMounted(() => {
 .user-chip {
   font-weight: 600;
   color: var(--text);
+}
+
+.user-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.user-chip-btn:hover {
+  background: var(--subtle);
+  border-color: var(--border);
 }
 
 .user-no {

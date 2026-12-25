@@ -7,6 +7,13 @@ import type {
   DryRunResponse,
   LeaderboardResponse,
   LoginRequest,
+  ProfileOverviewResponse,
+  ProfileProblemListResponse,
+  ProfileProblemScope,
+  ProfileSubmissionListResponse,
+  PublicProblemListResponse,
+  PublicProblemSortBy,
+  PublicProblemStatusFilter,
   SolutionListResponse,
   SolutionPostCreateRequest,
   SolutionPostItemResponse,
@@ -18,6 +25,8 @@ import type {
   SubmissionStatus,
   TeacherAssignmentDetailResponse,
   TeacherAssignmentStatsResponse,
+  TeacherCustomRunRequest,
+  TeacherCustomRunResponse,
   TeacherReviewDecisionRequest,
   TeacherReviewDecisionResponse,
   TeacherReviewQueueResponse,
@@ -172,6 +181,17 @@ export function submitTeacherReviewDecisionApi(
   );
 }
 
+/** 教师端自定义样例运行学生代码：POST /api/v1/teacher/reviews/{submission_id}/run */
+export function runTeacherCustomSubmissionApi(
+  submissionId: string,
+  payload: TeacherCustomRunRequest
+): Promise<TeacherCustomRunResponse> {
+  return httpPost<TeacherCustomRunResponse, TeacherCustomRunRequest>(
+    `/api/v1/teacher/reviews/${encodeURIComponent(submissionId)}/run`,
+    payload
+  );
+}
+
 /** 教师端上传 .zip 压缩包一键解析隐藏测试样例 */
 export function parseTeacherTestcasesZipApi(
   file: File,
@@ -223,4 +243,41 @@ export function deleteAssignmentSolutionApi(assignmentId: string, postId: string
   return httpDelete<void>(
     `/api/v1/assignments/${encodeURIComponent(assignmentId)}/solutions/${encodeURIComponent(postId)}`
   );
+}
+
+/** 公开题目列表：GET /api/v1/problems/public */
+export function listPublicProblemsApi(query?: {
+  keyword?: string;
+  language?: AssignmentLanguage | "";
+  status?: PublicProblemStatusFilter;
+  sort_by?: PublicProblemSortBy;
+  page?: number;
+  page_size?: number;
+}): Promise<PublicProblemListResponse> {
+  return httpGet<PublicProblemListResponse>("/api/v1/problems/public", query);
+}
+
+/** 个人中心总览：GET /api/v1/profile/overview */
+export function getProfileOverviewApi(): Promise<ProfileOverviewResponse> {
+  return httpGet<ProfileOverviewResponse>("/api/v1/profile/overview");
+}
+
+/** 个人中心「我的题目」：GET /api/v1/profile/problems */
+export function listProfileProblemsApi(query?: {
+  scope?: ProfileProblemScope;
+  language?: AssignmentLanguage | "";
+  keyword?: string;
+}): Promise<ProfileProblemListResponse> {
+  return httpGet<ProfileProblemListResponse>("/api/v1/profile/problems", query);
+}
+
+/** 个人中心全局「提交记录」：GET /api/v1/profile/submissions */
+export function listProfileSubmissionsApi(query?: {
+  keyword?: string;
+  status?: SubmissionStatus | "";
+  language?: AssignmentLanguage | "";
+  page?: number;
+  page_size?: number;
+}): Promise<ProfileSubmissionListResponse> {
+  return httpGet<ProfileSubmissionListResponse>("/api/v1/profile/submissions", query);
 }

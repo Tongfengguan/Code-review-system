@@ -40,6 +40,25 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: "/problems",
+    name: "public-problems",
+    component: () => import("@/views/PublicProblemsView.vue"),
+    meta: {
+      requiresAuth: true,
+      title: "公开题目列表 · EduCode 代码作业平台",
+    },
+  },
+  {
+    path: "/profile",
+    name: "student-profile",
+    component: () => import("@/views/StudentProfileView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "student",
+      title: "个人中心 · EduCode 代码作业平台",
+    },
+  },
+  {
     path: "/workbench/:assignmentId",
     name: "student-workbench",
     component: () => import("@/views/StudentWorkbenchView.vue"),

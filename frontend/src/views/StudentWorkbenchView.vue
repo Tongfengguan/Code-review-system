@@ -1102,12 +1102,16 @@ onBeforeUnmount(() => {
                 已通过 {{ assignment.passed_count }} / {{ assignment.participant_count }} 人
               </span>
               <span
+                v-if="assignment.deadline"
                 class="dl-inline"
                 :class="{ urgent: getDeadlineCountdown(assignment.deadline).urgent }"
               >
                 截止 {{ formatShortDateTime(assignment.deadline) }}（{{
                   getDeadlineCountdown(assignment.deadline).text
                 }}）
+              </span>
+              <span v-else class="dl-inline">
+                不限时间 · 公开日常训练
               </span>
             </div>
 
@@ -1126,18 +1130,34 @@ onBeforeUnmount(() => {
                 :class="{ active: leftPaneTab === 'std' }"
                 @click="leftPaneTab = 'std'"
               >
-                <AppIcon v-if="!assignment.is_deadline_passed" name="lock" :size="12" />
+                <AppIcon
+                  v-if="
+                    !assignment.is_deadline_passed &&
+                    !(assignment.deadline == null && isLockedCorrect)
+                  "
+                  name="lock"
+                  :size="12"
+                />
                 参考答案 (std)
               </button>
             </div>
           </div>
 
           <template v-if="leftPaneTab === 'std'">
-            <div v-if="!assignment.is_deadline_passed" class="std-state-card">
+            <div
+              v-if="
+                !assignment.is_deadline_passed &&
+                !(assignment.deadline == null && isLockedCorrect)
+              "
+              class="std-state-card"
+            >
               <AppIcon name="lock" :size="20" />
               <strong>参考答案 (std) 暂未开放</strong>
-              <p>
+              <p v-if="assignment.deadline">
                 作业截止（{{ formatShortDateTime(assignment.deadline) }}）后将自动解锁教师参考答案。
+              </p>
+              <p v-else>
+                本题为不限时间日常训练题，通过本题（教师终审正确）后将自动解锁教师参考答案。
               </p>
             </div>
             <div v-else-if="!assignment.reference_solution" class="std-state-card">

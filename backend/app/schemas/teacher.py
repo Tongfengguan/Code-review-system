@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,6 +19,7 @@ from app.schemas.enums import (
     SubmissionStatus,
     TeacherDecision,
 )
+from review_engine.schemas import SandboxStatus
 
 # ==============================================================================
 # 接口 8：教师单题提交情况与高频失败用例统计 (GET /api/v1/teacher/assignments/{id}/stats)
@@ -165,3 +167,25 @@ class TeacherReviewDecisionResponse(BaseModel):
     final_score: float | None = None
     teacher_comment: str
     reviewed_at: datetime
+
+
+class TeacherCustomRunRequest(BaseModel):
+    """POST /api/v1/teacher/reviews/{submission_id}/run 教师自定义样例运行学生代码请求体。"""
+
+    custom_input: Any
+    expected_output: Any = None
+
+
+class TeacherCustomRunResponse(BaseModel):
+    """POST /api/v1/teacher/reviews/{submission_id}/run 教师自定义运行结果响应体。"""
+
+    submission_id: UUID
+    language: AssignmentLanguage
+    status: SandboxStatus
+    duration_ms: int = Field(default=0, ge=0)
+    matched_expected: bool | None = None
+    actual: Any = None
+    stdout: str = ""
+    stderr: str = ""
+    error: str | None = None
+    error_line: int | None = None

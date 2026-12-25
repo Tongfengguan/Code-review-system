@@ -77,7 +77,7 @@ class Assignment(Base):
         default="strict_socratic",
         server_default=text("'strict_socratic'"),
     )
-    deadline: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False)
+    deadline: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     is_published: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

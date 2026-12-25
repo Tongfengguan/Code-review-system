@@ -6,6 +6,7 @@ from app.api import (
     assignments,
     auth,
     leaderboard,
+    profile,
     review_stream,
     solutions,
     submissions,
@@ -16,6 +17,7 @@ from app.api import (
 api_v1_router = APIRouter()
 api_v1_router.include_router(auth.router)
 api_v1_router.include_router(assignments.router)
+api_v1_router.include_router(profile.router)
 api_v1_router.include_router(solutions.router)
 api_v1_router.include_router(leaderboard.router)
 api_v1_router.include_router(teacher_assignments.router)

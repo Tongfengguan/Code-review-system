@@ -282,9 +282,14 @@ async def get_assignment_detail_for_user(
         (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
     )
 
-    is_deadline_passed = datetime.now(UTC) >= _ensure_utc(asg.deadline)
+    is_deadline_passed = (asg.deadline is not None) and (
+        datetime.now(UTC) >= _ensure_utc(asg.deadline)
+    )
     raw_ref = (asg.reference_solution or "").strip()
     has_ref = bool(raw_ref)
+    can_view_ref = has_ref and (
+        is_deadline_passed or (asg.deadline is None and is_locked_correct)
+    )
 
     return StudentAssignmentDetailResponse(
         id=asg.id,
@@ -304,7 +309,7 @@ async def get_assignment_detail_for_user(
         is_published=asg.is_published,
         is_deadline_passed=is_deadline_passed,
         has_reference_solution=has_ref,
-        reference_solution=asg.reference_solution if (is_deadline_passed and has_ref) else None,
+        reference_solution=asg.reference_solution if can_view_ref else None,
         passed_count=passed_cnt,
         participant_count=participant_cnt,
         my_latest_status=my_status,
@@ -340,7 +345,7 @@ async def create_assignment(
         ai_pass_threshold=req.ai_pass_threshold,
         max_score=req.max_score,
         policy_level=req.policy_level.value,
-        deadline=_ensure_utc(req.deadline),
+        deadline=_ensure_utc(req.deadline) if req.deadline is not None else None,
         is_published=req.is_published,
         created_at=now,
         updated_at=now,
@@ -383,7 +388,7 @@ async def update_assignment(
     asg.ai_pass_threshold = req.ai_pass_threshold
     asg.max_score = req.max_score
     asg.policy_level = req.policy_level.value
-    asg.deadline = _ensure_utc(req.deadline)
+    asg.deadline = _ensure_utc(req.deadline) if req.deadline is not None else None
     asg.is_published = req.is_published
     asg.updated_at = datetime.now(UTC)
 

@@ -11,10 +11,13 @@ from app.core.security import get_current_teacher
 from app.models.user import User
 from app.schemas.enums import SubmissionStatus
 from app.schemas.teacher import (
+    TeacherCustomRunRequest,
+    TeacherCustomRunResponse,
     TeacherReviewDecisionRequest,
     TeacherReviewDecisionResponse,
     TeacherReviewQueueResponse,
 )
+from app.services.review_service import run_teacher_custom_test
 from app.services.teacher_service import (
     get_teacher_review_queue,
     submit_teacher_review_decision,
@@ -42,6 +45,22 @@ async def list_review_queue(
         status_param=status_param,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.post("/{submission_id}/run", response_model=TeacherCustomRunResponse)
+async def run_student_submission_with_custom_input(
+    submission_id: UUID,
+    payload: TeacherCustomRunRequest,
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> TeacherCustomRunResponse:
+    """教师端使用自定义样例在加固沙箱中运行学生提交的代码（0 LLM，不写库）。"""
+    return await run_teacher_custom_test(
+        db=db,
+        submission_id=submission_id,
+        teacher=current_teacher,
+        req=payload,
     )
 
 

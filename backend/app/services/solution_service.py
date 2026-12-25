@@ -63,7 +63,7 @@ async def _check_solution_access(
         return True, True, None
 
     now = datetime.now(UTC)
-    if now >= _ensure_utc(assignment.deadline):
+    if assignment.deadline is not None and now >= _ensure_utc(assignment.deadline):
         return True, True, None
 
     passed_res = await db.execute(

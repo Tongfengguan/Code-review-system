@@ -257,13 +257,19 @@ onMounted(() => {
               </td>
 
               <td>
-                <div class="dl-main">{{ formatShortDateTime(item.deadline) }}</div>
-                <div
-                  class="dl-sub"
-                  :class="{ urgent: getDeadlineCountdown(item.deadline).urgent }"
-                >
-                  {{ getDeadlineCountdown(item.deadline).text }}
-                </div>
+                <template v-if="item.deadline">
+                  <div class="dl-main">{{ formatShortDateTime(item.deadline) }}</div>
+                  <div
+                    class="dl-sub"
+                    :class="{ urgent: getDeadlineCountdown(item.deadline).urgent }"
+                  >
+                    {{ getDeadlineCountdown(item.deadline).text }}
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="dl-main">不限时间</div>
+                  <div class="dl-sub">公开日常训练</div>
+                </template>
               </td>
 
               <td class="action-td">

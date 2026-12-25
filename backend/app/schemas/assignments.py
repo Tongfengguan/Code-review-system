@@ -50,7 +50,7 @@ class AssignmentListItemResponse(BaseModel):
     ai_pass_threshold: float = Field(..., ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
-    deadline: datetime
+    deadline: datetime | None = None
     is_published: bool = True
     passed_count: int = Field(default=0, ge=0)
     participant_count: int = Field(default=0, ge=0)
@@ -80,7 +80,7 @@ class StudentAssignmentDetailResponse(BaseModel):
     ai_pass_threshold: float = Field(..., ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
-    deadline: datetime
+    deadline: datetime | None = None
     is_published: bool = True
     is_deadline_passed: bool = False
     has_reference_solution: bool = False
@@ -113,7 +113,7 @@ class TeacherAssignmentDetailResponse(BaseModel):
     ai_pass_threshold: float = Field(..., ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
-    deadline: datetime
+    deadline: datetime | None = None
     is_published: bool = True
     passed_count: int = Field(default=0, ge=0)
     participant_count: int = Field(default=0, ge=0)
@@ -178,7 +178,7 @@ class AssignmentCreateRequest(BaseModel):
     ai_pass_threshold: float = Field(default=60.0, ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
-    deadline: datetime
+    deadline: datetime | None = None
     is_published: bool = True
 
     @model_validator(mode="after")
@@ -208,7 +208,7 @@ class AssignmentUpdateRequest(BaseModel):
     ai_pass_threshold: float = Field(default=60.0, ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
-    deadline: datetime
+    deadline: datetime | None = None
     is_published: bool = True
 
     @model_validator(mode="after")

@@ -388,7 +388,7 @@ export interface AssignmentListItemResponse {
   ai_pass_threshold: number;
   max_score: number;
   policy_level: AssignmentPolicyLevel;
-  deadline: string;
+  deadline?: string | null;
   is_published: boolean;
   passed_count: number;
   participant_count: number;
@@ -415,7 +415,7 @@ export interface StudentAssignmentDetailResponse {
   ai_pass_threshold: number;
   max_score: number;
   policy_level: AssignmentPolicyLevel;
-  deadline: string;
+  deadline?: string | null;
   is_published: boolean;
   is_deadline_passed: boolean;
   has_reference_solution: boolean;
@@ -445,7 +445,7 @@ export interface TeacherAssignmentDetailResponse {
   ai_pass_threshold: number;
   max_score: number;
   policy_level: AssignmentPolicyLevel;
-  deadline: string;
+  deadline?: string | null;
   is_published: boolean;
   passed_count: number;
   participant_count: number;
@@ -488,7 +488,7 @@ export interface AssignmentCreateRequest {
   ai_pass_threshold: number;
   max_score: number;
   policy_level: AssignmentPolicyLevel;
-  deadline: string;
+  deadline?: string | null;
   is_published: boolean;
 }
 
@@ -534,6 +534,171 @@ export interface SolutionPostCreateRequest {
 }
 
 export type SolutionPostUpdateRequest = SolutionPostCreateRequest;
+
+/** 公开题目列表（GET /api/v1/problems/public） */
+export type PublicProblemStatusFilter = "all" | "passed" | "attempted" | "unsubmitted";
+export type PublicProblemSortBy =
+  | "default"
+  | "pass_rate_desc"
+  | "participants_desc"
+  | "newest";
+
+export interface PublicProblemItemDTO {
+  id: string;
+  teacher_id: string;
+  teacher_display_name: string;
+  title: string;
+  language: AssignmentLanguage;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  deadline?: string | null;
+  is_published: boolean;
+  passed_count: number;
+  participant_count: number;
+  pass_rate: number;
+  my_latest_status: StudentAssignmentViewStatus;
+  my_latest_ai_score?: number | null;
+  my_final_score?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicProblemListResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  total_public: number;
+  python_count: number;
+  clike_count: number;
+  passed_count: number;
+  attempted_count: number;
+  unsubmitted_count: number;
+  items: PublicProblemItemDTO[];
+}
+
+/** 个人中心相关类型（/api/v1/profile/*） */
+export type ProfileProblemScope = "submitted" | "passed" | "unpassed" | "all";
+
+export interface ProfileStatsDTO {
+  total_public_assignments: number;
+  submitted_assignment_count: number;
+  passed_assignment_count: number;
+  unpassed_assignment_count: number;
+  total_submission_count: number;
+  pass_rate: number;
+  avg_final_score?: number | null;
+  dominant_language?: AssignmentLanguage | null;
+  latest_submitted_at?: string | null;
+}
+
+export interface StudentClassSummaryDTO {
+  class_no: string;
+  class_type: string;
+  class_name: string;
+  teacher_id: string;
+  creator: string;
+  assignment_count: number;
+  passed_count: number;
+  submission_count: number;
+  updated_at?: string | null;
+}
+
+export interface ScoreTrendPointDTO {
+  submission_id: string;
+  assignment_id: string;
+  assignment_title: string;
+  version_no: number;
+  score: number;
+  status: SubmissionStatus;
+  created_at: string;
+}
+
+export interface ProfileSubmissionItemDTO {
+  id: string;
+  assignment_id: string;
+  assignment_title: string;
+  language: AssignmentLanguage;
+  max_score: number;
+  version_no: number;
+  filename: string;
+  status: SubmissionStatus;
+  ai_score?: number | null;
+  passed_ai_gate?: boolean | null;
+  public_passed_count?: number | null;
+  public_total_count?: number | null;
+  hidden_test_status?: HiddenTestCoarseStatus | null;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  is_degraded: boolean;
+  final_score?: number | null;
+  teacher_decision?: TeacherDecision | null;
+  teacher_comment?: string | null;
+  created_at: string;
+  reviewed_at?: string | null;
+}
+
+export interface ProfileOverviewResponse {
+  user: UserProfileResponse;
+  stats: ProfileStatsDTO;
+  classes: StudentClassSummaryDTO[];
+  score_trend: ScoreTrendPointDTO[];
+  recent_submissions: ProfileSubmissionItemDTO[];
+}
+
+export interface ProfileProblemItemDTO {
+  id: string;
+  teacher_id: string;
+  title: string;
+  language: AssignmentLanguage;
+  ai_pass_threshold: number;
+  max_score: number;
+  deadline?: string | null;
+  passed_count: number;
+  participant_count: number;
+  my_latest_status: StudentAssignmentViewStatus;
+  my_latest_ai_score?: number | null;
+  my_final_score?: number | null;
+  my_submission_count: number;
+  my_latest_submitted_at?: string | null;
+}
+
+export interface ProfileProblemListResponse {
+  scope: ProfileProblemScope;
+  total: number;
+  submitted_count: number;
+  passed_count: number;
+  unpassed_count: number;
+  all_count: number;
+  items: ProfileProblemItemDTO[];
+}
+
+export interface ProfileSubmissionListResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  items: ProfileSubmissionItemDTO[];
+}
+
+/** 教师端自定义样例运行学生代码 */
+export interface TeacherCustomRunRequest {
+  custom_input: JsonValue;
+  expected_output?: JsonValue | null;
+}
+
+export interface TeacherCustomRunResponse {
+  submission_id: string;
+  language: AssignmentLanguage;
+  status: SandboxStatus;
+  duration_ms: number;
+  matched_expected?: boolean | null;
+  actual?: JsonValue | null;
+  stdout: string;
+  stderr: string;
+  error?: string | null;
+  error_line?: number | null;
+}
 
 /** 接口 8: GET /api/v1/teacher/assignments/{id}/stats */
 export interface StatusDistributionDTO {

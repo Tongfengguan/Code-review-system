@@ -82,10 +82,202 @@ const previewMarkdown = ref<boolean>(false);
 
 // 表单核心字段
 const title = ref<string>("");
+const timeLimitSec = ref<number>(5);
+const memoryLimitMb = ref<number>(256);
 const language = ref<AssignmentLanguage>("python");
+const noDeadline = ref<boolean>(false);
 const deadlineLocal = ref<string>("");
 const isPublished = ref<boolean>(true);
-const descriptionMd = ref<string>("");
+const problemStatement = ref<string>("");
+const inputDesc = ref<string>("");
+const outputDesc = ref<string>("");
+const extraNote = ref<string>("");
+const problemTextareaRef = ref<HTMLTextAreaElement | null>(null);
+
+const composedDescriptionMd = computed<string>(() => {
+  const parts: string[] = [];
+  const stmt = problemStatement.value.trim();
+  const inp = inputDesc.value.trim();
+  const out = outputDesc.value.trim();
+  const extra = extraNote.value.trim();
+
+  if (stmt) parts.push(stmt);
+  if (inp) parts.push(`### 输入描述\n${inp}`);
+  if (out) parts.push(`### 输出描述\n${out}`);
+  if (extra) parts.push(`### 补充说明\n${extra}`);
+  return parts.join("\n\n");
+});
+
+function parseStructuredDescription(md: string): {
+  statement: string;
+  input: string;
+  output: string;
+  extra: string;
+} {
+  const normalized = (md || "").replace(/\r\n/g, "\n").trim();
+  if (!normalized) {
+    return { statement: "", input: "", output: "", extra: "" };
+  }
+
+  const headingRe = /^#{2,3}\s*(输入描述|输出描述|补充说明)\s*$/gm;
+  const matches: Array<{ key: "input" | "output" | "extra"; start: number; contentStart: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = headingRe.exec(normalized)) !== null) {
+    const label = m[1];
+    const key =
+      label === "输入描述" ? "input" : label === "输出描述" ? "output" : "extra";
+    matches.push({
+      key,
+      start: m.index,
+      contentStart: m.index + m[0].length,
+    });
+  }
+
+  if (matches.length === 0) {
+    return { statement: normalized, input: "", output: "", extra: "" };
+  }
+
+  const statement = normalized.slice(0, matches[0].start).trim();
+  let input = "";
+  let output = "";
+  let extra = "";
+
+  for (let i = 0; i < matches.length; i += 1) {
+    const cur = matches[i];
+    const nextStart = i + 1 < matches.length ? matches[i + 1].start : normalized.length;
+    const body = normalized.slice(cur.contentStart, nextStart).trim();
+    if (cur.key === "input") input = body;
+    else if (cur.key === "output") output = body;
+    else extra = body;
+  }
+
+  return { statement, input, output, extra };
+}
+
+type ToolbarAction =
+  | "codeblock"
+  | "bold"
+  | "italic"
+  | "underline"
+  | "quote"
+  | "ul"
+  | "ol"
+  | "table"
+  | "sub"
+  | "sup"
+  | "formula"
+  | "clear";
+
+function applyToolbarAction(action: ToolbarAction): void {
+  if (previewMarkdown.value) {
+    previewMarkdown.value = false;
+  }
+  const el = problemTextareaRef.value;
+  const text = problemStatement.value;
+  const start = el ? el.selectionStart : text.length;
+  const end = el ? el.selectionEnd : text.length;
+  const selected = text.slice(start, end);
+
+  let replacement = "";
+  let cursorOffset = 0;
+
+  switch (action) {
+    case "codeblock": {
+      const langTag = language.value === "cpp" ? "cpp" : language.value;
+      const body = selected || "// 在此输入示例代码";
+      replacement = `\n\`\`\`${langTag}\n${body}\n\`\`\`\n`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "bold": {
+      const body = selected || "加粗文本";
+      replacement = `**${body}**`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "italic": {
+      const body = selected || "斜体文本";
+      replacement = `*${body}*`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "underline": {
+      const body = selected || "强调内容";
+      replacement = `\`${body}\``;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "quote": {
+      const lines = (selected || "引用内容").split("\n").map((l) => `> ${l}`);
+      replacement = `${lines.join("\n")}\n`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "ul": {
+      const lines = (selected || "列表项 1\n列表项 2").split("\n").map((l) => `- ${l}`);
+      replacement = `${lines.join("\n")}\n`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "ol": {
+      const lines = (selected || "步骤 1\n步骤 2")
+        .split("\n")
+        .map((l, idx) => `${idx + 1}. ${l}`);
+      replacement = `${lines.join("\n")}\n`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "table": {
+      replacement =
+        "\n| 参数 | 说明 | 范围 |\n| --- | --- | --- |\n| N | 数据规模 | 1 <= N <= 10000 |\n";
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "sub": {
+      const body = selected || "i";
+      replacement = `_${body}`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "sup": {
+      const body = selected || "2";
+      replacement = `^${body}`;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "formula": {
+      const body = selected || "O(n \\log n)";
+      replacement = `\`${body}\``;
+      cursorOffset = replacement.length;
+      break;
+    }
+    case "clear": {
+      replacement = selected
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/^>\s?/gm, "")
+        .replace(/^[-*+]\s+/gm, "")
+        .replace(/^\d+\.\s+/gm, "")
+        .replace(/(\*\*|\*|`|~~)/g, "");
+      cursorOffset = replacement.length;
+      break;
+    }
+  }
+
+  problemStatement.value = text.slice(0, start) + replacement + text.slice(end);
+
+  if (el) {
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + cursorOffset;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+}
+
+function stepTimeLimit(delta: number): void {
+  const next = Math.min(30, Math.max(1, Math.floor((Number(timeLimitSec.value) || 1) + delta)));
+  timeLimitSec.value = next;
+}
 
 const entryFnName = ref<string>("solve");
 const entryRequiredArgs = ref<number>(1);
@@ -125,7 +317,7 @@ const hiddenCaseCount = computed<number>(
   () => caseRows.value.filter((c) => !c.is_public).length
 );
 
-const safePreviewHtml = computed<string>(() => renderSafeMarkdown(descriptionMd.value));
+const safePreviewHtml = computed<string>(() => renderSafeMarkdown(composedDescriptionMd.value));
 
 function defaultFutureDeadlineLocal(daysAhead = 14): string {
   const d = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
@@ -186,11 +378,16 @@ function initCreateDefaults(): void {
   previewMarkdown.value = false;
 
   title.value = "";
+  timeLimitSec.value = 5;
+  memoryLimitMb.value = 256;
   language.value = "python";
+  noDeadline.value = false;
   deadlineLocal.value = defaultFutureDeadlineLocal(14);
   isPublished.value = true;
-  descriptionMd.value =
-    "### 题目描述\n请实现目标算法并处理边界输入。\n\n### 输入输出示例\n- **示例输入**：`[1, 2, 3]`\n- **示例输出**：`6`";
+  problemStatement.value = "";
+  inputDesc.value = "";
+  outputDesc.value = "";
+  extraNote.value = "";
 
   entryFnName.value = "solve";
   entryRequiredArgs.value = 1;
@@ -259,10 +456,17 @@ async function loadAssignmentForEdit(assignmentId: string): Promise<void> {
   try {
     const detail = await getTeacherAssignmentDetailApi(assignmentId);
     title.value = detail.title;
+    timeLimitSec.value = 5;
+    memoryLimitMb.value = 256;
     language.value = detail.language;
-    deadlineLocal.value = isoToDatetimeLocal(detail.deadline);
+    noDeadline.value = !detail.deadline;
+    deadlineLocal.value = detail.deadline ? isoToDatetimeLocal(detail.deadline) : "";
     isPublished.value = detail.is_published;
-    descriptionMd.value = detail.description_md;
+    const parsedDesc = parseStructuredDescription(detail.description_md);
+    problemStatement.value = parsedDesc.statement;
+    inputDesc.value = parsedDesc.input;
+    outputDesc.value = parsedDesc.output;
+    extraNote.value = parsedDesc.extra;
     starterCode.value = detail.starter_code;
     referenceSolution.value = detail.reference_solution ?? "";
     zipImportWarnings.value = [];
@@ -449,16 +653,35 @@ function buildValidatedPayload(): AssignmentCreateRequest | null {
     return null;
   }
 
-  if (!deadlineLocal.value) {
+  if (!noDeadline.value && !deadlineLocal.value) {
     activeStep.value = 1;
-    formError.value = "请配置作业截止时间（步骤 1）";
+    formError.value = "请配置作业截止时间，或勾选“不设截止时间”（步骤 1）";
     return null;
   }
 
-  const trimmedDesc = descriptionMd.value.trim();
+  const trimmedStatement = problemStatement.value.trim();
+  if (!trimmedStatement) {
+    activeStep.value = 1;
+    formError.value = "请填写题目描述（题干内容，步骤 1）";
+    return null;
+  }
+
+  if (!isEditMode.value && !inputDesc.value.trim()) {
+    activeStep.value = 1;
+    formError.value = "请填写输入描述（步骤 1）";
+    return null;
+  }
+
+  if (!isEditMode.value && !outputDesc.value.trim()) {
+    activeStep.value = 1;
+    formError.value = "请填写输出描述（步骤 1）";
+    return null;
+  }
+
+  const trimmedDesc = composedDescriptionMd.value.trim();
   if (!trimmedDesc) {
     activeStep.value = 1;
-    formError.value = "请填写 Markdown 题目描述与输入输出说明（步骤 1）";
+    formError.value = "请填写题目描述与输入输出说明（步骤 1）";
     return null;
   }
 
@@ -616,7 +839,7 @@ function buildValidatedPayload(): AssignmentCreateRequest | null {
     ai_pass_threshold: thresholdNum,
     max_score: maxScoreNum,
     policy_level: policyLevel.value,
-    deadline: datetimeLocalToIso(deadlineLocal.value),
+    deadline: noDeadline.value ? null : datetimeLocalToIso(deadlineLocal.value),
     is_published: isPublished.value,
   };
 }
@@ -649,7 +872,7 @@ async function handleSave(): Promise<void> {
 <template>
   <el-drawer
     v-model="visible"
-    size="660px"
+    size="min(1080px, 92vw)"
     append-to-body
     :title="isEditMode ? '编辑课程作业配置' : '发布新课程作业'"
   >
@@ -683,24 +906,116 @@ async function handleSave(): Promise<void> {
       </div>
 
       <div class="drawer-scroll-body">
-        <!-- ==================== Step 1: 基本信息与 Markdown 题面 ==================== -->
-        <div v-show="activeStep === 1" class="step-pane">
-          <div class="fg">
-            <label>
-              <span>作业标题 <span class="req">*</span></span>
-              <span class="field-hint">建议带上题号以便列表检索</span>
-            </label>
-            <input
-              v-model="title"
-              type="text"
-              maxlength="128"
-              placeholder="例如：1. 机房空闲时段二分定位"
-            />
-          </div>
-
-          <div class="grid2">
+        <!-- ==================== Step 1: 基本信息与结构化题面 ==================== -->
+        <div v-show="activeStep === 1" class="step-pane problem-editor-pane">
+          <!-- 顶部 4 列主配置行：标题 / 时间限制 / 内存限制 / 编程语言限制 -->
+          <div class="meta-top-grid">
             <div class="fg">
-              <label><span>编程语言与评测模式 <span class="req">*</span></span></label>
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>标题</span>
+                  <span class="req">*</span>
+                </span>
+              </label>
+              <input
+                v-model="title"
+                type="text"
+                maxlength="128"
+                placeholder="请输入标题"
+              />
+            </div>
+
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>时间限制</span>
+                  <span class="req">*</span>
+                  <el-tooltip
+                    content="单条测试用例在加固沙箱内的超时上限（当前后端沙箱默认 5 秒，范围 1~30 秒）"
+                    placement="top"
+                  >
+                    <span class="help-dot" tabindex="0" aria-label="时间限制说明">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10" />
+                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                        <path d="M12 17h.01" />
+                      </svg>
+                    </span>
+                  </el-tooltip>
+                </span>
+              </label>
+              <div class="unit-input-box">
+                <input
+                  v-model.number="timeLimitSec"
+                  class="unit-num-inp"
+                  type="number"
+                  min="1"
+                  max="30"
+                />
+                <span class="unit-inline-text">秒</span>
+                <div class="unit-stepper">
+                  <button
+                    type="button"
+                    class="step-btn"
+                    title="增加 1 秒"
+                    @click="stepTimeLimit(1)"
+                  >
+                    <AppIcon name="chevron-up" :size="11" />
+                  </button>
+                  <button
+                    type="button"
+                    class="step-btn"
+                    title="减少 1 秒"
+                    @click="stepTimeLimit(-1)"
+                  >
+                    <AppIcon name="chevron-down" :size="11" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>内存限制</span>
+                  <span class="req">*</span>
+                  <el-tooltip
+                    content="容器级内存上限（当前加固沙箱统一配置为 256 MB）"
+                    placement="top"
+                  >
+                    <span class="help-dot" tabindex="0" aria-label="内存限制说明">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10" />
+                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                        <path d="M12 17h.01" />
+                      </svg>
+                    </span>
+                  </el-tooltip>
+                </span>
+              </label>
+              <div class="unit-input-box">
+                <input
+                  v-model.number="memoryLimitMb"
+                  class="unit-num-inp"
+                  type="number"
+                  min="64"
+                  max="1024"
+                />
+                <span class="unit-addon">MB</span>
+              </div>
+            </div>
+
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>编程语言限制</span>
+                  <span class="req">*</span>
+                </span>
+              </label>
               <select
                 :value="language"
                 @change="
@@ -714,49 +1029,275 @@ async function handleSave(): Promise<void> {
                 <option value="cpp">C++ 17（main 标准输入输出模式）</option>
               </select>
             </div>
+          </div>
+
+          <!-- 次行：提交截止时间 + 发布状态 -->
+          <div class="meta-sub-grid">
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>提交截止时间</span>
+                  <span v-if="!noDeadline" class="req">*</span>
+                </span>
+                <label class="pub-toggle" style="font-weight: 500; font-size: 12px">
+                  <input v-model="noDeadline" type="checkbox" />
+                  <span>不设截止时间（公开训练题）</span>
+                </label>
+              </label>
+              <input
+                v-model="deadlineLocal"
+                type="datetime-local"
+                :disabled="noDeadline"
+              />
+            </div>
 
             <div class="fg">
-              <label><span>提交截止时间 <span class="req">*</span></span></label>
-              <input v-model="deadlineLocal" type="datetime-local" />
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>发布状态</span>
+                </span>
+              </label>
+              <select
+                :value="isPublished ? 'true' : 'false'"
+                @change="
+                  isPublished = ($event.target as HTMLSelectElement).value === 'true'
+                "
+              >
+                <option value="true">立即发布（学生端作业大厅可见并可作答）</option>
+                <option value="false">暂存为草稿（学生端隐藏）</option>
+              </select>
             </div>
           </div>
 
+          <!-- 中部：题目描述（工具栏 + 题干编辑区 / 实时完整预览） -->
           <div class="fg">
-            <label><span>发布状态</span></label>
-            <select
-              :value="isPublished ? 'true' : 'false'"
-              @change="
-                isPublished = ($event.target as HTMLSelectElement).value === 'true'
-              "
-            >
-              <option value="true">立即发布（学生端作业大厅可见并可作答）</option>
-              <option value="false">暂存为草稿（学生端隐藏）</option>
-            </select>
-          </div>
-
-          <div class="fg">
-            <label>
-              <span>题目描述与输入输出说明 (Markdown) <span class="req">*</span></span>
+            <label class="sec-label">
+              <span class="sec-label-main">
+                <span class="label-bar"></span>
+                <span>题目描述</span>
+                <span class="req">*</span>
+              </span>
               <button
                 type="button"
                 class="ec-btn ec-btn-ghost ec-btn-sm"
                 @click="previewMarkdown = !previewMarkdown"
               >
-                {{ previewMarkdown ? "返回编辑 Markdown" : "安全渲染预览" }}
+                {{ previewMarkdown ? "返回编辑题干" : "预览完整题面" }}
               </button>
             </label>
 
-            <div
-              v-if="previewMarkdown"
-              class="md-preview-box ec-markdown-prose"
-              v-html="safePreviewHtml"
-            ></div>
-            <textarea
-              v-else
-              v-model="descriptionMd"
-              rows="9"
-              placeholder="支持标准 Markdown 语法（自动经过 DOMPurify XSS 安全净化）..."
-            ></textarea>
+            <div class="rich-editor-shell">
+              <div class="rich-toolbar">
+                <button
+                  type="button"
+                  class="tb-btn tb-code-btn"
+                  title="插入代码块"
+                  @click="applyToolbarAction('codeblock')"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="16 18 22 12 16 6" />
+                    <polyline points="8 6 2 12 8 18" />
+                    <line x1="14" y1="4" x2="10" y2="20" />
+                  </svg>
+                  <span>插入代码</span>
+                </button>
+
+                <span class="tb-sep"></span>
+
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="加粗"
+                  @click="applyToolbarAction('bold')"
+                >
+                  <strong class="tb-glyph">B</strong>
+                </button>
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="斜体"
+                  @click="applyToolbarAction('italic')"
+                >
+                  <em class="tb-glyph tb-italic">I</em>
+                </button>
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="行内代码/强调"
+                  @click="applyToolbarAction('underline')"
+                >
+                  <span class="tb-glyph tb-underline">U</span>
+                </button>
+
+                <span class="tb-sep"></span>
+
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="引用块"
+                  @click="applyToolbarAction('quote')"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z" />
+                    <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="无序列表"
+                  @click="applyToolbarAction('ul')"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="8" y1="6" x2="21" y2="6" />
+                    <line x1="8" y1="12" x2="21" y2="12" />
+                    <line x1="8" y1="18" x2="21" y2="18" />
+                    <circle cx="3.5" cy="6" r="1" fill="currentColor" stroke="none" />
+                    <circle cx="3.5" cy="12" r="1" fill="currentColor" stroke="none" />
+                    <circle cx="3.5" cy="18" r="1" fill="currentColor" stroke="none" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="有序列表"
+                  @click="applyToolbarAction('ol')"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="10" y1="6" x2="21" y2="6" />
+                    <line x1="10" y1="12" x2="21" y2="12" />
+                    <line x1="10" y1="18" x2="21" y2="18" />
+                    <path d="M4 6h1v4" />
+                    <path d="M4 10h2" />
+                    <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+                  </svg>
+                </button>
+
+                <span class="tb-sep"></span>
+
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="插入数据范围表格"
+                  @click="applyToolbarAction('table')"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect width="18" height="18" x="3" y="3" rx="2" />
+                    <path d="M3 9h18" />
+                    <path d="M3 15h18" />
+                    <path d="M9 3v18" />
+                    <path d="M15 3v18" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="下标"
+                  @click="applyToolbarAction('sub')"
+                >
+                  <span class="tb-glyph tb-script">x<sub>2</sub></span>
+                </button>
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="上标"
+                  @click="applyToolbarAction('sup')"
+                >
+                  <span class="tb-glyph tb-script">x<sup>2</sup></span>
+                </button>
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="插入公式/复杂度表达"
+                  @click="applyToolbarAction('formula')"
+                >
+                  <span class="tb-glyph">Σ</span>
+                </button>
+
+                <span class="tb-sep"></span>
+
+                <button
+                  type="button"
+                  class="tb-btn"
+                  title="清除选中文本的 Markdown 格式"
+                  @click="applyToolbarAction('clear')"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 7V4h16v3" />
+                    <path d="M9 20h6" />
+                    <path d="M12 4v16" />
+                    <path d="m17 15 4 4" />
+                    <path d="m21 15-4 4" />
+                  </svg>
+                </button>
+              </div>
+
+              <div
+                v-if="previewMarkdown"
+                class="rich-preview-body ec-markdown-prose"
+                v-html="safePreviewHtml"
+              ></div>
+              <textarea
+                v-else
+                ref="problemTextareaRef"
+                v-model="problemStatement"
+                class="rich-textarea"
+                rows="8"
+                placeholder="请在此输入题干"
+              ></textarea>
+            </div>
+          </div>
+
+          <!-- 底部 3 列结构化描述：输入描述 / 输出描述 / 补充说明 -->
+          <div class="io-desc-grid">
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>输入描述</span>
+                  <span v-if="!isEditMode" class="req">*</span>
+                </span>
+              </label>
+              <textarea
+                v-model="inputDesc"
+                class="io-textarea"
+                rows="5"
+                placeholder="请详细描述输入数据的格式，并带上必要的数据范围说明，例如：&#10;第一行输入为N和K，N表示需要输油的厂房数量，K表示要建的加油站数量，&#10;之后N行表示每个厂房坐标x和y，1<=N<=10000，-10000<=x, y<=10000"
+              ></textarea>
+            </div>
+
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>输出描述</span>
+                  <span v-if="!isEditMode" class="req">*</span>
+                </span>
+              </label>
+              <textarea
+                v-model="outputDesc"
+                class="io-textarea"
+                rows="5"
+                placeholder="请详细描述输出数据的格式，并带上必要的格式或精度说明，例如：&#10;输出一个整数表示满足条件的最小代价，若无解则输出 -1"
+              ></textarea>
+            </div>
+
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>补充说明</span>
+                </span>
+              </label>
+              <textarea
+                v-model="extraNote"
+                class="io-textarea"
+                rows="5"
+                placeholder="请添加题目补充说明信息，例如解题思路提示、边界注意事项等（选填）"
+              ></textarea>
+            </div>
           </div>
         </div>
 
@@ -1212,6 +1753,272 @@ async function handleSave(): Promise<void> {
   display: grid;
   grid-template-columns: 1.2fr 1fr 1fr;
   gap: 10px;
+}
+
+/* ==================== Step 1 结构化题目编辑器样式 ==================== */
+.problem-editor-pane {
+  gap: 18px;
+}
+
+.meta-top-grid {
+  display: grid;
+  grid-template-columns: minmax(190px, 1.35fr) minmax(132px, 0.85fr) minmax(136px, 0.88fr) minmax(220px, 1.45fr);
+  gap: 14px;
+  align-items: end;
+}
+
+.meta-sub-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.sec-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.sec-label-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.label-bar {
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.help-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  cursor: help;
+  transition: color 0.14s;
+}
+
+.help-dot:hover {
+  color: var(--text);
+}
+
+.unit-input-box {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  overflow: hidden;
+  height: 36px;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+
+.unit-input-box:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.unit-num-inp {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 6px 10px !important;
+  font-size: 13.5px;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.unit-num-inp::-webkit-outer-spin-button,
+.unit-num-inp::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.unit-inline-text {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px 0 4px;
+  font-size: 13px;
+  color: var(--text-2);
+  user-select: none;
+}
+
+.unit-stepper {
+  display: flex;
+  flex-direction: column;
+  width: 24px;
+  border-left: 1px solid var(--border);
+  background: #f8fafc;
+}
+
+.step-btn {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s, color 0.12s;
+}
+
+.step-btn + .step-btn {
+  border-top: 1px solid var(--border);
+}
+
+.step-btn:hover {
+  background: #eef2f7;
+  color: var(--text);
+}
+
+.unit-addon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+  background: #f5f7fa;
+  border-left: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+  user-select: none;
+}
+
+.rich-editor-shell {
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+
+.rich-editor-shell:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.rich-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 10px;
+  background: #f3f4f6;
+  border-bottom: 1px solid var(--border);
+}
+
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #4b5563;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.tb-btn:hover {
+  background: #e5e7eb;
+  color: #111827;
+}
+
+.tb-code-btn {
+  background: #ffffff;
+  border-color: #d1d5db;
+  padding: 0 8px;
+  color: #374151;
+  font-weight: 500;
+}
+
+.tb-code-btn:hover {
+  background: #f9fafb;
+  border-color: #9ca3af;
+}
+
+.tb-sep {
+  width: 1px;
+  height: 14px;
+  background: #d1d5db;
+  margin: 0 4px;
+}
+
+.tb-glyph {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 13.5px;
+  line-height: 1;
+}
+
+.tb-italic {
+  font-style: italic;
+}
+
+.tb-underline {
+  text-decoration: underline;
+}
+
+.tb-script {
+  font-family: var(--sans);
+  font-size: 12px;
+}
+
+.rich-textarea {
+  width: 100%;
+  min-height: 196px;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 12px 14px !important;
+  font-size: 13.5px;
+  line-height: 1.65;
+  resize: vertical;
+  display: block;
+}
+
+.rich-preview-body {
+  min-height: 196px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 14px 16px;
+  background: #ffffff;
+}
+
+.io-desc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+
+.io-textarea {
+  min-height: 120px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+@media (max-width: 820px) {
+  .meta-top-grid,
+  .meta-sub-grid,
+  .io-desc-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .md-preview-box {
