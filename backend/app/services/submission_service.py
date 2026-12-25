@@ -60,7 +60,7 @@ def _sanitize_tool_evidence_for_student(
                     cr["is_public"] = False
                     cr["input"] = HIDDEN_CASE_REDACTED
                     cr["expected"] = HIDDEN_CASE_REDACTED
-                    cr["actual"] = HIDDEN_CASE_REDACTED if cr.get("error") is None else None
+                    cr["actual"] = HIDDEN_CASE_REDACTED
     return evidence
 
 
@@ -220,11 +220,19 @@ async def get_submission_report_detail(
         )
 
     asg = sub.assignment
+    is_student_view = current_user.role == UserRole.STUDENT.value
     tool_evidence: dict[str, Any] = (
         _sanitize_tool_evidence_for_student(rep.tool_evidence, asg.test_cases_config)
-        if current_user.role == UserRole.STUDENT.value
+        if is_student_view
         else (rep.tool_evidence or {})
     )
+    guardrail_audit: dict[str, Any] = dict(rep.guardrail_audit or {})
+    if is_student_view and isinstance(guardrail_audit.get("violations"), list):
+        # matched_excerpt 可能包含护栏拦截下的疑似泄题原文，学生视角一律置空
+        guardrail_audit["violations"] = [
+            {**v, "matched_excerpt": ""} if isinstance(v, dict) else v
+            for v in guardrail_audit["violations"]
+        ]
 
     tr_dto: TeacherReviewSummaryDTO | None = None
     if sub.teacher_review is not None:
@@ -263,7 +271,7 @@ async def get_submission_report_detail(
         rubric_scores=rep.rubric_scores or [],
         annotations=rep.annotations or [],
         tool_evidence=tool_evidence,
-        guardrail_audit=rep.guardrail_audit or {},
+        guardrail_audit=guardrail_audit,
         summary_markdown=rep.summary_markdown,
         short_circuited=rep.short_circuited,
         signature_gated=rep.signature_gated,

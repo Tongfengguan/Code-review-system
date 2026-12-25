@@ -300,7 +300,7 @@ function handleStatusTabChange(nextTab: QueueStatusTab): void {
   page.value = 1;
   pinnedDirectItem.value = null;
   selectedSubmissionId.value = null;
-  clearSubmissionIdFromQuery();
+  void syncUrlQueryWithState();
   void fetchQueue();
 }
 
@@ -308,7 +308,7 @@ function handleAssignmentFilterChange(): void {
   page.value = 1;
   pinnedDirectItem.value = null;
   selectedSubmissionId.value = null;
-  clearSubmissionIdFromQuery();
+  void syncUrlQueryWithState();
   void fetchQueue();
 }
 
@@ -316,6 +316,7 @@ function handlePageChange(nextPage: number): void {
   page.value = nextPage;
   pinnedDirectItem.value = null;
   selectedSubmissionId.value = null;
+  void syncUrlQueryWithState();
   void fetchQueue();
 }
 
@@ -340,11 +341,37 @@ function handleOpenDiff(payload: {
   diffModalOpen.value = true;
 }
 
-function clearSubmissionIdFromQuery(): void {
-  if (!route.query.submission_id) return;
-  const nextQuery = { ...route.query };
-  delete nextQuery.submission_id;
-  void router.replace({ path: route.path, query: nextQuery });
+let internalQueryUpdating = false;
+
+async function syncUrlQueryWithState(): Promise<void> {
+  const nextQuery: Record<string, string> = {};
+  if (selectedAssignmentId.value) {
+    nextQuery.assignment_id = selectedAssignmentId.value;
+  }
+  if (activeStatus.value !== "pending_teacher") {
+    nextQuery.status = activeStatus.value;
+  }
+
+  const curAsg =
+    typeof route.query.assignment_id === "string" ? route.query.assignment_id : "";
+  const curSt = parseValidStatusTab(route.query.status) ?? "pending_teacher";
+  const curSub =
+    typeof route.query.submission_id === "string" ? route.query.submission_id : "";
+
+  if (
+    curAsg === selectedAssignmentId.value &&
+    curSt === activeStatus.value &&
+    curSub === ""
+  ) {
+    return;
+  }
+
+  internalQueryUpdating = true;
+  try {
+    await router.replace({ path: route.path, query: nextQuery });
+  } finally {
+    internalQueryUpdating = false;
+  }
 }
 
 async function handleSubmitDecision(payload: TeacherReviewDecisionRequest): Promise<void> {
@@ -372,7 +399,7 @@ async function handleSubmitDecision(payload: TeacherReviewDecisionRequest): Prom
     }
 
     pinnedDirectItem.value = null;
-    clearSubmissionIdFromQuery();
+    await syncUrlQueryWithState();
     selectedSubmissionId.value = nextCandidate;
     await fetchQueue(nextCandidate);
   } catch (err: unknown) {
@@ -381,7 +408,7 @@ async function handleSubmitDecision(payload: TeacherReviewDecisionRequest): Prom
         "该提交已被学生重交的新版本覆盖（superseded）或状态已变更，正在为您自动刷新最新队列..."
       );
       pinnedDirectItem.value = null;
-      clearSubmissionIdFromQuery();
+      await syncUrlQueryWithState();
       selectedSubmissionId.value = null;
       await fetchQueue();
       return;
@@ -414,6 +441,7 @@ function syncFiltersFromRouteQuery(): string | null {
 watch(
   () => [route.query.assignment_id, route.query.submission_id, route.query.status] as const,
   ([newAsg, newSub, newSt], [oldAsg, oldSub, oldSt]) => {
+    if (internalQueryUpdating) return;
     if (newAsg === oldAsg && newSub === oldSub && newSt === oldSt) return;
     const targetSubId = syncFiltersFromRouteQuery();
     void fetchQueue(targetSubId);

@@ -64,6 +64,7 @@ const emit = defineEmits<{
 const editorHostRef = ref<HTMLDivElement | null>(null);
 let editorBridge: MonacoAnnotationBridge | null = null;
 let mountSeq = 0;
+let isUnmounted = false;
 
 const editorTheme = ref<"vs-dark" | "vs">("vs-dark");
 const editorFontSize = ref<number>(13.5);
@@ -166,18 +167,22 @@ const safeProblemDescHtml = computed<string>(() =>
   renderSafeMarkdown(props.assignmentDetail?.description_md ?? "")
 );
 
+function normalizeScore(rawScore: number, maxVal: number): number {
+  return Math.min(maxVal, Math.max(0, Math.round(rawScore * 10) / 10));
+}
+
 function syncFormDefaultsFromCurrent(): void {
   const suggestedScore = props.report?.ai_score ?? props.queueItem?.ai_score ?? 0;
   const maxVal = assignmentMaxScore.value;
   if (effectiveStatus.value === "pending_teacher") {
-    finalScoreInput.value = Math.min(maxVal, Math.max(0, Math.round(suggestedScore)));
+    finalScoreInput.value = normalizeScore(suggestedScore, maxVal);
     teacherCommentInput.value = "";
     commentValidationErr.value = false;
   } else {
     finalScoreInput.value =
       props.report?.teacher_review?.final_score ??
       props.queueItem?.final_score ??
-      Math.round(suggestedScore);
+      normalizeScore(suggestedScore, maxVal);
     teacherCommentInput.value =
       props.report?.teacher_review?.teacher_comment ??
       props.queueItem?.teacher_comment ??
@@ -197,23 +202,30 @@ async function syncMonacoWithReport(): Promise<void> {
   const seq = ++mountSeq;
   await nextTick();
   const host = editorHostRef.value;
-  if (!host || seq !== mountSeq) return;
+  if (!host || isUnmounted || seq !== mountSeq) return;
 
   if (!editorBridge) {
-    editorBridge = await MonacoAnnotationBridge.create(host, {
+    const created = await MonacoAnnotationBridge.create(host, {
       initialCode: currentReport.source_code,
       language: currentReport.language,
       readOnly: true,
       theme: editorTheme.value,
       fontSize: editorFontSize.value,
     });
+    if (isUnmounted || editorBridge) {
+      created.dispose();
+      if (isUnmounted) return;
+    } else {
+      editorBridge = created;
+    }
     if (seq !== mountSeq) return;
-  } else {
-    editorBridge.loadSource(currentReport.source_code, currentReport.language);
-    editorBridge.setReadOnly(true);
   }
 
-  editorBridge.syncAnnotations(currentReport.annotations);
+  const bridge = editorBridge as MonacoAnnotationBridge | null;
+  if (!bridge) return;
+  bridge.loadSource(currentReport.source_code, currentReport.language);
+  bridge.setReadOnly(true);
+  bridge.syncAnnotations(currentReport.annotations);
 }
 
 watch(
@@ -230,9 +242,9 @@ watch(
   (nextReport) => {
     if (nextReport) {
       if (effectiveStatus.value === "pending_teacher") {
-        finalScoreInput.value = Math.min(
-          assignmentMaxScore.value,
-          Math.max(0, Math.round(nextReport.ai_score))
+        finalScoreInput.value = normalizeScore(
+          nextReport.ai_score,
+          assignmentMaxScore.value
         );
       }
       void syncMonacoWithReport();
@@ -273,10 +285,7 @@ function handleOpenVersionDiff(): void {
 
 function fillAiSuggestedScore(): void {
   const aiScore = props.report?.ai_score ?? props.queueItem?.ai_score ?? 0;
-  finalScoreInput.value = Math.min(
-    assignmentMaxScore.value,
-    Math.max(0, Math.round(aiScore))
-  );
+  finalScoreInput.value = normalizeScore(aiScore, assignmentMaxScore.value);
   ElMessage.info(`已填入 AI 建议分：${finalScoreInput.value} 分`);
 }
 
@@ -296,7 +305,11 @@ function applyQuickComment(text: string): void {
 }
 
 function triggerDecision(decision: "correct" | "returned"): void {
-  if (props.submittingDecision || effectiveStatus.value !== "pending_teacher") {
+  if (
+    props.submittingDecision ||
+    props.loadingReport ||
+    effectiveStatus.value !== "pending_teacher"
+  ) {
     return;
   }
 
@@ -332,7 +345,11 @@ function triggerDecision(decision: "correct" | "returned"): void {
 
 function handleGlobalKeydown(e: KeyboardEvent): void {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-    if (effectiveStatus.value === "pending_teacher" && !props.submittingDecision) {
+    if (
+      effectiveStatus.value === "pending_teacher" &&
+      !props.submittingDecision &&
+      !props.loadingReport
+    ) {
       e.preventDefault();
       triggerDecision("correct");
     }
@@ -344,6 +361,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
   window.removeEventListener("keydown", handleGlobalKeydown);
   mountSeq += 1;
   editorBridge?.dispose();
@@ -801,7 +819,7 @@ onBeforeUnmount(() => {
                 type="number"
                 min="0"
                 :max="assignmentMaxScore"
-                step="1"
+                step="0.5"
                 aria-label="终审得分"
               />
               <button type="button" class="adj-btn" @click="adjustFinalScore(2)">+2</button>

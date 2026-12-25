@@ -73,6 +73,7 @@ const activeReport = ref<ReviewReportDetailResponse | null>(null);
 const previewEditorHostRef = ref<HTMLDivElement | null>(null);
 let previewEditorBridge: MonacoAnnotationBridge | null = null;
 let previewSeq = 0;
+let isUnmounted = false;
 
 const distributionSegments = computed<DistributionSegment[]>(() => {
   const dist = stats.value?.status_distribution;
@@ -343,17 +344,21 @@ async function openStudentReportDialog(row: StudentAssignmentStatRowDTO): Promis
     const host = previewEditorHostRef.value;
     if (!host || seq !== previewSeq || !reportDialogOpen.value) return;
 
-    previewEditorBridge = await MonacoAnnotationBridge.create(host, {
+    const created = await MonacoAnnotationBridge.create(host, {
       initialCode: rep.source_code,
       language: rep.language,
       readOnly: true,
       theme: "vs-dark",
       fontSize: 13,
     });
-    if (seq !== previewSeq || !reportDialogOpen.value) {
-      disposePreviewEditor();
+    if (isUnmounted || seq !== previewSeq || !reportDialogOpen.value) {
+      created.dispose();
       return;
     }
+    if (previewEditorBridge) {
+      previewEditorBridge.dispose();
+    }
+    previewEditorBridge = created;
     previewEditorBridge.syncAnnotations(rep.annotations);
   } catch (err: unknown) {
     if (seq !== previewSeq) return;
@@ -389,6 +394,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
   disposePreviewEditor();
 });
 </script>
@@ -774,7 +780,12 @@ onBeforeUnmount(() => {
           </div>
 
           <button
-            v-if="selectedStudentRow?.latest_submission_id"
+            v-if="
+              selectedStudentRow?.latest_submission_id &&
+              (selectedStudentRow.latest_status === 'pending_teacher' ||
+                selectedStudentRow.latest_status === 'correct' ||
+                selectedStudentRow.latest_status === 'returned')
+            "
             type="button"
             class="ec-btn ec-btn-primary ec-btn-sm"
             @click="
@@ -782,7 +793,11 @@ onBeforeUnmount(() => {
               jumpToReviewQueue(selectedStudentRow ?? undefined);
             "
           >
-            前往核验台处理 →
+            {{
+              selectedStudentRow.latest_status === "pending_teacher"
+                ? "前往核验台处理 →"
+                : "核验台定位 →"
+            }}
           </button>
         </div>
       </template>

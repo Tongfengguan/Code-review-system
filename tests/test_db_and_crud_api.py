@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -557,8 +558,18 @@ async def test_health_seed_auth_and_assignment_hidden_case_isolation(
     assert stu_detail["public_test_cases"][0]["case_id"] == "TC_PUB_1"
     raw_stu_json = stu_detail_resp.text
     assert "TC_HID_1" not in raw_stu_json
-    assert "99" not in raw_stu_json
-    assert "42" not in raw_stu_json
+    # 仅在业务载荷字段中断言隐藏值不外泄（排除随机 UUID / 时间戳造成的子串误报）
+    excluded_keys = {"id", "teacher_id", "deadline"}
+    stu_payload_json = json.dumps(
+        {
+            k: v
+            for k, v in stu_detail.items()
+            if k not in excluded_keys and not k.endswith("_at")
+        },
+        ensure_ascii=False,
+    )
+    assert "99" not in stu_payload_json
+    assert "42" not in stu_payload_json
 
     tea_detail_resp = await api_client.get(f"/api/v1/assignments/{asg_id}", headers=tea_headers)
     assert tea_detail_resp.status_code == 200

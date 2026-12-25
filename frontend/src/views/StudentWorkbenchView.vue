@@ -68,6 +68,8 @@ const historyList = ref<SubmissionHistoryItemResponse[]>([]);
 // 编辑器与草稿状态
 const editorHostRef = ref<HTMLDivElement | null>(null);
 let editorBridge: MonacoAnnotationBridge | null = null;
+let editorMountSeq = 0;
+let isUnmounted = false;
 const editorCode = ref<string>("");
 const editorTheme = ref<"vs-dark" | "vs">("vs-dark");
 const editorFontSize = ref<number>(13.5);
@@ -296,12 +298,13 @@ function isSandboxRunResult(val: unknown): val is SandboxRunResult {
 }
 
 async function ensureEditorMounted(code: string, language: "python" | "c" | "cpp"): Promise<void> {
+  const seq = ++editorMountSeq;
   await nextTick();
   const host = editorHostRef.value;
-  if (!host) return;
+  if (!host || isUnmounted || seq !== editorMountSeq) return;
 
   if (!editorBridge) {
-    editorBridge = await MonacoAnnotationBridge.create(host, {
+    const created = await MonacoAnnotationBridge.create(host, {
       initialCode: code,
       language,
       readOnly: editorReadOnly.value,
@@ -319,10 +322,19 @@ async function ensureEditorMounted(code: string, language: "python" | "c" | "cpp
         }
       },
     });
-  } else {
-    editorBridge.loadSource(code, language);
-    editorBridge.setReadOnly(editorReadOnly.value);
+    if (isUnmounted || editorBridge) {
+      created.dispose();
+      if (isUnmounted) return;
+    } else {
+      editorBridge = created;
+    }
+    if (seq !== editorMountSeq) return;
   }
+
+  const bridge = editorBridge as MonacoAnnotationBridge | null;
+  if (!bridge) return;
+  bridge.loadSource(code, language);
+  bridge.setReadOnly(editorReadOnly.value);
 }
 
 function applyReportToFeedbackState(report: ReviewReportDetailResponse): void {
@@ -413,15 +425,18 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
 
     let initialSource = readLocalDraft(targetAssignmentId);
     let latestReport: ReviewReportDetailResponse | null = null;
+    const latestWithReport = historyList.value.find(
+      (h) => h.status !== "failed" && h.status !== "ai_reviewing"
+    );
 
-    if (historyList.value.length > 0) {
+    if (latestWithReport) {
       try {
-        latestReport = await getSubmissionReportApi(historyList.value[0].id);
-        if (initialSource === null) {
+        latestReport = await getSubmissionReportApi(latestWithReport.id);
+        if (detail.is_locked_correct || initialSource === null) {
           initialSource = latestReport.source_code;
         }
       } catch {
-        // 若最新一条为 failed 无报告，回退 starter_code
+        // 若历史记录无报告，回退草稿或 starter_code
       }
     }
 
@@ -597,6 +612,7 @@ async function handleSubmitStreamReview(): Promise<void> {
   const abortController = new AbortController();
   activeAbortController = abortController;
   let finishedSubmissionId: string | null = null;
+  let streamHadError = false;
 
   try {
     await streamSubmissionReview(
@@ -638,12 +654,16 @@ async function handleSubmitStreamReview(): Promise<void> {
           streamGuardrailNotice.value = ev.payload;
         },
         onAnnotation: (ev) => {
-          currentPipelineStep.value = "ai_review";
+          if (currentPipelineStep.value !== "guardrail" && currentPipelineStep.value !== "done") {
+            currentPipelineStep.value = "ai_review";
+          }
           activeAnnotations.value = [...activeAnnotations.value, ev.payload.annotation];
           editorBridge?.syncAnnotations(activeAnnotations.value);
         },
         onSummaryChunk: (ev) => {
-          currentPipelineStep.value = "ai_review";
+          if (currentPipelineStep.value !== "guardrail" && currentPipelineStep.value !== "done") {
+            currentPipelineStep.value = "ai_review";
+          }
           activeSummaryMarkdown.value += ev.payload.chunk;
         },
         onDone: (ev) => {
@@ -677,8 +697,15 @@ async function handleSubmitStreamReview(): Promise<void> {
           }
         },
         onError: (ev) => {
+          streamHadError = true;
           activeReportStatus.value = "failed";
           streamProgressMsg.value = ev.payload.message;
+          if (assignment.value && !assignment.value.is_locked_correct) {
+            assignment.value = {
+              ...assignment.value,
+              my_latest_status: "failed",
+            };
+          }
           ElMessage.error(`评审中断：${ev.payload.message}`);
         },
       },
@@ -689,7 +716,7 @@ async function handleSubmitStreamReview(): Promise<void> {
     if (assignment.value) {
       const mySubs = await listMySubmissionsApi(assignment.value.id);
       historyList.value = [...mySubs].sort((a, b) => b.version_no - a.version_no);
-      if (finishedSubmissionId) {
+      if (finishedSubmissionId && !streamHadError) {
         try {
           const fullReport = await getSubmissionReportApi(finishedSubmissionId);
           applyReportToFeedbackState(fullReport);
@@ -775,9 +802,12 @@ async function handleBackToDraft(): Promise<void> {
   editorCode.value = savedDraft;
   editorBridge?.loadSource(savedDraft, assignment.value.language);
 
-  if (historyList.value.length > 0) {
+  const latestWithReport = historyList.value.find(
+    (h) => h.status !== "failed" && h.status !== "ai_reviewing"
+  );
+  if (latestWithReport) {
     try {
-      const latestReport = await getSubmissionReportApi(historyList.value[0].id);
+      const latestReport = await getSubmissionReportApi(latestWithReport.id);
       applyReportToFeedbackState(latestReport);
     } catch {
       resetFeedbackState();
@@ -804,6 +834,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
+  editorMountSeq += 1;
   if (activeAbortController) {
     activeAbortController.abort();
     activeAbortController = null;
@@ -1597,12 +1629,14 @@ onBeforeUnmount(() => {
                     <td class="muted-time">{{ formatShortDateTime(h.created_at) }}</td>
                     <td style="text-align: right">
                       <button
+                        v-if="h.status !== 'failed' && h.status !== 'ai_reviewing'"
                         type="button"
                         class="ec-btn ec-btn-ghost ec-btn-sm link-primary"
                         @click="handleInspectHistoryVersion(h)"
                       >
                         {{ viewingSubmissionId === h.id ? "当前查看" : "查看报告" }}
                       </button>
+                      <span v-else class="muted-time">无报告</span>
                     </td>
                   </tr>
                 </tbody>

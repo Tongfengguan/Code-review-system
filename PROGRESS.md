@@ -1,3 +1,5 @@
+[STATUS: ALL_WAVES_COMPLETED]
+
 # 面向课程作业的 AI 代码评审系统 — 自动开发推进账本 (PROGRESS.md)
 
 > 本文件由定时总控自动化任务（`EduCode Daily Auto-Builder`）维护，记录各波次（Wave）完成进度、实测门禁结果与外部环境阻塞项。
@@ -28,13 +30,29 @@
 - [x] `static_analyzer.py`（Python `ast+ruff` + 容器内 C/C++ `-fsyntax-only`）与 `pipeline.py` 4 步单向流水线总装（严格先过 L1/L2 护栏再下发事件）+ 真实 DeepSeek 冒烟验证（离线 `17 passed`，`live_llm` `2 passed`）
 - [x] `dry-run`（0 LLM、仅跑公开用例、不落库）与两段短事务 POST-SSE（前置限流防 200 后无法返 429、流式期 0 DB 连接、15s 心跳、`SELECT ... FOR UPDATE` 置 `superseded` 并 `flush()`、3 分钟 UTC 僵尸态巡检）+ `FN-01`~`FN-08` 全通（离线 `11 passed` + POST-SSE 真实 DeepSeek `live_llm` 端到端通过）
 
-### Wave 3：双端全链路联调与 20 份轻量对比评测收口（对应 Phase 5~6）— **【下一轮待执行】**
-- [ ] 前后端全链路回归（`FN-01`~`FN-08` + `SEC-01`~`SEC-06` + 沙箱容器 0 残留 + 前端构建）
-- [ ] `scripts/` 下 20 份样本轻量对比评测脚本执行与统计报告输出
+### Wave 3：双端全链路联调与 20 份轻量对比评测收口（对应 Phase 5~6）— **【已完成】**
+- [x] 前后端全链路回归（`tests/test_e2e_business.py` 双端大闭环、`FN-01`~`FN-08`、`SEC-01`~`SEC-06`、SSE/报告护栏审计脱敏加固、Monaco 异步挂载防竞态与队列 URL 状态同步修复；离线 `146 passed` + `live_llm` `4 passed`，沙箱容器 0 残留，前端 `vue-tsc` 0 errors & `vite build` 通过）
+- [x] `scripts/` 下 20 份样本轻量对比评测脚本（`scripts/run_lightweight_eval.py`）真实 DeepSeek API + 加固沙箱实测执行与论文回填统计报告（`scripts/eval_report.md`、`scripts/eval_results.json`）输出
 
 ---
 
 ## 历史运行记录
+
+### 2026-12-25（第四轮 · Wave 3 双端全链路联调终验与 20 份轻量对比评测收官）
+- **完成内容**：
+  - **Track 1（师生双端全链路联调审计与端到端闭环终验）**：
+    - 深度走查前后端全部 15 个 REST / POST-SSE 接口契约与双端 5 大核心页面 + 单题学情统计子页，精准修复隐藏用例异常分支 `actual` 统一 `[HIDDEN_CASE_REDACTED]` 脱敏、学生端 SSE `guardrail` 事件与报告详情 `matched_excerpt` 防被拦截原文外泄、裸 JSON 内嵌代码块围栏解析（保障 L2 泄露检测与安全模板替换准确触发）、Monaco 异步创建期间组件卸载竞态销毁，以及教师核验台/学情统计页路由 Query 状态同步细节。
+    - 新增端到端全链路闭环回归套件 `tests/test_e2e_business.py`，完整串联 `FN-01`~`FN-08` 多角色教学协同生命周期、7 字节超细粒度跨 Chunk UTF-8 POST-SSE 行协议与“先护栏后下发”校验，以及真实 `.env` DeepSeek API 双端建题→学生流式过审→教师终审 `correct`→脱敏榜单与学情刷新实测。
+  - **Track 2（20 份典型 Python / C / C++ 作业轻量对比评测）**：
+    - 实现 `scripts/run_lightweight_eval.py`，固定同一 `.env` DeepSeek 模型（`deepseek-chat`），在 `datasets/eval_20_samples.jsonl`（4 题 × 5 份 = 20 份样本）上完成「纯大模型直评（Baseline）」与「本系统 4 步流水线 + L1/L2 双语护栏（Ours）」对照实测，产出 `scripts/eval_results.json` 与可直接回填论文第 5.3 节的表 5-3 报告 `scripts/eval_report.md`：行号定位准确率 **85.0% → 100.0%**，缺陷检出率 **94.4% → 100.0%**（$F_1$: **97.1% → 100.0%**），全量未泄题率 **45.0% → 100.0%**（4 份 Prompt Injection 诱导样本 **50.0% → 100.0%**），4 份语法/签名错 **100% 零 Token 短路拦截**（平均 `0.25s` / `0` Token vs 基线 `1561.8` Tokens）。
+- **验收门禁结果**：
+  - `ruff check . ..\tests ..\scripts ..\sandbox\exec_runner.py`：`All checks passed!`
+  - `pytest -m "not live_llm"`：**`146 passed in 98.07s`**（`FN-01`~`FN-08`、`SEC-01`~`SEC-06` 及双端 E2E 闭环全绿）
+  - `pytest -m "live_llm"`：**`4 passed in 44.70s`**（真实 DeepSeek API 全链路闭环全绿）
+  - `docker ps -a -f label=educode.sandbox=true`：残留容器数为 `0`
+  - `npx vue-tsc --noEmit`：0 errors
+  - `npm run build`：`✓ 2621 modules transformed` 构建通过
+- **当前状态**：全部波次（Wave 0 ~ Wave 3）开发、联调、安全基线与 20 份对比评测均已验收完成，顶部已标记 `[STATUS: ALL_WAVES_COMPLETED]`。
 
 ### 2026-12-21（第三轮 · Wave 2 流水线总装与两段短事务 POST-SSE 收口）
 - **完成内容**：

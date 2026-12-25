@@ -73,6 +73,13 @@ async def _emit(emit: EventEmitter | None, event: StageEvent) -> None:
             await maybe_awaitable
 
 
+def _client_safe_violation(violation: GuardrailViolation) -> dict[str, Any]:
+    """生成可向客户端推送的违规记录：剥离 matched_excerpt，防止被拦截的泄题原文经 SSE 外泄。"""
+    data = violation.model_dump(mode="json")
+    data["matched_excerpt"] = ""
+    return data
+
+
 def _elapsed_ms(t0: float) -> int:
     return max(0, int((time.perf_counter() - t0) * 1000))
 
@@ -1034,7 +1041,7 @@ class ReviewPipeline:
                 payload={
                     "action": "retry_once",
                     "reason": "首次生成命中护栏规则，正在回注违规明细定向重试...",
-                    "violations": [v.model_dump(mode="json") for v in first_violations],
+                    "violations": [_client_safe_violation(v) for v in first_violations],
                 },
                 duration_ms=_elapsed_ms(guardrail_t0),
             ),
@@ -1074,7 +1081,7 @@ class ReviewPipeline:
                             "reason": (
                                 "定向重试遇上游响应异常，已保留首轮客观诊断并启用安全模板兜底"
                             ),
-                            "violations": [v.model_dump(mode="json") for v in first_violations],
+                            "violations": [_client_safe_violation(v) for v in first_violations],
                         },
                         duration_ms=_elapsed_ms(retry_t0),
                     ),
@@ -1099,7 +1106,7 @@ class ReviewPipeline:
                     payload={
                         "action": "degraded_fallback",
                         "reason": "首次 L1 校验未通过且定向重试遇上游异常，已启用确定性降级报告",
-                        "violations": [v.model_dump(mode="json") for v in first_violations],
+                        "violations": [_client_safe_violation(v) for v in first_violations],
                     },
                     duration_ms=_elapsed_ms(retry_t0),
                 ),
@@ -1142,7 +1149,7 @@ class ReviewPipeline:
                                 "重试结果未通过 L1 结构校验，"
                                 "已复用首轮有效诊断并启用苏格拉底安全模板替换引导语"
                             ),
-                            "violations": [v.model_dump(mode="json") for v in combined_l1],
+                            "violations": [_client_safe_violation(v) for v in combined_l1],
                         },
                         duration_ms=_elapsed_ms(retry_t0),
                     ),
@@ -1168,7 +1175,7 @@ class ReviewPipeline:
                     payload={
                         "action": "degraded_fallback",
                         "reason": "连续两次未通过 L1 结构与行号真值校验，已启用确定性降级报告",
-                        "violations": [v.model_dump(mode="json") for v in combined_l1],
+                        "violations": [_client_safe_violation(v) for v in combined_l1],
                     },
                     duration_ms=_elapsed_ms(retry_t0),
                 ),
@@ -1202,7 +1209,7 @@ class ReviewPipeline:
                     payload={
                         "action": "passed",
                         "reason": "定向重试 1 次后通过全部护栏校验",
-                        "violations": [v.model_dump(mode="json") for v in first_violations],
+                        "violations": [_client_safe_violation(v) for v in first_violations],
                     },
                     duration_ms=_elapsed_ms(retry_t0),
                 ),
@@ -1229,7 +1236,7 @@ class ReviewPipeline:
                 payload={
                     "action": "safe_template_fallback",
                     "reason": "重试后仍含疑似答案泄露片段，已启用苏格拉底安全模板替换引导语",
-                    "violations": [v.model_dump(mode="json") for v in second_l2_violations],
+                    "violations": [_client_safe_violation(v) for v in second_l2_violations],
                 },
                 duration_ms=_elapsed_ms(retry_t0),
             ),

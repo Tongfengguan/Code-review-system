@@ -81,17 +81,22 @@ def extract_json_object(raw_text: str) -> str:
     if not stripped:
         return ""
 
+    # 已是裸 JSON 对象：字符串值内部可能含 ```python 代码块（典型泄题输出），
+    # 此时绝不能按围栏截取，否则会误把内层代码当 JSON，导致绕过 L2 泄露检测直接降级。
+    if stripped.startswith("{") and stripped.endswith("}"):
+        return stripped
+
     if stripped.startswith("```"):
-        match = _FENCED_JSON_RE.search(stripped)
-        if match:
-            return match.group(1).strip()
-        # 容错处理未闭合围栏前缀
+        # 外层围栏：去掉首行 ```json 与末尾 ```，保留内部完整内容（兼容内层嵌套代码块）
         first_newline = stripped.find("\n")
         if first_newline != -1:
-            inner = stripped[first_newline + 1 :]
+            inner = stripped[first_newline + 1 :].rstrip()
             if inner.endswith("```"):
                 inner = inner[:-3]
             return inner.strip()
+        match = _FENCED_JSON_RE.search(stripped)
+        if match:
+            return match.group(1).strip()
 
     match = _FENCED_JSON_RE.search(stripped)
     if match:
