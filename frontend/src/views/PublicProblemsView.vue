@@ -47,6 +47,10 @@ const leaderboardAssignmentTitle = ref<string>("");
 
 const isTeacher = computed<boolean>(() => authStore.user?.role === "teacher");
 
+function isOwnAssignment(item: PublicProblemItemDTO): boolean {
+  return Boolean(authStore.user?.id && item.teacher_id === authStore.user.id);
+}
+
 const totalPublicCount = computed<number>(() => problemResp.value?.total_public ?? 0);
 const passedCount = computed<number>(() => problemResp.value?.passed_count ?? 0);
 const attemptedCount = computed<number>(() => problemResp.value?.attempted_count ?? 0);
@@ -119,6 +123,9 @@ function resetFilters(): void {
 
 function openProblem(item: PublicProblemItemDTO): void {
   if (isTeacher.value) {
+    if (!isOwnAssignment(item)) {
+      return;
+    }
     void router.push(`/teacher/assignments/${encodeURIComponent(item.id)}/stats`);
     return;
   }
@@ -126,6 +133,9 @@ function openProblem(item: PublicProblemItemDTO): void {
 }
 
 function openLeaderboard(item: PublicProblemItemDTO): void {
+  if (isTeacher.value && !isOwnAssignment(item)) {
+    return;
+  }
   leaderboardAssignmentId.value = item.id;
   leaderboardAssignmentTitle.value = item.title;
   leaderboardOpen.value = true;
@@ -324,6 +334,7 @@ onMounted(() => {
                 v-for="(item, idx) in pagedProblems"
                 :key="item.id"
                 class="prob-row"
+                :class="{ 'is-readonly-row': isTeacher && !isOwnAssignment(item) }"
                 @click="openProblem(item)"
               >
                 <td v-if="!isTeacher" style="text-align: center">
@@ -353,6 +364,12 @@ onMounted(() => {
                 <td>
                   <div class="prob-title-cell">
                     <span class="prob-title-text">{{ item.title }}</span>
+                    <span
+                      v-if="isTeacher && isOwnAssignment(item)"
+                      class="ec-badge b-blue mini-badge"
+                    >
+                      我发布的
+                    </span>
                     <span
                       v-if="!isTeacher && item.my_latest_status !== 'unsubmitted'"
                       class="ec-badge mini-badge"
@@ -401,7 +418,7 @@ onMounted(() => {
                 </td>
 
                 <td style="text-align: right" @click.stop>
-                  <div class="row-actions">
+                  <div v-if="!isTeacher || isOwnAssignment(item)" class="row-actions">
                     <button
                       type="button"
                       class="ec-btn ec-btn-ghost ec-btn-sm"
@@ -419,6 +436,16 @@ onMounted(() => {
                       <AppIcon name="send" :size="12" />
                       {{ isTeacher ? "学情" : "去作答" }}
                     </button>
+                  </div>
+                  <div v-else class="row-actions">
+                    <el-tooltip
+                      content="仅题目创建教师可查看学情与榜单"
+                      placement="top"
+                    >
+                      <span class="ec-badge b-gray readonly-owner-pill">
+                        其他教师发布
+                      </span>
+                    </el-tooltip>
                   </div>
                 </td>
               </tr>
@@ -773,6 +800,20 @@ onMounted(() => {
 .prob-row {
   cursor: pointer;
   transition: background 0.12s;
+}
+
+.prob-row.is-readonly-row {
+  cursor: default;
+}
+
+.prob-row.is-readonly-row:hover .prob-title-text {
+  color: var(--text);
+}
+
+.readonly-owner-pill {
+  cursor: not-allowed;
+  user-select: none;
+  color: var(--muted);
 }
 
 .prob-row:hover {

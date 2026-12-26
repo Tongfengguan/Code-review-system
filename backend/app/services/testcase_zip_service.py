@@ -10,26 +10,30 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, Field
 
+from app.schemas.assignments import ZipTestCaseParseResponse
 from app.schemas.enums import AssignmentLanguage
 from review_engine.schemas import SandboxTestCaseSpec
 
-MAX_ZIP_BYTES = 5 * 1024 * 1024  # 5 MB
-MAX_SINGLE_FILE_BYTES = 256 * 1024  # 256 KB
-MAX_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024  # 2 MB
+MAX_ZIP_BYTES = 5 * 1024 * 1024  # 5 MB 压缩包上传上限
+MAX_SINGLE_FILE_BYTES = 1 * 1024 * 1024  # 1 MB 单文件真实解压上限
+MAX_TOTAL_UNCOMPRESSED_BYTES = 10 * 1024 * 1024  # 10 MB 全包累计真实解压上限
 MAX_CASE_COUNT = 100
+MAX_ARCHIVE_ENTRIES = 500
 
 _NATURAL_SPLIT_RE = re.compile(r"(\d+)")
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
-
-class ZipTestCaseParseResponse(BaseModel):
-    """POST /api/v1/teacher/assignments/parse-testcases-zip 响应体。"""
-
-    parsed_cases: list[SandboxTestCaseSpec] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
-    skipped_files: list[str] = Field(default_factory=list)
+__all__ = [
+    "MAX_ARCHIVE_ENTRIES",
+    "MAX_CASE_COUNT",
+    "MAX_SINGLE_FILE_BYTES",
+    "MAX_TOTAL_UNCOMPRESSED_BYTES",
+    "MAX_ZIP_BYTES",
+    "ZipTestCaseParseResponse",
+    "parse_testcase_zip",
+    "parse_testcases_zip",
+]
 
 
 def _natural_sort_key(text: str) -> list[int | str]:
@@ -100,7 +104,14 @@ def parse_testcases_zip(
     total_uncompressed = 0
 
     with zf:
-        for info in zf.infolist():
+        entries = zf.infolist()
+        if len(entries) > MAX_ARCHIVE_ENTRIES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"压缩包内文件条目数量超过安全上限（最多 {MAX_ARCHIVE_ENTRIES} 项）",
+            )
+
+        for info in entries:
             if info.is_dir():
                 continue
 
@@ -118,7 +129,17 @@ def parse_testcases_zip(
             if any(part == "__MACOSX" or part.startswith(".") for part in path_obj.parts):
                 continue
 
-            if info.file_size > MAX_SINGLE_FILE_BYTES:
+            # 不盲信可伪造的 info.file_size Header：按流式有界读取校验所有非隐藏条目的真实解压字节数
+            try:
+                with zf.open(info, "r") as fp:
+                    data = fp.read(MAX_SINGLE_FILE_BYTES + 1)
+            except (zipfile.BadZipFile, RuntimeError, EOFError, OSError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"解压文件 {path_obj.name} 失败，压缩包可能损坏或加密",
+                ) from exc
+
+            if len(data) > MAX_SINGLE_FILE_BYTES or info.file_size > MAX_SINGLE_FILE_BYTES:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
@@ -127,12 +148,12 @@ def parse_testcases_zip(
                     ),
                 )
 
-            total_uncompressed += info.file_size
+            total_uncompressed += len(data)
             if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        "压缩包解压总大小超过限制"
+                        "压缩包累计真实解压总大小超过限制"
                         f"（最大 {MAX_TOTAL_UNCOMPRESSED_BYTES // (1024 * 1024)} MB）"
                     ),
                 )
@@ -143,7 +164,6 @@ def parse_testcases_zip(
                 continue
 
             pair_key = str(path_obj.with_suffix(""))
-            data = zf.read(info)
             if suffix == ".in":
                 if pair_key in inputs:
                     warnings.append(f"存在重复输入文件 {raw_name}，已覆盖前项")
@@ -212,3 +232,7 @@ def parse_testcases_zip(
         warnings=warnings,
         skipped_files=skipped_files,
     )
+
+
+# 兼容单数命名引用
+parse_testcase_zip = parse_testcases_zip

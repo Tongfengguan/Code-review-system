@@ -82,8 +82,6 @@ const previewMarkdown = ref<boolean>(false);
 
 // 表单核心字段
 const title = ref<string>("");
-const timeLimitSec = ref<number>(5);
-const memoryLimitMb = ref<number>(256);
 const language = ref<AssignmentLanguage>("python");
 const noDeadline = ref<boolean>(false);
 const deadlineLocal = ref<string>("");
@@ -274,11 +272,6 @@ function applyToolbarAction(action: ToolbarAction): void {
   }
 }
 
-function stepTimeLimit(delta: number): void {
-  const next = Math.min(30, Math.max(1, Math.floor((Number(timeLimitSec.value) || 1) + delta)));
-  timeLimitSec.value = next;
-}
-
 const entryFnName = ref<string>("solve");
 const entryRequiredArgs = ref<number>(1);
 const entryTotalArgs = ref<number>(1);
@@ -378,8 +371,6 @@ function initCreateDefaults(): void {
   previewMarkdown.value = false;
 
   title.value = "";
-  timeLimitSec.value = 5;
-  memoryLimitMb.value = 256;
   language.value = "python";
   noDeadline.value = false;
   deadlineLocal.value = defaultFutureDeadlineLocal(14);
@@ -456,8 +447,6 @@ async function loadAssignmentForEdit(assignmentId: string): Promise<void> {
   try {
     const detail = await getTeacherAssignmentDetailApi(assignmentId);
     title.value = detail.title;
-    timeLimitSec.value = 5;
-    memoryLimitMb.value = 256;
     language.value = detail.language;
     noDeadline.value = !detail.deadline;
     deadlineLocal.value = detail.deadline ? isoToDatetimeLocal(detail.deadline) : "";
@@ -931,9 +920,8 @@ async function handleSave(): Promise<void> {
                 <span class="sec-label-main">
                   <span class="label-bar"></span>
                   <span>时间限制</span>
-                  <span class="req">*</span>
                   <el-tooltip
-                    content="单条测试用例在加固沙箱内的超时上限（当前后端沙箱默认 5 秒，范围 1~30 秒）"
+                    content="加固沙箱全局锁定单用例挂钟时限 5 秒（超时自动强杀，无需单独填写）"
                     placement="top"
                   >
                     <span class="help-dot" tabindex="0" aria-label="时间限制说明">
@@ -946,33 +934,13 @@ async function handleSave(): Promise<void> {
                   </el-tooltip>
                 </span>
               </label>
-              <div class="unit-input-box">
-                <input
-                  v-model.number="timeLimitSec"
-                  class="unit-num-inp"
-                  type="number"
-                  min="1"
-                  max="30"
-                />
-                <span class="unit-inline-text">秒</span>
-                <div class="unit-stepper">
-                  <button
-                    type="button"
-                    class="step-btn"
-                    title="增加 1 秒"
-                    @click="stepTimeLimit(1)"
-                  >
-                    <AppIcon name="chevron-up" :size="11" />
-                  </button>
-                  <button
-                    type="button"
-                    class="step-btn"
-                    title="减少 1 秒"
-                    @click="stepTimeLimit(-1)"
-                  >
-                    <AppIcon name="chevron-down" :size="11" />
-                  </button>
-                </div>
+              <div
+                class="sandbox-locked-spec"
+                title="加固沙箱全局固定规格，不可修改"
+                aria-readonly="true"
+              >
+                <AppIcon name="lock" :size="12" />
+                <span>单用例时限：5 秒（加固沙箱锁定）</span>
               </div>
             </div>
 
@@ -981,9 +949,8 @@ async function handleSave(): Promise<void> {
                 <span class="sec-label-main">
                   <span class="label-bar"></span>
                   <span>内存限制</span>
-                  <span class="req">*</span>
                   <el-tooltip
-                    content="容器级内存上限（当前加固沙箱统一配置为 256 MB）"
+                    content="加固沙箱容器级硬内存与交换区限额统一锁定为 256 MB（无需单独填写）"
                     placement="top"
                   >
                     <span class="help-dot" tabindex="0" aria-label="内存限制说明">
@@ -996,15 +963,13 @@ async function handleSave(): Promise<void> {
                   </el-tooltip>
                 </span>
               </label>
-              <div class="unit-input-box">
-                <input
-                  v-model.number="memoryLimitMb"
-                  class="unit-num-inp"
-                  type="number"
-                  min="64"
-                  max="1024"
-                />
-                <span class="unit-addon">MB</span>
+              <div
+                class="sandbox-locked-spec"
+                title="加固沙箱全局固定规格，不可修改"
+                aria-readonly="true"
+              >
+                <AppIcon name="lock" :size="12" />
+                <span>内存上限：256 MB（加固沙箱锁定）</span>
               </div>
             </div>
 
@@ -1762,9 +1727,27 @@ async function handleSave(): Promise<void> {
 
 .meta-top-grid {
   display: grid;
-  grid-template-columns: minmax(190px, 1.35fr) minmax(132px, 0.85fr) minmax(136px, 0.88fr) minmax(220px, 1.45fr);
+  grid-template-columns: minmax(180px, 1.25fr) minmax(176px, 1fr) minmax(186px, 1.05fr) minmax(210px, 1.35fr);
   gap: 14px;
   align-items: end;
+}
+
+.sandbox-locked-spec {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 7px;
+  background: #f8fafc;
+  color: var(--text-2);
+  font-size: 12.4px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
 }
 
 .meta-sub-grid {

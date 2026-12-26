@@ -131,6 +131,7 @@ class StaticAnalysisResult(BaseModel):
 
     language: ProgrammingLanguage = "python"
     syntax_valid: bool
+    infra_error: bool = False
     signature_mismatch: bool = False
     signature_error: str | None = None
     file_size_bytes: int = Field(default=0, ge=0)

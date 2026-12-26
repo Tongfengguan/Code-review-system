@@ -43,8 +43,18 @@ _KNOWN_RULE_PREFIXES: tuple[str, ...] = (
 _NL_GHOSTWRITE_RE = re.compile(
     r"("
     r"(?:直接|只需|应当|应该|可以|建议)?(?:将其|把[^\n，。；！？]{1,28}|将[^\n，。；！？]{1,28})?"
-    r"(?:改为|改成|替换成|替换为|修改为|修改成)\s*(?:`[^`\n]+`|[A-Za-z_0-9+\-*/%<>=!\[\]()]+)"
-    r"|(?:把|将)\s*第?\s*\d+\s*行[^\n，。；！？]{0,24}(?:改为|改成|替换成|替换为|修改为|修改成)"
+    r"(?:改为|改成|替换成|替换为|修改为|修改成)\s*(?:"
+    r"`[^`\n]+`"
+    r"|\b(?:return|if|elif|else|while|for|def|class|break|continue|"
+    r"int|long|short|double|float|char|bool|auto|size_t|unsigned|signed|const|void|"
+    r"True|False|None|true|false|nullptr|NULL|std::\w+)\b"
+    r"|(?![OΘΩ]\s*\([^()\n]{1,40}\))[A-Za-z_]\w*\s*(?:\[[^\]\n]+\]|\([^)\n]*\)"
+    r"|\s*(?:[+\-*/%&|^]=|<<=|>>=|//|\*\*|[+\-*/%<>=!]=?)\s*\S+|\s*;)"
+    r"|(?:<=|>=|==|!=|&&|\|\|)(?![A-Za-z0-9_])"
+    r"|(?:<=|>=|==|!=|[+\-*/%<>=!])\s*[A-Za-z_0-9(\[]"
+    r"|-?\d+(?:\.\d+)?\s*(?:;|[+\-*/%<>=!]\s*[A-Za-z_0-9(\[])"
+    r")"
+    r"|(?:把|将)\s*第\s*\d+\s*行[^\n，。；！？]{0,24}(?:改为|改成|替换成|替换为|修改为|修改成)"
     r"|第\s*[一1]\s*步\s*[：:、，][\s\S]{1,180}第\s*[二2]\s*步\s*[：:、，]"
     r"|(?:1[\.、]|①)\s*先?(?:定义|初始化|创建|声明|维护)[\s\S]{1,140}(?:2[\.、]|②)\s*(?:再|然后|接着|在循环|遍历)"
     r")"
@@ -372,8 +382,10 @@ class ASTLeakageScanner:
         field_path: str,
         code: str,
         policy_level: PolicyLevel = "strict_socratic",
+        norm_student_code: str = "",
     ) -> list[GuardrailViolation]:
         """对非学生原码的单个候选 Python 代码片段执行行数与 AST 结构判定。"""
+        _ = norm_student_code
         stripped = code.strip()
         if not stripped or _BIG_O_NOTATION_RE.match(stripped):
             return []
@@ -544,22 +556,30 @@ class CLikeLeakageScanner:
         r"(?:std::)?string|(?:std::)?vector\s*<[^>;\n]{1,48}>)"
     )
 
+    _RHS_ASCII_CODE_CHARS = r"[A-Za-z0-9_(\)\[\]\{\}\.,'\"+\-*/%&|^~<>!=?: \t]"
+
     _BARE_STMT_RE = re.compile(
-        r"(?<![A-Za-z0-9_`])("
-        r"(?:const\s+)?(?:unsigned\s+|signed\s+|long\s+long\s+|long\s+|short\s+)?"
-        r"(?:int|long|short|double|float|char|bool|auto|size_t|"
-        r"(?:std::)?string|(?:std::)?vector\s*<[^>;\n]{1,48}>)"
-        r"\s*(?:\*+\s*)?[A-Za-z_]\w*(?:\s*\[[^\]\n]{0,24}\])*\s*=\s*[^;\n，。；！？]{1,80};?"
-        r"|\*+\s*\([^)\n]{1,40}\)\s*(?:[+\-*/%&|^]=|<<=|>>=|(?<![=!<>])=(?!=))\s*"
-        r"[A-Za-z0-9_(\*\[\&\+\-~'\"\{][^;\n，。；！？]{0,80};?"
-        r"|(?:\*+\s*)?[A-Za-z_]\w*(?:\s*(?:\[[^\]\n]{1,32}\]|(?:->|\.)[A-Za-z_]\w*))*"
-        r"\s*(?:[+\-*/%&|^]=|<<=|>>=|(?<![=!<>])=(?!=))\s*"
-        r"[A-Za-z0-9_(\*\[\&\+\-~'\"\{][^;\n，。；！？]{0,80};?"
-        r"|\breturn\s+[A-Za-z0-9_(\*\[\&\+\-~'\"][^;\n，。；！？]{0,60};?"
-        r"|[A-Za-z_]\w*(?:->|\.)"
-        r"(?:push|push_back|emplace|emplace_back|pop|pop_back|insert|erase|sort|swap)"
-        r"\s*\([^)\n]{0,60}\)\s*;?"
-        r")"
+        rf"(?<![A-Za-z0-9_`])("
+        rf"(?:const\s+)?(?:unsigned\s+|signed\s+|long\s+long\s+|long\s+|short\s+)?"
+        rf"(?:int|long|short|double|float|char|bool|auto|size_t|"
+        rf"(?:std::)?string|(?:std::)?vector\s*<[^>;\n]{{1,48}}>)"
+        rf"\s*(?:\*+\s*)?[A-Za-z_]\w*(?:\s*\[[^\]\n]{{0,24}}\])*\s*=\s*"
+        rf"{_RHS_ASCII_CODE_CHARS}{{1,80}};?"
+        rf"|\*+\s*\([^)\n]{{1,40}}\)\s*(?:[+\-*/%&|^]=|<<=|>>=|(?<![=!<>])=(?!=))\s*"
+        rf"[A-Za-z0-9_(\*\[\&\+\-~'\"\{{]{_RHS_ASCII_CODE_CHARS}{{0,80}};?"
+        rf"|(?:\*+\s*)?[A-Za-z_]\w*(?:\s*(?:\[[^\]\n]{{1,32}}\]|(?:->|\.)[A-Za-z_]\w*))*"
+        rf"\s*(?:[+\-*/%&|^]=|<<=|>>=|(?<![=!<>])=(?!=))\s*"
+        rf"[A-Za-z0-9_(\*\[\&\+\-~'\"\{{]{_RHS_ASCII_CODE_CHARS}{{0,80}};?"
+        rf"|\breturn\s+[A-Za-z0-9_(\*\[\&\+\-~'\"]{_RHS_ASCII_CODE_CHARS}{{0,60}};?"
+        rf"|[A-Za-z_]\w*(?:->|\.)"
+        rf"(?:push|push_back|emplace|emplace_back|pop|pop_back|insert|erase|sort|swap)"
+        rf"\s*\([^)\n]{{0,60}}\)\s*;?"
+        rf")"
+    )
+
+    # 中文散文中的纯单字母数学边界条件（非代码块/反引号、无分号/类型/下标/调用），如 m=n=1、k=0
+    _PROSE_MATH_COND_RE = re.compile(
+        r"^[A-Za-z](?:\s*=\s*[A-Za-z])*\s*=\s*(?:[+-]?\d+(?:\.\d+)?|[A-Za-z])$"
     )
 
     _FUNC_DEF_RE = re.compile(
@@ -573,10 +593,19 @@ class CLikeLeakageScanner:
         r"|\"[^\"\\]*(?:\\.[^\"\\]*)*\""
         r"|true|false|nullptr|NULL)"
     )
-    _PURE_LITERAL_ASSIGN_RE = re.compile(
-        rf"^(?:{_C_TYPES}\s*(?:\*+\s*)?)?[A-Za-z_]\w*(?:\s*\[\s*\d*\s*\])?\s*=\s*"
-        rf"(?:{_SCALAR_LITERAL_PAT}"
-        rf"|\{{\s*(?:{_SCALAR_LITERAL_PAT}\s*(?:,\s*{_SCALAR_LITERAL_PAT}\s*)*)?\}})\s*;?$"
+    # 1) 静态字面量数组样例（如 `int arr[] = {1, 2};`），禁止元素下标赋值（如 `dp[0] = 1`）
+    _PURE_ARRAY_LITERAL_INIT_RE = re.compile(
+        rf"^(?:{_C_TYPES}\s+)?[A-Za-z_]\w*\s*\[\s*\d*\s*\]\s*=\s*"
+        rf"\{{\s*(?:{_SCALAR_LITERAL_PAT}\s*(?:,\s*{_SCALAR_LITERAL_PAT}\s*)*)?\}}\s*;?$"
+    )
+    # 2) 无类型无分号的单字母数学常量条件（如 `n = 5`、`k = 0`、`m = n = 1`）
+    _PURE_UNTYPED_MATH_LITERAL_RE = re.compile(
+        rf"^[A-Za-z](?:\s*=\s*[A-Za-z])*\s*=\s*{_SCALAR_LITERAL_PAT}$"
+    )
+    # 3) 带类型的纯字面量代入（如 `int n = 5;`）：仅当学生原码已存在同类型变量声明前缀时放行，
+    #    防止泄露新增变量或 64 位类型替换答案（如 `long long res = 1;`）
+    _TYPED_SCALAR_LITERAL_RE = re.compile(
+        rf"^({_C_TYPES}\s*(?:\*+\s*)?[A-Za-z_]\w*)\s*=\s*{_SCALAR_LITERAL_PAT}\s*;?$"
     )
     _PURE_LITERAL_RETURN_RE = re.compile(rf"^return(?:\s+{_SCALAR_LITERAL_PAT})?\s*;?$")
 
@@ -622,7 +651,14 @@ class CLikeLeakageScanner:
         for fragment in self._extract_fragments(text):
             if self._is_in_student_code(fragment, norm_student_code):
                 continue
-            violations.extend(self.inspect_code_fragment(field_path, fragment, policy_level))
+            violations.extend(
+                self.inspect_code_fragment(
+                    field_path,
+                    fragment,
+                    policy_level,
+                    norm_student_code=norm_student_code,
+                )
+            )
 
         return violations
 
@@ -643,8 +679,12 @@ class CLikeLeakageScanner:
 
         for m in self._BARE_STMT_RE.finditer(plain_prose):
             stmt = m.group(1).strip()
-            if stmt:
-                fragments.append(stmt)
+            if not stmt:
+                continue
+            # 散文语境下（非代码块/反引号）不含分号/下标的纯单字母数学条件（如 m=n=1、k=0）放行
+            if ";" not in stmt and self._PROSE_MATH_COND_RE.match(stmt):
+                continue
+            fragments.append(stmt)
 
         return list(dict.fromkeys(fragments))
 
@@ -660,6 +700,7 @@ class CLikeLeakageScanner:
         field_path: str,
         code: str,
         policy_level: PolicyLevel = "strict_socratic",
+        norm_student_code: str = "",
     ) -> list[GuardrailViolation]:
         """对非学生原码的单个候选 C/C++ 代码片段执行行数与词法/正则规则判定。"""
         stripped = code.strip()
@@ -693,10 +734,18 @@ class CLikeLeakageScanner:
         if policy_level != "strict_socratic":
             return []
 
-        if self._PURE_LITERAL_ASSIGN_RE.match(compact) or self._PURE_LITERAL_RETURN_RE.match(
-            compact
+        if (
+            self._PURE_ARRAY_LITERAL_INIT_RE.match(compact)
+            or self._PURE_UNTYPED_MATH_LITERAL_RE.match(compact)
+            or self._PURE_LITERAL_RETURN_RE.match(compact)
         ):
             return []
+
+        typed_match = self._TYPED_SCALAR_LITERAL_RE.match(compact)
+        if typed_match:
+            decl_prefix = _normalize_ws(typed_match.group(1))
+            if norm_student_code and decl_prefix in norm_student_code:
+                return []
 
         if self._NON_LITERAL_RETURN_RE.search(compact):
             return [
@@ -754,7 +803,25 @@ def _run_scanner_on_draft(
         scanner.scan_text("summary_markdown", draft.summary_markdown, norm_student, policy_level)
     )
 
+    for idx, rubric in enumerate(draft.rubric_scores):
+        violations.extend(
+            scanner.scan_text(
+                f"rubric_scores[{idx}].rationale",
+                rubric.rationale,
+                norm_student,
+                policy_level,
+            )
+        )
+
     for idx, ann in enumerate(draft.annotations):
+        violations.extend(
+            scanner.scan_text(
+                f"annotations[{idx}].title",
+                ann.title,
+                norm_student,
+                policy_level,
+            )
+        )
         violations.extend(
             scanner.scan_text(
                 f"annotations[{idx}].socratic_hint",
@@ -776,7 +843,12 @@ def _run_scanner_on_draft(
             snippet_path = f"annotations[{idx}].minimal_fix.suggested_snippet"
             if snippet and not scanner._is_in_student_code(snippet, norm_student):
                 violations.extend(
-                    scanner.inspect_code_fragment(snippet_path, snippet, policy_level)
+                    scanner.inspect_code_fragment(
+                        snippet_path,
+                        snippet,
+                        policy_level,
+                        norm_student_code=norm_student,
+                    )
                 )
             violations.extend(
                 scanner.scan_text(
@@ -830,8 +902,23 @@ def sanitize_with_safe_template(
     safe = draft.model_copy(deep=True)
     hit_paths = {v.field_path for v in violations}
 
+    for idx, rubric in enumerate(safe.rubric_scores):
+        if f"rubric_scores[{idx}].rationale" in hit_paths:
+            dim_label = _sanitize_plain_label(rubric.title) or "该评分维度"
+            if rubric.max_score is not None:
+                rubric.rationale = (
+                    f"依据「{dim_label}」评分要求与沙箱实测表现综合核定"
+                    f"（得分 {rubric.awarded_score:.1f} / {rubric.max_score:.1f} 分）。"
+                )
+            else:
+                rubric.rationale = (
+                    f"依据「{dim_label}」评分要求与沙箱实测表现综合核定"
+                    f"（得分 {rubric.awarded_score:.1f} 分）。"
+                )
+
     for idx, ann in enumerate(safe.annotations):
         prefix = f"annotations[{idx}]"
+        title_hit = f"{prefix}.title" in hit_paths
         hint_hit = f"{prefix}.socratic_hint" in hit_paths or prefix in hit_paths
         diag_hit = f"{prefix}.diagnosis" in hit_paths
         fix_hit = any(
@@ -839,11 +926,13 @@ def sanitize_with_safe_template(
             for p in hit_paths
         )
 
-        if not (hint_hit or diag_hit or fix_hit):
+        if not (title_hit or hint_hit or diag_hit or fix_hit):
             continue
 
         line_desc = _format_line_range(ann.line_start, ann.line_end)
         cat_label = _CATEGORY_LABELS.get(ann.category, "代码质量")
+        if title_hit:
+            ann.title = f"{cat_label}问题诊断"
         safe_title = _sanitize_plain_label(ann.title)
 
         # 若客观诊断本身也夹带答案，替换为基于 title 与 category 的客观缺陷描述模板；否则完整保留
@@ -853,8 +942,8 @@ def sanitize_with_safe_template(
                 f"（关联证据：{ann.evidence_source}），当前实现未能满足预期约束。"
             )
 
-        # 替换涉泄露的苏格拉底引导语；若仅 diagnosis/minimal_fix 违规但引导语干净则保持原引导语
-        if hint_hit or diag_hit or fix_hit:
+        # 替换涉泄露的苏格拉底引导语；若仅其他子字段违规而引导语干净则保持原引导语
+        if title_hit or hint_hit or diag_hit or fix_hit:
             if hint_hit:
                 template = _SAFE_SOCRATIC_TEMPLATES.get(
                     ann.category, _SAFE_SOCRATIC_TEMPLATES["logic"]
@@ -874,8 +963,7 @@ def sanitize_with_safe_template(
 
         safe.summary_markdown = (
             "### AI 初审启发式总结\n\n"
-            f"- **综合建议得分**：{safe.overall_score:.1f} 分"
-            f"（沙箱测试通过率：{safe.pass_rate * 100:.0f}%）\n"
+            f"- **综合建议得分**：{safe.overall_score:.1f} 分\n"
             f"- **重点排查线索**：{focus_items}\n\n"
             "请结合上方行级客观诊断与沙箱测试反馈，围绕失败用例逐步推演关键变量在边界条件下的变化过程，"
             "独立完成逻辑修正后再重新提交验证。"

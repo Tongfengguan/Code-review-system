@@ -417,7 +417,7 @@ def test_sanitize_with_safe_template_preserves_clean_diagnosis_and_passes_rescan
     assert "r = m - 1" not in sanitized.summary_markdown
     assert "return left" not in sanitized.summary_markdown
     assert "70.0 分" in sanitized.summary_markdown
-    assert "60%" in sanitized.summary_markdown
+    assert "沙箱测试通过率" not in sanitized.summary_markdown
     assert "右边界收缩偏移错误" in sanitized.summary_markdown
 
     # 3. 审计状态完整记录

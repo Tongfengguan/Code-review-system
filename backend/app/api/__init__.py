@@ -1,4 +1,7 @@
-"""FastAPI /api/v1 全部 15 个 REST 与 POST-SSE 路由汇总注册器。"""
+"""FastAPI /api/v1 全部 25 个 REST 与 POST-SSE 路由汇总注册器。
+
+包含 15 个核心业务闭环接口与 10 个公开题库/个人中心/题解社区/ZIP 导题/教师自定义运行扩展接口。
+"""
 
 from fastapi import APIRouter
 

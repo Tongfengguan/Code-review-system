@@ -60,21 +60,31 @@ from app.schemas.teacher import (
 )
 from review_engine.llm_client import AsyncLLMClient
 from review_engine.pipeline import ReviewPipeline
-from review_engine.sandbox_runner import cleanup_orphan_containers, run_tests_in_sandbox
+from review_engine.sandbox_runner import (
+    SANDBOX_INFRA_ERROR_MSG,
+    cleanup_orphan_containers,
+    run_tests_in_sandbox,
+)
 from review_engine.schemas import (
+    CaseExecutionResult,
+    CodeAnnotation,
     EntrySignatureSpec,
+    GuardrailAudit,
     PipelineExecutionOutput,
     PipelineStepName,
     PolicyLevel,
     ProgrammingLanguage,
     PublicCaseExecutionResult,
     ReviewContext,
+    ReviewResultSchema,
     RubricDimensionSpec,
+    RubricItemScore,
     SandboxRunResult,
     SandboxTestCaseSpec,
     StageEvent,
     StageEventType,
     StudentSandboxSummary,
+    ToolEvidenceBundle,
     build_student_sandbox_summary,
     compute_hidden_test_status,
     evaluate_ai_gate,
@@ -110,6 +120,7 @@ class PreparedStreamReview:
     version_no: int
     ai_pass_threshold: float
     review_context: ReviewContext
+    code_sha256: str = ""
 
 
 def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -418,6 +429,46 @@ async def run_assignment_dry_run(
         sandbox_config=sandbox_cfg,
     )
 
+    if static_res.infra_error:
+        pub_cases = [tc for tc in test_cases if tc.is_public]
+        infra_sb = SandboxRunResult(
+            ok=False,
+            status="infra_error",
+            exit_code=-1,
+            duration_ms=0,
+            passed_count=0,
+            total_count=len(pub_cases),
+            pass_rate=0.0,
+            public_passed=0,
+            public_total=len(pub_cases),
+            hidden_passed=0,
+            hidden_total=0,
+            stdout="",
+            stderr=SANDBOX_INFRA_ERROR_MSG,
+            case_results=[
+                CaseExecutionResult(
+                    case_id=c.case_id,
+                    is_public=True,
+                    passed=False,
+                    input=c.input,
+                    expected=c.expected,
+                    actual=None,
+                    error=SANDBOX_INFRA_ERROR_MSG,
+                    error_line=None,
+                )
+                for c in pub_cases
+            ],
+        )
+        return DryRunResponse(
+            assignment_id=asg_uuid,
+            language=AssignmentLanguage(lang_str),
+            static_check=static_res,
+            sandbox_result=infra_sb,
+            short_circuited=False,
+            signature_gated=False,
+            total_tokens=0,
+        )
+
     if not static_res.syntax_valid or static_res.signature_mismatch:
         return DryRunResponse(
             assignment_id=asg_uuid,
@@ -644,7 +695,186 @@ async def create_reviewing_submission_tx1(
             version_no=sub.version_no,
             ai_pass_threshold=float(asg.ai_pass_threshold),
             review_context=review_ctx,
+            code_sha256=code_sha256,
         )
+
+
+_REUSABLE_CACHE_STATUSES: tuple[str, ...] = (
+    SubmissionStatus.AI_REJECTED.value,
+    SubmissionStatus.PENDING_TEACHER.value,
+    SubmissionStatus.SUPERSEDED.value,
+    SubmissionStatus.RETURNED.value,
+)
+
+
+async def _find_reusable_cached_review_output(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    prepared: PreparedStreamReview,
+) -> PipelineExecutionOutput | None:
+    """短只读查询：查找同生同题同文件名同 code_sha256 的最新合规非降级历史评审报告（0 Token 复用）。
+
+    严格过滤条件：
+    1. Submission.id != 当前提交 ID；
+    2. Submission.status 仅限有效完结评审态（排除 failed 与 ai_reviewing）；
+    3. ReviewReport.is_degraded == False；
+    4. ReviewReport.created_at >= Assignment.updated_at（防止教师改题/改用例/改阈值后命中旧缓存）。
+    查询完成后立即关闭会话，流式推流阶段严格保持 0 数据库连接占用。
+    """
+    target_sha = (
+        prepared.code_sha256
+        or hashlib.sha256(prepared.review_context.source_code.encode("utf-8")).hexdigest()
+    )
+
+    async with session_factory() as db:
+        stmt = (
+            select(ReviewReport, Assignment.updated_at)
+            .join(Submission, ReviewReport.submission_id == Submission.id)
+            .join(Assignment, Assignment.id == Submission.assignment_id)
+            .where(
+                Submission.assignment_id == prepared.assignment_id,
+                Submission.student_id == prepared.student_id,
+                Submission.filename == prepared.review_context.filename,
+                Submission.code_sha256 == target_sha,
+                Submission.id != prepared.submission_id,
+                Submission.status.in_(_REUSABLE_CACHE_STATUSES),
+                ReviewReport.is_degraded.is_(False),
+                ReviewReport.created_at >= Assignment.updated_at,
+            )
+            .order_by(ReviewReport.created_at.desc(), Submission.version_no.desc())
+            .limit(1)
+        )
+        row = (await db.execute(stmt)).first()
+
+    if row is None:
+        return None
+
+    cached_rep: ReviewReport = row[0]
+    asg_updated_at: datetime | None = row[1]
+    if asg_updated_at is not None and (
+        _ensure_utc(cached_rep.created_at) < _ensure_utc(asg_updated_at)
+    ):
+        return None
+
+    try:
+        evidence = ToolEvidenceBundle.model_validate(cached_rep.tool_evidence or {})
+        raw_audit = (
+            dict(cached_rep.guardrail_audit)
+            if isinstance(cached_rep.guardrail_audit, dict)
+            else {}
+        )
+        raw_audit["retried_once"] = False
+        audit = GuardrailAudit.model_validate(raw_audit)
+        rubrics = [
+            RubricItemScore.model_validate(item) for item in (cached_rep.rubric_scores or [])
+        ]
+        annotations = [
+            CodeAnnotation.model_validate(ann) for ann in (cached_rep.annotations or [])
+        ]
+        report = ReviewResultSchema(
+            overall_score=float(cached_rep.ai_score),
+            pass_rate=max(0.0, min(1.0, float(cached_rep.test_pass_rate))),
+            rubric_scores=rubrics,
+            annotations=annotations,
+            summary_markdown=str(cached_rep.summary_markdown or ""),
+            guardrail_audit=audit,
+            short_circuited=bool(cached_rep.short_circuited),
+            signature_gated=bool(cached_rep.signature_gated),
+            is_degraded=False,
+            total_tokens=0,
+            latency_ms=0,
+        )
+        return PipelineExecutionOutput(report=report, tool_evidence=evidence)
+    except Exception as exc:
+        logger.warning("反序列化历史缓存评审报告失败，回退正常流水线执行: %s", exc)
+        return None
+
+
+async def _emit_cached_pipeline_events(
+    cached_output: PipelineExecutionOutput,
+    emit: Callable[[StageEvent], Any],
+    t0: float,
+) -> PipelineExecutionOutput:
+    """对命中的历史合规报告按标准顺序推送 SSE 阶段事件（跳过沙箱与 LLM 调用）。"""
+    def _ms() -> int:
+        return max(0, int((time.perf_counter() - t0) * 1000))
+
+    static_ev = cached_output.tool_evidence.static
+    static_dump = (
+        static_ev.model_dump(mode="json")
+        if hasattr(static_ev, "model_dump")
+        else dict(static_ev or {})
+    )
+    tests_ev = cached_output.tool_evidence.tests
+    tests_dump = (
+        tests_ev.model_dump(mode="json")
+        if hasattr(tests_ev, "model_dump")
+        else (dict(tests_ev) if isinstance(tests_ev, dict) else None)
+    )
+
+    await emit(
+        StageEvent(
+            event_type="stage_progress",
+            step_name="pre_check",
+            payload={"message": "检测到同代码有效历史评审，正在复用静态取证结果（0 Token）..."},
+            duration_ms=_ms(),
+        )
+    )
+    await emit(
+        StageEvent(
+            event_type="tool_result",
+            step_name="pre_check",
+            payload={"static": static_dump, "tests": None},
+            duration_ms=_ms(),
+        )
+    )
+
+    report = cached_output.report
+    if not (report.short_circuited or report.signature_gated):
+        if tests_dump is not None:
+            await emit(
+                StageEvent(
+                    event_type="stage_progress",
+                    step_name="sandbox_test",
+                    payload={"message": "正在同步沙箱测试结果摘要（0 Token 缓存复用）..."},
+                    duration_ms=_ms(),
+                )
+            )
+            await emit(
+                StageEvent(
+                    event_type="tool_result",
+                    step_name="sandbox_test",
+                    payload={"static": static_dump, "tests": tests_dump},
+                    duration_ms=_ms(),
+                )
+            )
+        await emit(
+            StageEvent(
+                event_type="stage_progress",
+                step_name="guardrail",
+                payload={"message": "历史评审报告已通过防答案泄露护栏核验（0 Token 复用）..."},
+                duration_ms=_ms(),
+            )
+        )
+        await emit(
+            StageEvent(
+                event_type="guardrail",
+                step_name="guardrail",
+                payload={
+                    "action": "passed",
+                    "reason": "命中同源码历史有效评审缓存（0 Token 复用）",
+                    "violations": [],
+                },
+                duration_ms=_ms(),
+            )
+        )
+
+    await ReviewPipeline._emit_final_annotations_and_summary(emit, report, t0)
+    updated_report = report.model_copy(update={"total_tokens": 0, "latency_ms": _ms()})
+    return PipelineExecutionOutput(
+        report=updated_report,
+        tool_evidence=cached_output.tool_evidence,
+    )
 
 
 async def finalize_submission_review_tx2(
@@ -678,6 +908,7 @@ async def finalize_submission_review_tx2(
     )
 
     superseded_submission_id: UUID | None = None
+    stale_status_preserved = False
 
     async with session_factory() as db:
         sub_stmt = (
@@ -689,93 +920,169 @@ async def finalize_submission_review_tx2(
         if sub is None:
             raise RuntimeError(f"目标提交记录不存在: {prepared.submission_id}")
 
-        # 检查流式执行期间教师是否已将该生同题另一条记录核定为 correct
-        correct_exists = (
-            await db.execute(
-                select(Submission.id)
-                .where(
-                    Submission.assignment_id == prepared.assignment_id,
-                    Submission.student_id == prepared.student_id,
-                    Submission.status == SubmissionStatus.CORRECT.value,
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-
-        effective_passed_ai_gate = raw_passed_ai_gate and (correct_exists is None)
         now_utc = datetime.now(UTC)
 
-        report_row = ReviewReport(
-            submission_id=sub.id,
-            model_name=(model_name or settings.LLM_MODEL)[:64],
-            ai_score=round(float(report.overall_score), 2),
-            passed_ai_gate=effective_passed_ai_gate,
-            test_pass_rate=authoritative_pass_rate,
-            public_passed_count=pub_passed,
-            public_total_count=pub_total,
-            hidden_passed_count=hid_passed,
-            hidden_total_count=hid_total,
-            rubric_scores=[item.model_dump(mode="json") for item in report.rubric_scores],
-            annotations=[ann.model_dump(mode="json") for ann in report.annotations],
-            tool_evidence=tool_evidence.model_dump(mode="json"),
-            guardrail_audit=report.guardrail_audit.model_dump(mode="json"),
-            summary_markdown=report.summary_markdown,
-            short_circuited=bool(report.short_circuited),
-            signature_gated=bool(report.signature_gated),
-            is_degraded=bool(report.is_degraded),
-            total_tokens=int(report.total_tokens),
-            latency_ms=int(report.latency_ms),
-            created_at=now_utc,
-        )
-        db.add(report_row)
-
-        if effective_passed_ai_gate:
-            old_pending_stmt = (
-                select(Submission)
-                .where(
-                    Submission.assignment_id == prepared.assignment_id,
-                    Submission.student_id == prepared.student_id,
-                    Submission.status == SubmissionStatus.PENDING_TEACHER.value,
-                    Submission.id != sub.id,
+        # 幂等与僵尸回收竞态保护：若当前提交在流式运行期间已被僵尸巡检或断连补偿置为非 ai_reviewing
+        # （如 failed），严禁将其复活为 pending_teacher / ai_rejected，也严禁覆盖其他新版记录！
+        if sub.status != SubmissionStatus.AI_REVIEWING.value:
+            stale_status_preserved = True
+            effective_passed_ai_gate = False
+            final_status = SubmissionStatus(sub.status)
+            existing_rep = (
+                await db.execute(
+                    select(ReviewReport.id)
+                    .where(ReviewReport.submission_id == sub.id)
+                    .limit(1)
                 )
-                .with_for_update()
-            )
-            old_pending_subs = (await db.execute(old_pending_stmt)).scalars().all()
-            for old_sub in old_pending_subs:
-                old_sub.status = SubmissionStatus.SUPERSEDED.value
-                old_sub.updated_at = now_utc
-                superseded_submission_id = old_sub.id
-
-            if old_pending_subs:
-                # 关键红线顺序：先 flush 释放部分唯一索引 uq_sub_one_pending_per_stu 槽位
-                await db.flush()
-
-            final_status = SubmissionStatus.PENDING_TEACHER
-            sub.status = final_status.value
-            sub.updated_at = now_utc
-        elif correct_exists is not None and raw_passed_ai_gate:
-            final_status = SubmissionStatus.SUPERSEDED
-            sub.status = final_status.value
-            sub.updated_at = now_utc
-        elif gate.outcome == "failed":
-            final_status = SubmissionStatus.FAILED
-            sub.status = final_status.value
-            sub.updated_at = now_utc
+            ).scalar_one_or_none()
+            if existing_rep is None:
+                db.add(
+                    ReviewReport(
+                        submission_id=sub.id,
+                        model_name=(model_name or settings.LLM_MODEL)[:64],
+                        ai_score=round(float(report.overall_score), 2),
+                        passed_ai_gate=False,
+                        test_pass_rate=authoritative_pass_rate,
+                        public_passed_count=pub_passed,
+                        public_total_count=pub_total,
+                        hidden_passed_count=hid_passed,
+                        hidden_total_count=hid_total,
+                        rubric_scores=[
+                            item.model_dump(mode="json") for item in report.rubric_scores
+                        ],
+                        annotations=[
+                            ann.model_dump(mode="json") for ann in report.annotations
+                        ],
+                        tool_evidence=tool_evidence.model_dump(mode="json"),
+                        guardrail_audit=report.guardrail_audit.model_dump(mode="json"),
+                        summary_markdown=report.summary_markdown,
+                        short_circuited=bool(report.short_circuited),
+                        signature_gated=bool(report.signature_gated),
+                        is_degraded=bool(report.is_degraded),
+                        total_tokens=int(report.total_tokens),
+                        latency_ms=int(report.latency_ms),
+                        created_at=now_utc,
+                    )
+                )
+                await db.commit()
+            correct_exists = None
+            newer_active_exists = None
         else:
-            final_status = SubmissionStatus.AI_REJECTED
-            sub.status = final_status.value
-            sub.updated_at = now_utc
+            # 检查流式执行期间教师是否已将该生同题另一条记录核定为 correct
+            correct_exists = (
+                await db.execute(
+                    select(Submission.id)
+                    .where(
+                        Submission.assignment_id == prepared.assignment_id,
+                        Submission.student_id == prepared.student_id,
+                        Submission.status == SubmissionStatus.CORRECT.value,
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
 
-        await db.commit()
+            # 单调版本保护：检查是否已有更高 version_no 的新提交处于 pending_teacher 或 correct
+            newer_active_exists = (
+                await db.execute(
+                    select(Submission.id)
+                    .where(
+                        Submission.assignment_id == prepared.assignment_id,
+                        Submission.student_id == prepared.student_id,
+                        Submission.version_no > sub.version_no,
+                        Submission.status.in_(
+                            (
+                                SubmissionStatus.PENDING_TEACHER.value,
+                                SubmissionStatus.CORRECT.value,
+                            )
+                        ),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
 
-    if effective_passed_ai_gate:
+            effective_passed_ai_gate = (
+                raw_passed_ai_gate
+                and (correct_exists is None)
+                and (newer_active_exists is None)
+            )
+
+            report_row = ReviewReport(
+                submission_id=sub.id,
+                model_name=(model_name or settings.LLM_MODEL)[:64],
+                ai_score=round(float(report.overall_score), 2),
+                passed_ai_gate=effective_passed_ai_gate,
+                test_pass_rate=authoritative_pass_rate,
+                public_passed_count=pub_passed,
+                public_total_count=pub_total,
+                hidden_passed_count=hid_passed,
+                hidden_total_count=hid_total,
+                rubric_scores=[item.model_dump(mode="json") for item in report.rubric_scores],
+                annotations=[ann.model_dump(mode="json") for ann in report.annotations],
+                tool_evidence=tool_evidence.model_dump(mode="json"),
+                guardrail_audit=report.guardrail_audit.model_dump(mode="json"),
+                summary_markdown=report.summary_markdown,
+                short_circuited=bool(report.short_circuited),
+                signature_gated=bool(report.signature_gated),
+                is_degraded=bool(report.is_degraded),
+                total_tokens=int(report.total_tokens),
+                latency_ms=int(report.latency_ms),
+                created_at=now_utc,
+            )
+            db.add(report_row)
+
+            if effective_passed_ai_gate:
+                old_pending_stmt = (
+                    select(Submission)
+                    .where(
+                        Submission.assignment_id == prepared.assignment_id,
+                        Submission.student_id == prepared.student_id,
+                        Submission.status == SubmissionStatus.PENDING_TEACHER.value,
+                        Submission.version_no < sub.version_no,
+                    )
+                    .with_for_update()
+                )
+                old_pending_subs = (await db.execute(old_pending_stmt)).scalars().all()
+                for old_sub in old_pending_subs:
+                    old_sub.status = SubmissionStatus.SUPERSEDED.value
+                    old_sub.updated_at = now_utc
+                    superseded_submission_id = old_sub.id
+
+                if old_pending_subs:
+                    # 关键红线顺序：先 flush 释放部分唯一索引 uq_sub_one_pending_per_stu 槽位
+                    await db.flush()
+
+                final_status = SubmissionStatus.PENDING_TEACHER
+                sub.status = final_status.value
+                sub.updated_at = now_utc
+            elif (
+                correct_exists is not None or newer_active_exists is not None
+            ) and raw_passed_ai_gate:
+                final_status = SubmissionStatus.SUPERSEDED
+                sub.status = final_status.value
+                sub.updated_at = now_utc
+            elif gate.outcome == "failed":
+                final_status = SubmissionStatus.FAILED
+                sub.status = final_status.value
+                sub.updated_at = now_utc
+            else:
+                final_status = SubmissionStatus.AI_REJECTED
+                sub.status = final_status.value
+                sub.updated_at = now_utc
+
+            await db.commit()
+
+    if stale_status_preserved:
+        done_msg = "本次提交在评审完成前已超时中止或状态已变更，保持原状态不变且未覆盖后续提交"
+    elif effective_passed_ai_gate:
         done_msg = (
             f"全量确定性测试通过且 AI 初审建议分达标"
             f"（{report.overall_score:.1f} >= {prepared.ai_pass_threshold:.1f}），"
             "已自动流转至教师人工终审队列"
         )
-    elif correct_exists is not None and raw_passed_ai_gate:
-        done_msg = "本题在评审期间已通过教师人工终审锁定，当前提交已归档为被覆盖版本"
+    elif (correct_exists is not None or newer_active_exists is not None) and raw_passed_ai_gate:
+        done_msg = (
+            "本题在评审期间已存在更新待审版本或已通过教师终审锁定，当前提交已归档为被覆盖版本"
+        )
     elif gate.reason_code in ("short_circuited", "signature_gated"):
         done_msg = "命中前置语法/编译或入口函数签名门控（0 Token 短路），请修复后重新提交"
     elif gate.reason_code == "review_degraded":
@@ -904,8 +1211,15 @@ async def stream_submission_review_events(
     async def _on_stage_event(ev: StageEvent) -> None:
         await queue.put(ev)
 
+    cached_output = await _find_reusable_cached_review_output(
+        session_factory=session_factory,
+        prepared=prepared,
+    )
+
     async def _run_pipeline_bg() -> PipelineExecutionOutput:
         try:
+            if cached_output is not None:
+                return await _emit_cached_pipeline_events(cached_output, _on_stage_event, t0)
             return await pipeline.execute(prepared.review_context, emit=_on_stage_event)
         finally:
             await queue.put(None)

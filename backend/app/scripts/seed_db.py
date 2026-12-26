@@ -92,6 +92,19 @@ DEFAULT_SEED_ASSIGNMENTS: tuple[dict[str, Any], ...] = (
             "    # 请在此实现区间合并逻辑\n"
             "    return []\n"
         ),
+        "reference_solution": (
+            "def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:\n"
+            "    if not intervals:\n"
+            "        return []\n"
+            "    ordered = sorted(intervals, key=lambda x: (x[0], x[1]))\n"
+            "    merged = [ordered[0][:]]\n"
+            "    for start, end in ordered[1:]:\n"
+            "        if start <= merged[-1][1]:\n"
+            "            merged[-1][1] = max(merged[-1][1], end)\n"
+            "        else:\n"
+            "            merged.append([start, end])\n"
+            "    return merged\n"
+        ),
         "entry_signature": {
             "name": "merge_intervals",
             "required_args": 1,
@@ -181,6 +194,29 @@ DEFAULT_SEED_ASSIGNMENTS: tuple[dict[str, Any], ...] = (
             "    return 0;\n"
             "}\n"
         ),
+        "reference_solution": (
+            "#include <iostream>\n"
+            "#include <string>\n"
+            "#include <vector>\n"
+            "using namespace std;\n\n"
+            "int main() {\n"
+            "    string s;\n"
+            "    if (!(cin >> s)) return 0;\n"
+            "    vector<char> st;\n"
+            "    for (char ch : s) {\n"
+            "        if (ch == '(' || ch == '[' || ch == '{') {\n"
+            "            st.push_back(ch);\n"
+            "        } else {\n"
+            "            if (st.empty()) { cout << \"NO\\n\"; return 0; }\n"
+            "            char top = st.back(); st.pop_back();\n"
+            "            if ((ch == ')' && top != '(') || (ch == ']' && top != '[') || "
+            "(ch == '}' && top != '{')) { cout << \"NO\\n\"; return 0; }\n"
+            "        }\n"
+            "    }\n"
+            "    cout << (st.empty() ? \"YES\\n\" : \"NO\\n\");\n"
+            "    return 0;\n"
+            "}\n"
+        ),
         "entry_signature": {},
         "rubric_config": [
             {
@@ -245,6 +281,10 @@ DEFAULT_SEED_ASSIGNMENTS: tuple[dict[str, Any], ...] = (
 )
 
 
+class SeedAssignmentSpec(AssignmentCreateRequest):
+    """种子作业规范模型（显式保留并校验 reference_solution 参考解等完整种子字段）。"""
+
+
 def _normalize_future_deadline(raw_deadline: Any) -> datetime:
     """解析截止时间并确保严格处于当前系统时间之后。"""
     now = datetime.now(UTC)
@@ -262,8 +302,8 @@ def _normalize_future_deadline(raw_deadline: Any) -> datetime:
     return DEFAULT_FUTURE_DEADLINE
 
 
-def _normalize_raw_assignment(raw: dict[str, Any]) -> AssignmentCreateRequest | None:
-    """兼容外部评测题库 JSON（忽略 slug/reference_solution 等扩展字段）并校验合法性。"""
+def _normalize_raw_assignment(raw: dict[str, Any]) -> SeedAssignmentSpec | None:
+    """兼容外部评测题库 JSON（保留 reference_solution 字段，忽略 slug 等元字段）并校验。"""
     try:
         raw_rubrics = raw.get("rubric_config") or raw.get("rubric") or []
         norm_rubrics: list[dict[str, Any]] = []
@@ -299,6 +339,13 @@ def _normalize_raw_assignment(raw: dict[str, Any]) -> AssignmentCreateRequest | 
                 }
             )
 
+        raw_ref = raw.get("reference_solution")
+        reference_solution = (
+            str(raw_ref).replace("\r\n", "\n")
+            if isinstance(raw_ref, str) and raw_ref.strip()
+            else None
+        )
+
         language = str(raw.get("language", "python")).strip().lower()
         payload = {
             "title": str(raw.get("title", "")).strip(),
@@ -307,6 +354,7 @@ def _normalize_raw_assignment(raw: dict[str, Any]) -> AssignmentCreateRequest | 
             ).strip(),
             "language": language,
             "starter_code": str(raw.get("starter_code") or ""),
+            "reference_solution": reference_solution,
             "entry_signature": raw.get("entry_signature") if language == "python" else {},
             "rubric_config": norm_rubrics,
             "test_cases_config": norm_cases,
@@ -316,14 +364,14 @@ def _normalize_raw_assignment(raw: dict[str, Any]) -> AssignmentCreateRequest | 
             "deadline": _normalize_future_deadline(raw.get("deadline")),
             "is_published": bool(raw.get("is_published", True)),
         }
-        return AssignmentCreateRequest.model_validate(payload)
+        return SeedAssignmentSpec.model_validate(payload)
     except Exception:
         return None
 
 
 def _load_seed_assignment_specs(
     assignments_json_path: Path | None = None,
-) -> tuple[list[AssignmentCreateRequest], str]:
+) -> tuple[list[SeedAssignmentSpec], str]:
     """优先从指定 JSON 或 datasets/seed_assignments.json 加载，缺失或为空时安全回退内置种子题。"""
     target_path = (
         assignments_json_path
@@ -331,7 +379,7 @@ def _load_seed_assignment_specs(
         else (REPO_ROOT / "datasets" / "seed_assignments.json")
     )
 
-    loaded_specs: list[AssignmentCreateRequest] = []
+    loaded_specs: list[SeedAssignmentSpec] = []
     if target_path.is_file():
         try:
             raw_data = json.loads(target_path.read_text(encoding="utf-8"))
@@ -367,8 +415,14 @@ async def seed_database(
     assignments_json_path: Path | None = None,
     *,
     app_env: str | None = None,
+    overwrite_existing: bool = False,
 ) -> dict[str, Any]:
-    """幂等初始化演示师生账号与课程种子作业（仅允许在 development 模式下执行）。"""
+    """幂等初始化演示师生账号与课程种子作业（仅允许在 development 模式下执行）。
+
+    - overwrite_existing=False（默认）：同名题目已存在时不覆盖教师已调整的 deadline 等配置，
+      仅在 existing_asg.reference_solution 为空时自动补齐标准参考解；
+    - overwrite_existing=True：强制用种子题库覆盖同名题目的全部配置与未来截止时间。
+    """
     ensure_demo_seed_allowed(app_env=app_env)
     now = datetime.now(UTC)
     teacher_user: User | None = None
@@ -435,6 +489,7 @@ async def seed_database(
                 description_md=spec.description_md,
                 language=spec.language.value,
                 starter_code=spec.starter_code,
+                reference_solution=spec.reference_solution,
                 entry_signature=entry_sig_json,
                 rubric_config=rubric_json,
                 test_cases_config=cases_json,
@@ -448,11 +503,12 @@ async def seed_database(
             )
             session.add(new_asg)
             assignments_created += 1
-        else:
+        elif overwrite_existing:
             existing_asg.teacher_id = teacher_user.id
             existing_asg.description_md = spec.description_md
             existing_asg.language = spec.language.value
             existing_asg.starter_code = spec.starter_code
+            existing_asg.reference_solution = spec.reference_solution
             existing_asg.entry_signature = entry_sig_json
             existing_asg.rubric_config = rubric_json
             existing_asg.test_cases_config = cases_json
@@ -463,6 +519,14 @@ async def seed_database(
             existing_asg.is_published = spec.is_published
             existing_asg.updated_at = now
             assignments_updated += 1
+        else:
+            if (
+                not existing_asg.reference_solution
+                or not existing_asg.reference_solution.strip()
+            ) and spec.reference_solution:
+                existing_asg.reference_solution = spec.reference_solution
+                existing_asg.updated_at = now
+                assignments_updated += 1
 
     await session.commit()
     return {
@@ -478,6 +542,7 @@ async def run_seed(
     assignments_json_path: Path | None = None,
     *,
     app_env: str | None = None,
+    overwrite_existing: bool = False,
 ) -> dict[str, Any]:
     """使用全局异步会话工厂执行种子初始化（非 development 环境提前拒绝）。"""
     ensure_demo_seed_allowed(app_env=app_env)
@@ -486,6 +551,7 @@ async def run_seed(
             session,
             assignments_json_path=assignments_json_path,
             app_env=app_env,
+            overwrite_existing=overwrite_existing,
         )
 
 
@@ -497,9 +563,20 @@ def main() -> None:
         default=None,
         help="可选的外部种子题库 JSON 文件路径",
     )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        default=False,
+        help="强制覆盖已存在同名题目的全部配置与截止时间（默认保留已有 deadline）",
+    )
     args = parser.parse_args()
     try:
-        summary = asyncio.run(run_seed(assignments_json_path=args.assignments_json))
+        summary = asyncio.run(
+            run_seed(
+                assignments_json_path=args.assignments_json,
+                overwrite_existing=bool(args.overwrite),
+            )
+        )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from None
     print(f"Seed completed: {json.dumps(summary, ensure_ascii=False)}")

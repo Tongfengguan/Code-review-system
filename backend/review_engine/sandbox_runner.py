@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import time
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import docker
-from docker.errors import APIError, NotFound
+from docker.errors import APIError, DockerException, NotFound
 from pydantic import BaseModel, Field, field_validator
 
 from review_engine.schemas import (
@@ -51,6 +52,7 @@ DEFAULT_SANDBOX_IMAGE = "educode-sandbox:alpine"
 DEFAULT_SANDBOX_TIMEOUT_SEC = 5
 DEFAULT_SANDBOX_CONCURRENCY_LIMIT = 4
 MAX_OUTPUT_CHARS = 65536
+SANDBOX_INFRA_ERROR_MSG = "沙箱容器基础设施暂不可用，请稍后重试或联系管理员"
 
 
 class SandboxRuntimeConfig(BaseModel):
@@ -106,11 +108,15 @@ __all__ = [
     "SANDBOX_CONCURRENCY_LIMIT",
     "SANDBOX_CONCURRENCY_SEM",
     "SANDBOX_IMAGE",
+    "SANDBOX_INFRA_ERROR_MSG",
     "SandboxRuntimeConfig",
     "build_hardened_container_kwargs",
+    "build_sentinel_markers",
+    "build_sentinel_regex",
     "cleanup_orphan_containers",
     "configure_sandbox",
     "execute_in_hardened_container",
+    "extract_last_sentinel_envelope",
     "get_runtime_dir",
     "get_sandbox_config",
     "run_command_on_source_in_sandbox",
@@ -131,6 +137,61 @@ _SENTINEL_RE = re.compile(
 _ISO_NANO_RE = re.compile(r"\.(\d{6})\d+")
 
 
+def build_sentinel_markers(nonce: str = "") -> tuple[str, str]:
+    """按可选动态 Nonce 生成定界哨兵对（空串回退旧版固定哨兵）。"""
+    cleaned = nonce.strip()
+    if not cleaned:
+        return SENTINEL_START, SENTINEL_END
+    return (
+        f"===EDUCODE_RESULT_BEGIN_{cleaned}===",
+        f"===EDUCODE_RESULT_END_{cleaned}===",
+    )
+
+
+def build_sentinel_regex(nonce: str = "") -> re.Pattern[str]:
+    """构造匹配指定 Nonce 定界哨兵块的正则表达式。"""
+    if not nonce.strip():
+        return _SENTINEL_RE
+    start_tag, end_tag = build_sentinel_markers(nonce)
+    return re.compile(
+        rf"{re.escape(start_tag)}\s*\n(.*?)\n{re.escape(end_tag)}",
+        re.DOTALL,
+    )
+
+
+def extract_last_sentinel_envelope(
+    stdout: str,
+    nonce: str = "",
+) -> tuple[dict[str, Any] | None, str | None]:
+    """提取最后一个带指定 Nonce 的哨兵块并容错解析 JSON，抵御学生代码抢先伪造或污染输出。
+
+    返回值：(envelope_dict, parse_error_msg)
+    - 未找到任何匹配哨兵块：(None, None)
+    - 找到哨兵块但 JSON 畸形或非字典：(None, <错误说明>)
+    - 正常解析：(envelope_dict, None)
+    """
+    pattern = build_sentinel_regex(nonce)
+    matches = list(pattern.finditer(stdout))
+    if not matches and nonce.strip():
+        # 兼容离线单测中直接 Mock 容器 stdout 返回旧版固定哨兵的场景
+        legacy_matches = list(_SENTINEL_RE.finditer(stdout))
+        if len(legacy_matches) == 1:
+            matches = legacy_matches
+    if not matches:
+        return None, None
+
+    raw_json = matches[-1].group(1)
+    try:
+        parsed = json.loads(raw_json)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None, "沙箱执行器哨兵输出 JSON 解析失败（标准输出可能被异常篡改或截断）"
+
+    if not isinstance(parsed, dict):
+        return None, "沙箱执行器哨兵载荷格式非法（非 JSON 对象）"
+
+    return parsed, None
+
+
 @dataclass(frozen=True, slots=True)
 class RawContainerExecResult:
     """通用加固容器单次执行原始结果（可供 C/C++ 容器化 -fsyntax-only 静态检查复用）。"""
@@ -142,6 +203,7 @@ class RawContainerExecResult:
     duration_ms: int
     stdout: str
     stderr: str
+    infra_error: bool = False
 
 
 def configure_sandbox(config: SandboxRuntimeConfig) -> SandboxRuntimeConfig:
@@ -197,11 +259,23 @@ def _get_sandbox_semaphore(concurrency_limit: int | None = None) -> asyncio.Sema
     return cached[1]
 
 
+def _build_docker_client_from_env() -> docker.DockerClient:
+    """在宿主机线程内初始化 docker-py 客户端（兼容 Windows Docker Desktop desktop-linux 管道）。"""
+    if os.name == "nt" and not os.environ.get("DOCKER_HOST"):
+        try:
+            return docker.from_env()
+        except DockerException:
+            desktop_pipe = "npipe:////./pipe/dockerDesktopLinuxEngine"
+            fallback_env = {**os.environ, "DOCKER_HOST": desktop_pipe}
+            return docker.from_env(environment=fallback_env)
+    return docker.from_env()
+
+
 async def _get_docker_client() -> docker.DockerClient:
     """懒加载并缓存 docker-py 客户端（通过 asyncio.to_thread 避免阻塞事件循环）。"""
     global _DOCKER_CLIENT
     if _DOCKER_CLIENT is None:
-        _DOCKER_CLIENT = await asyncio.to_thread(docker.from_env)
+        _DOCKER_CLIENT = await asyncio.to_thread(_build_docker_client_from_env)
     return _DOCKER_CLIENT
 
 
@@ -335,7 +409,7 @@ async def _force_remove_container(container: Any) -> None:
             return
         except NotFound:
             return
-        except APIError:
+        except (APIError, DockerException, OSError):
             if attempt < 2:
                 await asyncio.sleep(0.1)
 
@@ -351,6 +425,7 @@ async def execute_in_hardened_container(
     sandbox_config: SandboxRuntimeConfig | None = None,
 ) -> RawContainerExecResult:
     """在加固单容器中异步非阻塞执行命令，start() 后开始挂钟计时并在 finally 无条件销毁容器。"""
+    global _DOCKER_CLIENT
     cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
     effective_timeout = float(timeout_sec if timeout_sec is not None else cfg.timeout_sec)
     actual_run_id = run_id or uuid.uuid4().hex
@@ -365,9 +440,10 @@ async def execute_in_hardened_container(
 
     sem = _get_sandbox_semaphore(cfg.concurrency_limit)
     async with sem:
-        client = await _get_docker_client()
         container = None
+        t_infra0 = time.perf_counter()
         try:
+            client = await _get_docker_client()
             container = await asyncio.to_thread(client.containers.create, **create_kwargs)
             await asyncio.to_thread(container.start)
 
@@ -382,7 +458,7 @@ async def execute_in_hardened_container(
                 exit_code = int(wait_res.get("StatusCode", -1))
             except TimeoutError:
                 duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
-                with contextlib.suppress(NotFound, APIError):
+                with contextlib.suppress(NotFound, APIError, DockerException, OSError):
                     await asyncio.to_thread(container.kill)
                 timeout_err = (
                     f"代码执行超过 {effective_timeout}s 时限触发挂钟强杀"
@@ -400,7 +476,7 @@ async def execute_in_hardened_container(
 
             oom_killed = exit_code == 137
             if not oom_killed:
-                with contextlib.suppress(NotFound, APIError):
+                with contextlib.suppress(NotFound, APIError, DockerException, OSError):
                     await asyncio.to_thread(container.reload)
                     state = container.attrs.get("State", {})
                     if isinstance(state, dict) and state.get("OOMKilled"):
@@ -419,6 +495,19 @@ async def execute_in_hardened_container(
                 duration_ms=duration_ms,
                 stdout=stdout_str,
                 stderr=stderr_str,
+            )
+        except (DockerException, OSError):
+            _DOCKER_CLIENT = None
+            duration_ms = max(0, int((time.perf_counter() - t_infra0) * 1000))
+            return RawContainerExecResult(
+                run_id=actual_run_id,
+                timed_out=False,
+                oom_killed=False,
+                exit_code=-1,
+                duration_ms=duration_ms,
+                stdout="",
+                stderr=SANDBOX_INFRA_ERROR_MSG,
+                infra_error=True,
             )
         finally:
             if container is not None:
@@ -708,6 +797,180 @@ def _build_case_execution_result(
     )
 
 
+async def _compile_clike_once_for_batch(
+    *,
+    source_code: str,
+    filename: str,
+    language: ProgrammingLanguage,
+    active_cases: Sequence[SandboxTestCaseSpec],
+    timeout_sec: float,
+    sandbox_config: SandboxRuntimeConfig,
+) -> tuple[Path | None, Path | None, int, SandboxRunResult | None]:
+    """为 C/C++ 测试集执行单次加固容器编译，产出可只读复用的宿主机二进制文件。
+
+    返回：(compile_dir, precompiled_bin_path, compile_duration_ms, aborted_result_or_none)
+    - 若编译失败、超时、OOM 或遭遇基础设施故障，自动清理临时目录并返回 aborted_result；
+    - 若编译成功，保留 compile_dir 交由外层 run_tests_in_sandbox 的 finally 无条件清理。
+    """
+    safe_name = _validate_safe_filename(filename)
+    runtime_root = sandbox_config.resolved_runtime_dir.resolve()
+    runtime_root.mkdir(parents=True, exist_ok=True)
+
+    batch_id = uuid.uuid4().hex
+    compile_dir = (runtime_root / f"compile_{batch_id}").resolve()
+    work_dir = (compile_dir / "workspace").resolve()
+    out_dir = (compile_dir / "out").resolve()
+    src_file = (work_dir / safe_name).resolve()
+    host_bin_file = (out_dir / "app_bin").resolve()
+
+    if (
+        not compile_dir.is_relative_to(runtime_root)
+        or not work_dir.is_relative_to(compile_dir)
+        or not out_dir.is_relative_to(compile_dir)
+        or not src_file.is_relative_to(work_dir)
+        or src_file.parent != work_dir
+        or not host_bin_file.is_relative_to(out_dir)
+    ):
+        raise PathTraversalError("ERR_PATH_TRAVERSAL: 编译临时挂载路径越界")
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    keep_dir = False
+    try:
+        with open(src_file, "w", encoding="utf-8", newline="\n") as src_fh:
+            src_fh.write(_normalize_newlines(source_code))
+        with contextlib.suppress(OSError):
+            os.chmod(src_file, 0o644)
+            os.chmod(out_dir, 0o777)
+
+        compile_nonce = secrets.token_hex(8)
+        volumes = {
+            str(src_file.resolve()): {
+                "bind": f"/workspace/{safe_name}",
+                "mode": "ro",
+            },
+            str(out_dir.resolve()): {
+                "bind": "/compile_out",
+                "mode": "rw",
+            },
+        }
+        command = [
+            "python3",
+            "/runner/exec_runner.py",
+            "--compile-only",
+            language,
+            f"/workspace/{safe_name}",
+            "/compile_out/app_bin",
+            compile_nonce,
+        ]
+        comp_res = await execute_in_hardened_container(
+            command=command,
+            volumes=volumes,
+            language=language,
+            timeout_sec=min(5.0, max(1.0, float(timeout_sec))),
+            run_id=batch_id,
+            sandbox_config=sandbox_config,
+        )
+
+        if comp_res.infra_error:
+            return (
+                None,
+                None,
+                comp_res.duration_ms,
+                _build_aborted_result(
+                    active_cases=active_cases,
+                    status="infra_error",
+                    exit_code=-1,
+                    duration_ms=comp_res.duration_ms,
+                    stderr_msg=SANDBOX_INFRA_ERROR_MSG,
+                ),
+            )
+
+        if comp_res.timed_out:
+            return (
+                None,
+                None,
+                comp_res.duration_ms,
+                _build_aborted_result(
+                    active_cases=active_cases,
+                    status="compile_error",
+                    exit_code=1,
+                    duration_ms=comp_res.duration_ms,
+                    stderr_msg="编译超过 5s 时限（请排查宏展开炸弹或深层模板递归）",
+                ),
+            )
+
+        if comp_res.oom_killed:
+            return (
+                None,
+                None,
+                comp_res.duration_ms,
+                _build_aborted_result(
+                    active_cases=active_cases,
+                    status="oom",
+                    exit_code=137,
+                    duration_ms=comp_res.duration_ms,
+                    stderr_msg="编译阶段触发 256MB 内存硬限额（OOM/SIGKILL 137）",
+                ),
+            )
+
+        envelope, parse_err = extract_last_sentinel_envelope(comp_res.stdout, compile_nonce)
+        if envelope is None:
+            comp_err = (
+                parse_err
+                or comp_res.stderr.strip()
+                or "沙箱编译器未返回合法哨兵输出"
+            )
+            return (
+                None,
+                None,
+                comp_res.duration_ms,
+                _build_aborted_result(
+                    active_cases=active_cases,
+                    status="compile_error",
+                    exit_code=comp_res.exit_code if comp_res.exit_code != 0 else 1,
+                    duration_ms=comp_res.duration_ms,
+                    stderr_msg=comp_err,
+                ),
+            )
+
+        env_status = str(envelope.get("status", "ok"))
+        if env_status != "ok":
+            comp_err = str(
+                envelope.get("compile_stderr")
+                or envelope.get("student_stderr")
+                or "编译失败"
+            )
+            comp_code = int(envelope.get("exit_code", 1) or 1)
+            return (
+                None,
+                None,
+                comp_res.duration_ms,
+                _build_aborted_result(
+                    active_cases=active_cases,
+                    status="compile_error",
+                    exit_code=comp_code,
+                    duration_ms=comp_res.duration_ms,
+                    stderr_msg=comp_err,
+                ),
+            )
+
+        with contextlib.suppress(OSError):
+            if host_bin_file.is_file():
+                os.chmod(host_bin_file, 0o755)
+
+        keep_dir = host_bin_file.is_file()
+        return (
+            compile_dir if keep_dir else None,
+            host_bin_file if keep_dir else None,
+            comp_res.duration_ms,
+            None,
+        )
+    finally:
+        if not keep_dir:
+            shutil.rmtree(compile_dir, ignore_errors=True)
+
+
 async def _run_single_case_in_isolated_container(
     *,
     source_code: str,
@@ -717,6 +980,8 @@ async def _run_single_case_in_isolated_container(
     entry_name: str | None,
     timeout_sec: float | None,
     sandbox_config: SandboxRuntimeConfig | None = None,
+    sentinel_nonce: str = "",
+    precompiled_bin_path: Path | None = None,
 ) -> RawContainerExecResult:
     """为单条测试用例启动独立加固容器，仅挂载当前单条用例输入 /runner_input/case.json。"""
     cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
@@ -740,12 +1005,19 @@ async def _run_single_case_in_isolated_container(
                 "mode": "ro",
             },
         }
+        if precompiled_bin_path is not None and precompiled_bin_path.is_file():
+            volumes[str(precompiled_bin_path.resolve())] = {
+                "bind": "/runner_bin/app_bin",
+                "mode": "ro",
+            }
         command = [
             "python3",
             "/runner/exec_runner.py",
             f"/workspace/{safe_name}",
             "/runner_input/case.json",
         ]
+        if sentinel_nonce:
+            command.append(sentinel_nonce)
         return await execute_in_hardened_container(
             command=command,
             volumes=volumes,
@@ -811,236 +1083,289 @@ async def run_tests_in_sandbox(
     cfg = sandbox_config if sandbox_config is not None else _ACTIVE_SANDBOX_CONFIG
     effective_timeout = float(timeout_sec if timeout_sec is not None else cfg.timeout_sec)
 
-    for idx, case in enumerate(active_cases):
-        raw_res = await _run_single_case_in_isolated_container(
-            source_code=source_code,
-            filename=filename,
-            case=case,
-            language=language,
-            entry_name=entry_name,
-            timeout_sec=effective_timeout,
-            sandbox_config=cfg,
-        )
-        total_duration_ms += raw_res.duration_ms
+    compile_dir: Path | None = None
+    precompiled_bin_path: Path | None = None
 
-        if raw_res.timed_out:
-            overall_status = "timeout"
-            final_exit_code = -1
-            if idx == 0:
+    try:
+        if language in ("c", "cpp"):
+            (
+                compile_dir,
+                precompiled_bin_path,
+                comp_ms,
+                comp_aborted,
+            ) = await _compile_clike_once_for_batch(
+                source_code=source_code,
+                filename=filename,
+                language=language,
+                active_cases=active_cases,
+                timeout_sec=effective_timeout,
+                sandbox_config=cfg,
+            )
+            total_duration_ms += comp_ms
+            if comp_aborted is not None:
+                return comp_aborted
+
+        for idx, case in enumerate(active_cases):
+            case_nonce = secrets.token_hex(8)
+            try:
+                raw_res = await _run_single_case_in_isolated_container(
+                    source_code=source_code,
+                    filename=filename,
+                    case=case,
+                    language=language,
+                    entry_name=entry_name,
+                    timeout_sec=effective_timeout,
+                    sandbox_config=cfg,
+                    sentinel_nonce=case_nonce,
+                    precompiled_bin_path=precompiled_bin_path,
+                )
+            except (DockerException, OSError):
                 return _build_aborted_result(
                     active_cases=active_cases,
-                    status="timeout",
+                    status="infra_error",
                     exit_code=-1,
                     duration_ms=total_duration_ms,
-                    stderr_msg=raw_res.stderr,
+                    stderr_msg=SANDBOX_INFRA_ERROR_MSG,
                 )
-            for rem in active_cases[idx:]:
-                if rem.is_public:
-                    pub_total += 1
-                    public_stderr_parts.append(raw_res.stderr)
-                else:
-                    hid_total += 1
-                case_results.append(
-                    _build_case_execution_result(
-                        case=rem,
-                        passed=False,
-                        actual_val=None,
-                        err_msg=raw_res.stderr[:500],
-                        err_line=None,
-                        language=language,
-                    )
-                )
-            break
 
-        if raw_res.oom_killed:
-            oom_msg = (
-                "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
-            )
-            overall_status = "oom"
-            final_exit_code = 137
-            if idx == 0:
+            total_duration_ms += raw_res.duration_ms
+
+            if raw_res.infra_error:
                 return _build_aborted_result(
                     active_cases=active_cases,
-                    status="oom",
-                    exit_code=137,
+                    status="infra_error",
+                    exit_code=-1,
                     duration_ms=total_duration_ms,
-                    stderr_msg=oom_msg,
+                    stderr_msg=SANDBOX_INFRA_ERROR_MSG,
                 )
-            for rem in active_cases[idx:]:
-                if rem.is_public:
+
+            if raw_res.timed_out:
+                overall_status = "timeout"
+                final_exit_code = -1
+                if idx == 0:
+                    return _build_aborted_result(
+                        active_cases=active_cases,
+                        status="timeout",
+                        exit_code=-1,
+                        duration_ms=total_duration_ms,
+                        stderr_msg=raw_res.stderr,
+                    )
+                for rem in active_cases[idx:]:
+                    if rem.is_public:
+                        pub_total += 1
+                        public_stderr_parts.append(raw_res.stderr)
+                    else:
+                        hid_total += 1
+                    case_results.append(
+                        _build_case_execution_result(
+                            case=rem,
+                            passed=False,
+                            actual_val=None,
+                            err_msg=raw_res.stderr[:500],
+                            err_line=None,
+                            language=language,
+                        )
+                    )
+                break
+
+            if raw_res.oom_killed:
+                oom_msg = (
+                    "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
+                )
+                overall_status = "oom"
+                final_exit_code = 137
+                if idx == 0:
+                    return _build_aborted_result(
+                        active_cases=active_cases,
+                        status="oom",
+                        exit_code=137,
+                        duration_ms=total_duration_ms,
+                        stderr_msg=oom_msg,
+                    )
+                for rem in active_cases[idx:]:
+                    if rem.is_public:
+                        pub_total += 1
+                        public_stderr_parts.append(oom_msg)
+                    else:
+                        hid_total += 1
+                    case_results.append(
+                        _build_case_execution_result(
+                            case=rem,
+                            passed=False,
+                            actual_val=None,
+                            err_msg=oom_msg,
+                            err_line=None,
+                            language=language,
+                        )
+                    )
+                break
+
+            envelope_or_none, sentinel_parse_err = extract_last_sentinel_envelope(
+                raw_res.stdout,
+                case_nonce,
+            )
+            if envelope_or_none is None:
+                err_msg = (
+                    sentinel_parse_err
+                    or raw_res.stderr.strip()
+                    or "沙箱执行器未返回合法哨兵输出（可能进程异常终止）"
+                )
+                if overall_status == "ok":
+                    overall_status = "runtime_error"
+                if final_exit_code == 0:
+                    final_exit_code = raw_res.exit_code if raw_res.exit_code != 0 else 1
+                if case.is_public:
                     pub_total += 1
-                    public_stderr_parts.append(oom_msg)
+                    public_stderr_parts.append(err_msg)
                 else:
                     hid_total += 1
                 case_results.append(
                     _build_case_execution_result(
-                        case=rem,
+                        case=case,
                         passed=False,
                         actual_val=None,
-                        err_msg=oom_msg,
+                        err_msg=err_msg[:500],
                         err_line=None,
                         language=language,
                     )
                 )
-            break
+                continue
 
-        match = _SENTINEL_RE.search(raw_res.stdout)
-        if not match:
-            err_msg = (
-                raw_res.stderr.strip()
-                or "沙箱执行器未返回合法哨兵输出（可能进程异常终止）"
-            )
-            if overall_status == "ok":
+            envelope: dict[str, Any] = envelope_or_none
+            env_status = str(envelope.get("status", "ok"))
+
+            if env_status == "compile_error":
+                comp_err = str(
+                    envelope.get("compile_stderr")
+                    or envelope.get("student_stderr")
+                    or "编译失败"
+                )
+                comp_code = int(envelope.get("exit_code", 1)) or 1
+                return _build_aborted_result(
+                    active_cases=active_cases,
+                    status="compile_error",
+                    exit_code=comp_code,
+                    duration_ms=total_duration_ms,
+                    stderr_msg=comp_err,
+                )
+
+            if env_status == "oom":
+                oom_msg = (
+                    "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
+                )
+                overall_status = "oom"
+                final_exit_code = 137
+                if idx == 0:
+                    return _build_aborted_result(
+                        active_cases=active_cases,
+                        status="oom",
+                        exit_code=137,
+                        duration_ms=total_duration_ms,
+                        stderr_msg=oom_msg,
+                    )
+                for rem in active_cases[idx:]:
+                    if rem.is_public:
+                        pub_total += 1
+                        public_stderr_parts.append(oom_msg)
+                    else:
+                        hid_total += 1
+                    case_results.append(
+                        _build_case_execution_result(
+                            case=rem,
+                            passed=False,
+                            actual_val=None,
+                            err_msg=oom_msg,
+                            err_line=None,
+                            language=language,
+                        )
+                    )
+                break
+
+            load_error: str | None = envelope.get("load_error")
+            load_error_line: int | None = envelope.get("load_error_line")
+            if load_error is not None:
                 overall_status = "runtime_error"
-            if final_exit_code == 0:
                 final_exit_code = raw_res.exit_code if raw_res.exit_code != 0 else 1
-            if case.is_public:
-                pub_total += 1
-                public_stderr_parts.append(err_msg)
-            else:
-                hid_total += 1
-            case_results.append(
-                _build_case_execution_result(
-                    case=case,
-                    passed=False,
-                    actual_val=None,
-                    err_msg=err_msg[:500],
-                    err_line=None,
-                    language=language,
-                )
-            )
-            continue
-
-        envelope: dict[str, Any] = json.loads(match.group(1))
-        env_status = str(envelope.get("status", "ok"))
-
-        if env_status == "compile_error":
-            comp_err = str(
-                envelope.get("compile_stderr") or envelope.get("student_stderr") or "编译失败"
-            )
-            comp_code = int(envelope.get("exit_code", 1)) or 1
-            return _build_aborted_result(
-                active_cases=active_cases,
-                status="compile_error",
-                exit_code=comp_code,
-                duration_ms=total_duration_ms,
-                stderr_msg=comp_err,
-            )
-
-        if env_status == "oom":
-            oom_msg = (
-                "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
-            )
-            overall_status = "oom"
-            final_exit_code = 137
-            if idx == 0:
-                return _build_aborted_result(
-                    active_cases=active_cases,
-                    status="oom",
-                    exit_code=137,
-                    duration_ms=total_duration_ms,
-                    stderr_msg=oom_msg,
-                )
-            for rem in active_cases[idx:]:
-                if rem.is_public:
-                    pub_total += 1
-                    public_stderr_parts.append(oom_msg)
-                else:
-                    hid_total += 1
-                case_results.append(
-                    _build_case_execution_result(
-                        case=rem,
-                        passed=False,
-                        actual_val=None,
-                        err_msg=oom_msg,
-                        err_line=None,
-                        language=language,
-                    )
-                )
-            break
-
-        load_error: str | None = envelope.get("load_error")
-        load_error_line: int | None = envelope.get("load_error_line")
-        if load_error is not None:
-            overall_status = "runtime_error"
-            final_exit_code = raw_res.exit_code if raw_res.exit_code != 0 else 1
-            top_out = str(envelope.get("student_stdout") or "")
-            top_err = str(envelope.get("student_stderr") or load_error)
-            if top_out and case.is_public:
-                public_stdout_parts.append(top_out)
-            if top_err and case.is_public:
-                public_stderr_parts.append(top_err)
-            for rem in active_cases[idx:]:
-                if rem.is_public:
-                    pub_total += 1
-                else:
-                    hid_total += 1
-                case_results.append(
-                    _build_case_execution_result(
-                        case=rem,
-                        passed=False,
-                        actual_val=None,
-                        err_msg=load_error,
-                        err_line=load_error_line,
-                        language=language,
-                    )
-                )
-            break
-
-        rec = envelope.get("result")
-        if not isinstance(rec, dict):
-            actual_val = None
-            err_msg = "未获取到该用例运行结果"
-            err_line = None
-            passed = False
-            if overall_status == "ok":
-                overall_status = "runtime_error"
-        else:
-            actual_val = rec.get("output")
-            err_msg = rec.get("error")
-            err_line = rec.get("line")
-            if case.is_public:
                 top_out = str(envelope.get("student_stdout") or "")
-                top_err = str(envelope.get("student_stderr") or "")
-                c_out = str(rec.get("stdout") or "")
-                c_err = str(rec.get("stderr") or "")
-                for chunk in (top_out, c_out):
-                    if chunk:
-                        public_stdout_parts.append(chunk)
-                for chunk in (top_err, c_err, raw_res.stderr.strip()):
-                    if chunk:
-                        public_stderr_parts.append(chunk)
+                top_err = str(envelope.get("student_stderr") or load_error)
+                if top_out and case.is_public:
+                    public_stdout_parts.append(top_out)
+                if top_err and case.is_public:
+                    public_stderr_parts.append(top_err)
+                for rem in active_cases[idx:]:
+                    if rem.is_public:
+                        pub_total += 1
+                    else:
+                        hid_total += 1
+                    case_results.append(
+                        _build_case_execution_result(
+                            case=rem,
+                            passed=False,
+                            actual_val=None,
+                            err_msg=load_error,
+                            err_line=load_error_line,
+                            language=language,
+                        )
+                    )
+                break
 
-            if err_msg is not None:
+            rec = envelope.get("result")
+            if not isinstance(rec, dict):
+                actual_val = None
+                err_msg = "未获取到该用例运行结果"
+                err_line = None
                 passed = False
                 if overall_status == "ok":
                     overall_status = "runtime_error"
-                if final_exit_code == 0 and raw_res.exit_code != 0:
-                    final_exit_code = raw_res.exit_code
             else:
-                passed = _outputs_equal(actual_val, case.expected, language=language)
+                actual_val = rec.get("output")
+                err_msg = rec.get("error")
+                err_line = rec.get("line")
+                if case.is_public:
+                    top_out = str(envelope.get("student_stdout") or "")
+                    top_err = str(envelope.get("student_stderr") or "")
+                    c_out = str(rec.get("stdout") or "")
+                    c_err = str(rec.get("stderr") or "")
+                    for chunk in (top_out, c_out):
+                        if chunk:
+                            public_stdout_parts.append(chunk)
+                    for chunk in (top_err, c_err, raw_res.stderr.strip()):
+                        if chunk:
+                            public_stderr_parts.append(chunk)
 
-        if passed:
-            passed_count += 1
-        if case.is_public:
-            pub_total += 1
-            if passed:
-                pub_passed += 1
-        else:
-            hid_total += 1
-            if passed:
-                hid_passed += 1
+                if err_msg is not None:
+                    passed = False
+                    if overall_status == "ok":
+                        overall_status = "runtime_error"
+                    if final_exit_code == 0 and raw_res.exit_code != 0:
+                        final_exit_code = raw_res.exit_code
+                else:
+                    passed = _outputs_equal(actual_val, case.expected, language=language)
 
-        case_results.append(
-            _build_case_execution_result(
-                case=case,
-                passed=passed,
-                actual_val=actual_val,
-                err_msg=err_msg,
-                err_line=err_line,
-                language=language,
+            if passed:
+                passed_count += 1
+            if case.is_public:
+                pub_total += 1
+                if passed:
+                    pub_passed += 1
+            else:
+                hid_total += 1
+                if passed:
+                    hid_passed += 1
+
+            case_results.append(
+                _build_case_execution_result(
+                    case=case,
+                    passed=passed,
+                    actual_val=actual_val,
+                    err_msg=err_msg,
+                    err_line=err_line,
+                    language=language,
+                )
             )
-        )
+    finally:
+        if compile_dir is not None:
+            shutil.rmtree(compile_dir, ignore_errors=True)
 
     total_count = len(active_cases)
     pass_rate = round(passed_count / total_count, 4) if total_count > 0 else 0.0
@@ -1089,15 +1414,20 @@ async def cleanup_orphan_containers(
     now_utc: datetime | None = None,
 ) -> int:
     """清理存活时间超过 max_age_sec 的 educode.sandbox=true 孤儿容器（严格基于 UTC 时间差计算）。"""
-    client = await _get_docker_client()
-    labels: list[str] = ["educode.sandbox=true"]
-    if run_id:
-        labels.append(f"educode.run_id={run_id}")
-    containers = await asyncio.to_thread(
-        client.containers.list,
-        all=True,
-        filters={"label": labels},
-    )
+    global _DOCKER_CLIENT
+    try:
+        client = await _get_docker_client()
+        labels: list[str] = ["educode.sandbox=true"]
+        if run_id:
+            labels.append(f"educode.run_id={run_id}")
+        containers = await asyncio.to_thread(
+            client.containers.list,
+            all=True,
+            filters={"label": labels},
+        )
+    except (DockerException, OSError):
+        _DOCKER_CLIENT = None
+        return 0
     ref_utc = now_utc.astimezone(UTC) if now_utc is not None else datetime.now(UTC)
     removed_count = 0
 

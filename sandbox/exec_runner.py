@@ -16,6 +16,8 @@ import io
 import json
 import math
 import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -25,6 +27,8 @@ from typing import Any
 
 SENTINEL_START = "__EDUCODE_RESULT_START__"
 SENTINEL_END = "__EDUCODE_RESULT_END__"
+PRECOMPILED_BIN_PATH = Path("/runner_bin/app_bin")
+_VALID_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_CAPTURE_CHARS = 65536  # 64 KB 单流捕获上限
 _RUNNER_PID = os.getpid()
 _REAL_STDOUT = sys.__stdout__
@@ -40,6 +44,19 @@ SIGNAL_HINTS: dict[int, str] = {
 def _normalize_newlines(text: str) -> str:
     """统一将 CRLF / CR 归一化为 LF (\n)。"""
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _build_sentinel_pair(nonce: str = "") -> tuple[str, str]:
+    """生成容器输出定界哨兵对；未传或传空串时保持旧版哨兵 100% 向后兼容。"""
+    cleaned = nonce.strip()
+    if not cleaned:
+        return SENTINEL_START, SENTINEL_END
+    if not _VALID_NONCE_RE.match(cleaned):
+        raise ValueError("Invalid sentinel nonce format")
+    return (
+        f"===EDUCODE_RESULT_BEGIN_{cleaned}===",
+        f"===EDUCODE_RESULT_END_{cleaned}===",
+    )
 
 
 class BoundedStringIO(io.StringIO):
@@ -364,13 +381,13 @@ def _map_clike_exit_error(returncode: int, err_txt: str) -> tuple[int, str]:
     return norm_code, f"非零退出码 ({norm_code})"
 
 
-def _run_clike_single_case(
+def _compile_clike_source(
     solution_path: Path,
     language: str,
-    raw_input: Any,
+    output_bin_path: Path | None = None,
 ) -> dict[str, Any]:
-    """在独立容器内编译并执行单条 C11 / C++17 main() 标准输入输出测试用例。"""
-    bin_path = "/build/a.out"
+    """将 C11 / C++17 源码编译至容器内存 /build/a.out，并按需导出至挂载路径供多用例只读复用。"""
+    build_bin = Path("/build/a.out")
     if language == "c":
         compiler_cmd = [
             "gcc",
@@ -380,7 +397,7 @@ def _run_clike_single_case(
             "-fmax-errors=5",
             str(solution_path),
             "-o",
-            bin_path,
+            str(build_bin),
             "-lm",
         ]
     else:
@@ -392,7 +409,7 @@ def _run_clike_single_case(
             "-fmax-errors=5",
             str(solution_path),
             "-o",
-            bin_path,
+            str(build_bin),
         ]
 
     try:
@@ -425,6 +442,57 @@ def _run_clike_single_case(
             "student_stdout": "",
             "student_stderr": comp_stderr,
         }
+
+    if output_bin_path is not None and output_bin_path.resolve() != build_bin.resolve():
+        output_bin_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(build_bin, output_bin_path)
+        with contextlib.suppress(OSError):
+            os.chmod(output_bin_path, 0o755)
+
+    return {
+        "status": "ok",
+        "exit_code": 0,
+        "result": None,
+        "compile_stderr": comp_stderr,
+        "student_stdout": "",
+        "student_stderr": comp_stderr,
+    }
+
+
+def _run_clike_single_case(
+    solution_path: Path,
+    language: str,
+    raw_input: Any,
+) -> dict[str, Any]:
+    """在独立容器内执行单条 C11 / C++17 main() 测试用例（优先复用只读预编译二进制）。"""
+    bin_path = "/build/a.out"
+    comp_stderr = ""
+
+    if PRECOMPILED_BIN_PATH.is_file():
+        try:
+            shutil.copyfile(PRECOMPILED_BIN_PATH, bin_path)
+            os.chmod(bin_path, 0o755)
+        except OSError as exc:
+            err_detail = f"加载预编译可执行文件失败: {type(exc).__name__}"
+            return {
+                "status": "runtime_error",
+                "result": {
+                    "output": None,
+                    "actual_type": None,
+                    "error": err_detail,
+                    "line": None,
+                    "stdout": "",
+                    "stderr": err_detail,
+                },
+                "compile_stderr": "",
+                "student_stdout": "",
+                "student_stderr": err_detail,
+            }
+    else:
+        comp_res = _compile_clike_source(solution_path, language)
+        if comp_res["status"] != "ok":
+            return comp_res
+        comp_stderr = str(comp_res.get("compile_stderr") or "")
 
     stdin_str = _normalize_newlines(raw_input if isinstance(raw_input, str) else str(raw_input))
     rc, out_txt, err_txt, timed_out = _run_binary_bounded(
@@ -486,29 +554,47 @@ def _run_clike_single_case(
 
 
 def main() -> None:
-    if len(sys.argv) < 3:
-        sys.__stderr__.write("Usage: python3 /runner/exec_runner.py <source_file> <case_json>\n")
-        sys.exit(2)
-
-    solution_path = Path(sys.argv[1]).resolve()
-    case_path = Path(sys.argv[2]).resolve()
-
-    payload = json.loads(case_path.read_text(encoding="utf-8"))
-    language = str(payload.get("language", "python")).lower()
-    entry_name = payload.get("entry_name")
-    case_input = payload.get("input")
-
-    if language in ("c", "cpp"):
-        envelope = _run_clike_single_case(solution_path, language, case_input)
+    if len(sys.argv) >= 2 and sys.argv[1] == "--compile-only":
+        if len(sys.argv) < 5:
+            sys.__stderr__.write(
+                "Usage: python3 /runner/exec_runner.py --compile-only "
+                "<c|cpp> <source_file> <output_bin> [sentinel_nonce]\n"
+            )
+            sys.exit(2)
+        language = str(sys.argv[2]).strip().lower()
+        solution_path = Path(sys.argv[3]).resolve()
+        output_bin_path = Path(sys.argv[4]).resolve()
+        sentinel_nonce = sys.argv[5] if len(sys.argv) >= 6 else ""
+        envelope = _compile_clike_source(solution_path, language, output_bin_path)
     else:
-        envelope = _run_python_single_case(solution_path, entry_name, case_input)
+        if len(sys.argv) < 3:
+            sys.__stderr__.write(
+                "Usage: python3 /runner/exec_runner.py "
+                "<source_file> <case_json> [sentinel_nonce]\n"
+            )
+            sys.exit(2)
+
+        solution_path = Path(sys.argv[1]).resolve()
+        case_path = Path(sys.argv[2]).resolve()
+        sentinel_nonce = sys.argv[3] if len(sys.argv) >= 4 else ""
+
+        payload = json.loads(case_path.read_text(encoding="utf-8"))
+        language = str(payload.get("language", "python")).lower()
+        entry_name = payload.get("entry_name")
+        case_input = payload.get("input")
+
+        if language in ("c", "cpp"):
+            envelope = _run_clike_single_case(solution_path, language, case_input)
+        else:
+            envelope = _run_python_single_case(solution_path, entry_name, case_input)
 
     if os.getpid() != _RUNNER_PID:
         os._exit(1)
 
+    sentinel_start, sentinel_end = _build_sentinel_pair(sentinel_nonce)
     serialized = json.dumps(envelope, ensure_ascii=False, allow_nan=False)
     out_stream = _REAL_STDOUT or sys.__stdout__
-    out_stream.write(f"\n{SENTINEL_START}\n{serialized}\n{SENTINEL_END}\n")
+    out_stream.write(f"\n{sentinel_start}\n{serialized}\n{sentinel_end}\n")
     out_stream.flush()
 
 

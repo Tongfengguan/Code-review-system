@@ -29,6 +29,7 @@ import {
 } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
 import { isAbortError, streamSubmissionReview } from "@/api/sseClient";
+import { useAuthStore } from "@/stores/auth";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
 import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
 import SolutionForumDrawer from "@/components/SolutionForumDrawer.vue";
@@ -57,6 +58,7 @@ interface PipelineStepUI {
 
 const route = useRoute();
 const router = useRouter();
+const authStore = useAuthStore();
 
 const assignmentId = computed<string>(() => String(route.params.assignmentId ?? ""));
 
@@ -342,7 +344,8 @@ const displayedPublicSummary = computed<{ passed: number; total: number } | null
 });
 
 function draftStorageKey(asgId: string): string {
-  return `educode_student_draft_${asgId}`;
+  const userScope = authStore.user?.id ?? "anon";
+  return `educode_student_draft_${userScope}_${asgId}`;
 }
 
 function readLocalDraft(asgId: string): string | null {

@@ -7,6 +7,7 @@ from app.schemas.assignments import (
     PublicTestCaseDTO,
     StudentAssignmentDetailResponse,
     TeacherAssignmentDetailResponse,
+    ZipTestCaseParseResponse,
 )
 from app.schemas.auth import (
     LoginRequest,
@@ -48,9 +49,12 @@ from app.schemas.submissions import (
     validate_source_code_size,
 )
 from app.schemas.teacher import (
+    MAX_CUSTOM_RUN_PAYLOAD_BYTES,
     StatusDistributionDTO,
     StudentAssignmentStatRowDTO,
     TeacherAssignmentStatsResponse,
+    TeacherCustomRunRequest,
+    TeacherCustomRunResponse,
     TeacherQueueItemDTO,
     TeacherReviewDecisionRequest,
     TeacherReviewDecisionResponse,
@@ -69,6 +73,7 @@ __all__ = [
     "LeaderboardEntryResponse",
     "LeaderboardResponse",
     "LoginRequest",
+    "MAX_CUSTOM_RUN_PAYLOAD_BYTES",
     "PublicTestCaseDTO",
     "ReviewReportDetailResponse",
     "SSEAnnotationPayload",
@@ -91,6 +96,8 @@ __all__ = [
     "SubmissionStreamRequest",
     "TeacherAssignmentDetailResponse",
     "TeacherAssignmentStatsResponse",
+    "TeacherCustomRunRequest",
+    "TeacherCustomRunResponse",
     "TeacherDecision",
     "TeacherQueueItemDTO",
     "TeacherReviewDecisionRequest",
@@ -102,6 +109,7 @@ __all__ = [
     "TopFailedCaseStatDTO",
     "UserProfileResponse",
     "UserRole",
+    "ZipTestCaseParseResponse",
     "validate_safe_source_filename",
     "validate_source_code_size",
 ]

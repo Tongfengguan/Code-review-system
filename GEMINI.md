@@ -60,11 +60,11 @@
 ```text
 Code review system/
 ├── backend/
-│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、5 表 ORM、状态机与 15 个 API
-│   │   ├── api/              # 路由层（auth / assignments / submissions / review_stream / teacher_* / leaderboard）
+│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、6 表 ORM、状态机与 25 个 API（15 核心 + 10 扩展）
+│   │   ├── api/              # 路由层（auth / assignments / submissions / review_stream / teacher_* / leaderboard / profile / solutions）
 │   │   ├── core/             # config.py / security.py / database.py
-│   │   ├── models/           # 5 张核心物理表 ORM
-│   │   ├── schemas/          # 业务网关 REST DTO（鉴权/作业/提交/排行榜/终审/学情统计）
+│   │   ├── models/           # 6 张物理表 ORM（5 张核心评审业务表 + 1 张 solution_posts 题解社区扩展表）
+│   │   ├── schemas/          # 业务网关 REST DTO（鉴权/作业/提交/排行榜/终审/学情统计/公开题库/个人中心/题解）
 │   │   ├── services/         # 业务逻辑与两段短事务编排
 │   │   └── scripts/          # seed_db.py 等数据库脚本
 │   ├── review_engine/        # 独立轻量 AI 评审内核子包（进程内直调，零 Web/ORM 依赖）
@@ -75,7 +75,7 @@ Code review system/
 │   │   ├── llm_client.py
 │   │   ├── guardrails.py     # L1 错误解析 + L2 双语防泄露扫描器 + 安全模板
 │   │   └── pipeline.py       # 4 步确定性单向流水线
-│   ├── alembic/              # Alembic 异步迁移脚本
+│   ├── alembic/              # Alembic 异步迁移脚本（0001 ~ 0003）
 │   └── pyproject.toml
 ├── sandbox/
 │   ├── Dockerfile            # educode-sandbox:alpine 多语言加固镜像
@@ -87,7 +87,7 @@ Code review system/
 │       ├── stores/
 │       ├── router/
 │       ├── components/
-│       └── views/            # 师生双端 5 大核心页面 + 单题学情统计子页
+│       └── views/            # 师生双端共 8 个路由视图页面（含公开题库、个人中心与单题学情统计）
 ├── datasets/                 # seed_assignments.json / eval_20_samples.jsonl
 ├── scripts/                  # 离线验证与 20 份轻量对比评测脚本
 ├── tests/                    # FN-01~08 功能测试、SEC-01~06 安全测试与单元测试
@@ -98,7 +98,7 @@ Code review system/
 
 **边界纪律**：
 - `backend/review_engine/` 必须保持纯净，**禁止导入 `fastapi`、`sqlalchemy` 或 `backend/app/` 下任何模块**；纯 Web 业务请求/响应 DTO 统一放入 `backend/app/schemas/`，不得塞入 `review_engine/schemas.py`。
-- 每次修改契约（评审 Schema / 5 表字段 / 15 个接口 DTO / SSE 事件格式），必须同步对齐 `backend/review_engine/schemas.py`、`backend/app/schemas/` 与 `frontend/src/types/api.ts`。
+- 每次修改契约（评审 Schema / 6 张物理表字段 / 25 个接口 DTO / SSE 事件格式），必须同步对齐 `backend/review_engine/schemas.py`、`backend/app/schemas/` 与 `frontend/src/types/api.ts`。
 
 ---
 
@@ -135,8 +135,8 @@ Code review system/
 
 ## 5. 数据库、状态机与两段短事务规范
 
-1. **6 表模型与约束**：
-   - 严格维护 `users`、`assignments`（含 `reference_solution` 截止后公开参考解）、`submissions`、`review_reports`、`teacher_reviews` 五张核心表及 `solution_posts`（题解区）扩展表与 Alembic 异步迁移。
+1. **6 表模型与约束（5 核心表 + 1 扩展表，对应 Alembic `0001`~`0003` 迁移）**：
+   - 严格维护 `users`、`assignments`（含 `reference_solution` 截止后公开参考解与可空 `deadline` 公开训练题支持）、`submissions`、`review_reports`、`teacher_reviews` 五张核心评审业务表及 `solution_posts`（题解社区）扩展表，共 6 张物理表与 Alembic `0001`~`0003` 异步迁移。
    - `submissions` 必须建立 3 个部分唯一索引：
      - `uq_sub_one_correct_per_stu`（防同一生同题重复标 `correct`）
      - `uq_sub_one_pending_per_stu`（防重复入队 `pending_teacher`）
@@ -191,7 +191,7 @@ Code review system/
 
 严格按照文档建议的**“契约冻结 → 最小垂直切片先行 → 四轨并行与双语扩展 → Eval-Driven TDD 收口”**推进：
 
-1. **Phase 0（契约冻结与骨架）**：在 `Code review system/` 内搭建 Monorepo、构建并验证 `educode-sandbox:alpine` 镜像、冻结 `review_engine/schemas.py` / 5 表结构 / 15 接口 `app/schemas/` / `frontend/src/types/api.ts`。
+1. **Phase 0（契约冻结与骨架）**：在 `Code review system/` 内搭建 Monorepo、构建并验证 `educode-sandbox:alpine` 镜像、冻结 `review_engine/schemas.py` / 6 张物理表结构（5 张核心评审业务表 + `solution_posts` 题解社区扩展表） / 25 个 `/api/v1` 接口 `app/schemas/`（15 个核心业务闭环接口 + 10 个扩展接口） / `frontend/src/types/api.ts`。
 2. **最小垂直切片先行（Thin Vertical Slice）**：尽早用 1 道 Python 题打通“后端 POST-SSE 流式接口 ↔ 前端 Monaco 工作台”，提前消除行号偏移与 SSE 协议分歧。
 3. **Eval-Driven TDD**：在 Phase 1 建题库时同步产出 `datasets/eval_20_samples.jsonl`（2 道 Python + 2 道 C/C++，每题 5 份），供后续护栏回归与 Phase 6 一键评测复用。
 4. **Python 主干优先，C/C++ 独立分支扩展**：按 `language` 枚举清晰分发，互不侵入。
@@ -221,7 +221,7 @@ git commit -m "fix(guardrails): 修复L2代码片段行号提取边界"
 - `chore`：其他修改（如依赖更新）
 
 ### 9.2 AI 协作纪律
-- 修改已冻结的核心契约（Schema、5 表字段、API 路径、SSE 事件格式）前，必须先说明影响范围并征得确认。
+- 修改已冻结的核心契约（Schema、6 张物理表字段、25 个 `/api/v1` API 路径、SSE 事件格式）前，必须先说明影响范围并征得确认。
 - 每次修订 `GEMINI.md` 时，必须同步更新外层工作区根目录 `GEMINI.md` 与 `Code review system/GEMINI.md`。
 - 严禁向 Git 提交 `.env`、真实 `LLM_API_KEY`、数据库密码或本地临时运行文件（必须配置完善的 `.gitignore`）。
 - 每次阶段性开发结束，简明汇报已完成项、实测验证命令与结果，以及下一步计划。

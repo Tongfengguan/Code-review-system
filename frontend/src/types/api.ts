@@ -3,7 +3,7 @@
  *
  * 严格对齐：
  * 1. backend/review_engine/schemas.py（核心评审流水线、L1/L2 护栏审计、沙箱与静态检查、7 类 SSE StageEvent）
- * 2. backend/app/schemas/（5 表状态枚举与 15 个 REST / POST-SSE 业务接口 DTO）
+ * 2. backend/app/schemas/（6 张物理表状态枚举与 25 个 /api/v1 REST / POST-SSE 业务与扩展接口 DTO）
  *
  * 严禁使用 any；动态测试输入输出统一使用 JsonValue / unknown。
  */
@@ -112,6 +112,7 @@ export interface StaticIssue {
 export interface StaticAnalysisResult {
   language: ProgrammingLanguage;
   syntax_valid: boolean;
+  infra_error?: boolean;
   signature_mismatch: boolean;
   signature_error?: string | null;
   file_size_bytes: number;
@@ -683,8 +684,9 @@ export interface ProfileSubmissionListResponse {
 
 /** 教师端自定义样例运行学生代码 */
 export interface TeacherCustomRunRequest {
-  custom_input: JsonValue;
+  custom_input?: JsonValue;
   expected_output?: JsonValue | null;
+  test_cases?: JsonValue[] | null;
 }
 
 export interface TeacherCustomRunResponse {

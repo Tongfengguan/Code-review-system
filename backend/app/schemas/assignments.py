@@ -37,6 +37,14 @@ class PublicTestCaseDTO(BaseModel):
     description: str | None = Field(default=None, max_length=240)
 
 
+class ZipTestCaseParseResponse(BaseModel):
+    """POST /api/v1/teacher/assignments/parse-testcases-zip 响应体。"""
+
+    parsed_cases: list[SandboxTestCaseSpec] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    skipped_files: list[str] = Field(default_factory=list)
+
+
 class AssignmentListItemResponse(BaseModel):
     """GET /api/v1/assignments 作业列表单项摘要（含通过/参与人数与本人最新状态）。"""
 

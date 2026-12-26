@@ -13,12 +13,13 @@ from app.schemas.assignments import (
     AssignmentCreateRequest,
     AssignmentUpdateRequest,
     TeacherAssignmentDetailResponse,
+    ZipTestCaseParseResponse,
 )
 from app.schemas.enums import AssignmentLanguage, StudentAssignmentViewStatus
 from app.schemas.teacher import TeacherAssignmentStatsResponse
 from app.services.assignment_service import create_assignment, update_assignment
 from app.services.teacher_service import get_teacher_assignment_stats
-from app.services.testcase_zip_service import ZipTestCaseParseResponse, parse_testcases_zip
+from app.services.testcase_zip_service import MAX_ZIP_BYTES, parse_testcases_zip
 
 router = APIRouter(prefix="/teacher/assignments", tags=["teacher-assignments"])
 
@@ -32,7 +33,13 @@ async def parse_teacher_testcases_zip(
 ) -> ZipTestCaseParseResponse:
     """教师端上传 .zip 测试样例压缩包，解析成对 1.in / 1.out 为隐藏测试用例。"""
     _ = current_teacher
-    zip_bytes = await file.read()
+    zip_bytes = await file.read(MAX_ZIP_BYTES + 1)
+    if len(zip_bytes) > MAX_ZIP_BYTES:
+        http_413 = getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413)
+        raise HTTPException(
+            status_code=http_413,
+            detail=f"压缩包体积超过限制（最大 {MAX_ZIP_BYTES // (1024 * 1024)} MB）",
+        )
     used_ids = {item.strip() for item in existing_case_ids.split(",") if item.strip()}
     return parse_testcases_zip(
         zip_bytes=zip_bytes,

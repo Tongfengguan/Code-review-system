@@ -31,12 +31,19 @@
 - [x] `dry-run`（0 LLM、仅跑公开用例、不落库）与两段短事务 POST-SSE（前置限流防 200 后无法返 429、流式期 0 DB 连接、15s 心跳、`SELECT ... FOR UPDATE` 置 `superseded` 并 `flush()`、3 分钟 UTC 僵尸态巡检）+ `FN-01`~`FN-08` 全通（离线 `11 passed` + POST-SSE 真实 DeepSeek `live_llm` 端到端通过）
 
 ### Wave 3：API 级全链路回归终验与 20 份轻量对比评测收口（对应 Phase 5~6）— **【已完成】**
-- [x] **API 级全链路闭环回归与前端静态/构建校验**：`tests/test_e2e_business.py`（基于 FastAPI ASGI + PostgreSQL 16 + 加固沙箱的 **API 级业务大闭环**，`FN-01`~`FN-08`、`SEC-01`~`SEC-06`）、SSE/报告护栏审计脱敏加固、Monaco 异步挂载防竞态与队列 URL 状态同步修复；离线 `181 passed` + `live_llm` `4 passed`，沙箱容器 0 残留，前端 `vue-tsc` 0 errors & `vite build` 通过（**注：当前无浏览器级自动化 UI E2E 测试，师生页面交互未通过 Playwright/Cypress 等浏览器端到端自动验证**）
-- [x] **20 份样本轻量对比评测与后续安全/门控加固**：产出并对齐 `scripts/run_lightweight_eval.py`、`scripts/eval_report.md`、`scripts/eval_results.json`（最新实测 `2026-12-25T08:09:31Z`，单次运行 `n = 1`），完成确定性全量测试过审门槛（`evaluate_ai_gate`, `all_tests_pass`）、单用例沙箱隔离、归属教师报告隐藏用例 `input`/`expected` 动态回填、统一 `SANDBOX_IMAGE` 配置读取及非 `development` 环境安全配置/全接口教师归属权限校验加固
+- [x] **API 级全链路闭环回归与前端静态/构建校验**：`tests/test_e2e_business.py`（基于 FastAPI ASGI + PostgreSQL 16 + 加固沙箱的 **API 级业务大闭环**，`FN-01`~`FN-08`、`SEC-01`~`SEC-06`）、SSE/报告护栏审计脱敏加固、Monaco 异步挂载防竞态与队列 URL 状态同步修复；当前全仓架构对齐为 **6 张物理表**（5 张核心评审业务表 + 1 张 `solution_posts` 题解社区扩展表，对应 Alembic `0001`~`0003` 迁移）、**25 个 `/api/v1` 接口**（15 个核心业务闭环接口 + 10 个公开题库/个人中心/题解社区/ZIP 导题/教师自定义运行扩展接口）与 **8 个前端路由视图页面**。自动化验收覆盖边界明确为“后端离线单测 + FastAPI HTTP/SSE API 级端到端集成测试 + `SEC-01~06` 容器安全实测 + 前端 `vue-tsc`/构建校验”（未引入 Playwright 真实浏览器 DOM 自动化）
+- [x] **20 份样本轻量对比评测与后续安全/门控加固**：产出并对齐 `scripts/run_lightweight_eval.py`、`scripts/eval_report.md`、`scripts/eval_results.json`（最新实测 `2026-12-25T08:09:31Z`，单次运行 `n = 1`），明确“纯 AI 建议分把关（基线 80% / 本系统 70%）vs 确定性全量测试 + AI 复合门控 `evaluate_ai_gate`（100% 阻断残缺代码）”的职责边界以及 L2 护栏与离线评测共享同一套本地扫描器的方法学前提；并完成 `ISS-01`~`ISS-09` 架构、安全与业务缺陷集中修复（沙箱 `DockerException` 降级 `infra_error`、动态 Nonce 哨兵防伪造、C/C++ 单次编译多容器只读复用、`tx2` 僵尸回收竞态保护、L2 全字段覆盖与误杀收敛、多教师公开题库 `403` 前端防护、建题抽屉只读规格与 `seed_db` 幂等保护、草稿用户隔离与 `code_sha256` 0-Token 缓存复用、ZIP 真实解压防炸弹限额）
 
 ---
 
 ## 历史运行记录
+
+### 2026-12-26（第五轮 · `ISS-01` ~ `ISS-09` 架构、安全、业务缺陷集中修复与全仓口径同步）
+- **完成内容**：
+  - **沙箱韧性、动态哨兵与 C/C++ 单次编译复用（`ISS-01` & `ISS-02`）**：在 `sandbox_runner.py` 与 `static_analyzer.py` 中捕获 `DockerException` 脱敏收口为 `status="infra_error"`（`dry-run` / 教师自测 / `submissions/stream` 均零未处理 500）；在 `exec_runner.py` 与 `sandbox_runner.py` 引入每次执行独立的随机 `sentinel_nonce` 哨兵（保持双参数旧调用向后兼容），仅解析最后一个匹配哨兵块并容错 `JSONDecodeError`；为 C/C++ 多用例跑测实现 1 次加固编译容器 + `N` 次只读挂载 `/runner_bin/app_bin:ro` 单用例隔离运行。
+  - **状态机竞态保护与 `code_sha256` 0-Token 缓存复用（`ISS-02` & `ISS-06`）**：在 `finalize_submission_review_tx2` 增加 `sub.status == 'ai_reviewing'` 幂等前置校验与 `version_no` 单调版本保护，杜绝已被僵尸巡检置 `failed` 的旧版 `v1` 晚到复活并覆盖新版 `v2`；落实同 `(assignment_id, student_id, filename, code_sha256)` 历史非降级有效报告的 0-Token 秒级缓存复用（严格排除 `failed`/`ai_reviewing`、`is_degraded=True` 及改题前过期报告），并在 `StudentWorkbenchView.vue` 按 `user.id` 隔离本地 `localStorage` 草稿。
+  - **L2 护栏盲区补齐、前端交互与导入限额加固（`ISS-03`、`ISS-04`、`ISS-05`、`ISS-07`、`ISS-08`）**：在 `guardrails.py` 与 `run_lightweight_eval.py` 补齐 `rubric_scores[i].rationale` 与 `annotations[i].title` 的 L2 扫描及安全模板净化，移除安全模板 `summary_markdown` 中的 `沙箱测试通过率`，收敛 `_NL_GHOSTWRITE_RE`（放行“改为 64 位整型”等度量概念）与 `CLikeLeakageScanner`（放行散文 `m=n=1` 等单字母数学条件，确保 `dp[0] = 1`、`long long res = 1;`、`ans = ans * i;` 100% 拦截）；在 `PublicProblemsView.vue` 为非本人发布的教师视角题目禁用跳转并展示只读胶囊提示；将 `AssignmentFormDrawer.vue` 虚假时限/内存输入框改为只读沙箱锁定规格展示；修复 `seed_db.py` 写入 `reference_solution` 并默认保护已有 `deadline`；在 `teacher_assignments.py`、`testcase_zip_service.py` 与 `TeacherCustomRunRequest` 实施有界流式读取、真实解压字节上限（单文件 `<= 1 MB`、累计 `<= 10 MB`）与 `256 KB` 自定义载荷校验。
+  - **全仓口径与客观边界说明对齐（`ISS-09`）**：统一 `GEMINI.md`（双处字节级镜像同步）、`README.md`、`PROGRESS.md`、`app/api/__init__.py` 与详细设计文档关于 **6 张物理表（5 核心 + 1 `solution_posts` 扩展，Alembic `0001`~`0003`）**、**25 个 `/api/v1` 接口（15 核心 + 10 扩展）**、**8 个前端路由视图页面**的统计口径，补充自动化验收边界（无 Playwright 真实浏览器 DOM 自动化）与 20 份评测（`n = 1`）纯 AI 建议分 vs `evaluate_ai_gate` 复合门控职责分工及同源本地扫描器前提说明。
 
 ### 2026-12-25（第四轮 · Wave 3 API 级全链路回归、20 份轻量对比评测与安全/门控加固）
 - **完成内容**：

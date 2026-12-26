@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -169,11 +170,40 @@ class TeacherReviewDecisionResponse(BaseModel):
     reviewed_at: datetime
 
 
+MAX_CUSTOM_RUN_PAYLOAD_BYTES = 262_144  # 256 KB 自定义运行载荷上限
+
+
 class TeacherCustomRunRequest(BaseModel):
     """POST /api/v1/teacher/reviews/{submission_id}/run 教师自定义样例运行学生代码请求体。"""
 
-    custom_input: Any
+    custom_input: Any = None
     expected_output: Any = None
+    test_cases: list[Any] | None = None
+
+    @model_validator(mode="after")
+    def validate_custom_run_size(self) -> TeacherCustomRunRequest:
+        if "custom_input" not in self.model_fields_set and self.test_cases is None:
+            raise ValueError("必须提供 custom_input 自定义测试输入")
+
+        payload_obj: dict[str, Any] = {
+            "custom_input": self.custom_input,
+            "expected_output": self.expected_output,
+        }
+        if self.test_cases is not None:
+            payload_obj["test_cases"] = self.test_cases
+
+        try:
+            serialized = json.dumps(payload_obj, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"自定义测试数据无法序列化为合法 JSON: {exc}") from exc
+
+        byte_len = len(serialized.encode("utf-8"))
+        if byte_len > MAX_CUSTOM_RUN_PAYLOAD_BYTES:
+            raise ValueError(
+                f"自定义测试样例体积 ({byte_len} 字节) 超过上限 "
+                f"{MAX_CUSTOM_RUN_PAYLOAD_BYTES} 字节 (256 KB)"
+            )
+        return self
 
 
 class TeacherCustomRunResponse(BaseModel):

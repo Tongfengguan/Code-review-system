@@ -24,7 +24,10 @@ import re
 import sys
 from typing import Any, Literal
 
+from docker.errors import DockerException
+
 from review_engine.sandbox_runner import (
+    SANDBOX_INFRA_ERROR_MSG,
     SandboxRuntimeConfig,
     get_sandbox_config,
     run_command_on_source_in_sandbox,
@@ -858,14 +861,66 @@ async def _analyze_clike_static(
         total_lines,
     )
 
-    exec_res = await run_command_on_source_in_sandbox(
-        source_code=normalized,
-        filename=safe_name,
-        command=cmd,
-        language=language,
-        timeout_sec=min(5.0, max(1.0, float(timeout_sec))),
-        sandbox_config=sandbox_config,
-    )
+    try:
+        exec_res = await run_command_on_source_in_sandbox(
+            source_code=normalized,
+            filename=safe_name,
+            command=cmd,
+            language=language,
+            timeout_sec=min(5.0, max(1.0, float(timeout_sec))),
+            sandbox_config=sandbox_config,
+        )
+    except (DockerException, OSError):
+        infra_issue = StaticIssue(
+            source=compiler,
+            code="sandbox_infra_error",
+            severity="warning",
+            line=1,
+            col=1,
+            message=SANDBOX_INFRA_ERROR_MSG,
+        )
+        all_infra_issues = [infra_issue, *security_issues]
+        return StaticAnalysisResult(
+            language=language,
+            syntax_valid=True,
+            infra_error=True,
+            signature_mismatch=False,
+            signature_error=None,
+            file_size_bytes=file_size_bytes,
+            total_lines=total_lines,
+            cyclomatic_complexity=complexity,
+            max_loop_depth=max_loop_depth,
+            signatures=[],
+            risky_calls=risky_calls,
+            issues=all_infra_issues,
+            issue_lines=_collect_issue_lines(all_infra_issues, total_lines),
+        )
+
+    if exec_res.infra_error:
+        infra_issue = StaticIssue(
+            source=compiler,
+            code="sandbox_infra_error",
+            severity="warning",
+            line=1,
+            col=1,
+            message=SANDBOX_INFRA_ERROR_MSG,
+        )
+        all_infra_issues = [infra_issue, *security_issues]
+        return StaticAnalysisResult(
+            language=language,
+            syntax_valid=True,
+            infra_error=True,
+            signature_mismatch=False,
+            signature_error=None,
+            file_size_bytes=file_size_bytes,
+            total_lines=total_lines,
+            cyclomatic_complexity=complexity,
+            max_loop_depth=max_loop_depth,
+            signatures=[],
+            risky_calls=risky_calls,
+            issues=all_infra_issues,
+            issue_lines=_collect_issue_lines(all_infra_issues, total_lines),
+        )
 
     compiler_issues, has_compile_error = _parse_gcc_diagnostics(
         stderr_text=exec_res.stderr,

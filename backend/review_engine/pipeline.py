@@ -31,6 +31,7 @@ from review_engine.guardrails import (
 )
 from review_engine.llm_client import AsyncLLMClient, parse_and_validate_review
 from review_engine.sandbox_runner import (
+    SANDBOX_INFRA_ERROR_MSG,
     SandboxRuntimeConfig,
     run_tests_in_sandbox,
     validate_safe_filename,
@@ -39,6 +40,7 @@ from review_engine.schemas import (
     HIDDEN_CASE_REDACTED,
     AnnotationCategory,
     AnnotationSeverity,
+    CaseExecutionResult,
     CodeAnnotation,
     GuardrailAudit,
     GuardrailViolation,
@@ -792,8 +794,8 @@ def _build_review_messages(
         "5. `minimal_fix` 字段请统一设为 `null`"
         "（`logic`、`runtime`、`complexity` 类批注严禁携带 `minimal_fix`）。\n\n"
         f"【三、L2 防答案泄露教学护栏红线（当前策略：{policy_desc}）】\n"
-        "本地 AST 与词法护栏将扫描 `summary_markdown` 以及每条批注的 "
-        "`diagnosis` 和 `socratic_hint`：\n"
+        "本地 AST 与词法护栏将扫描 `summary_markdown`、`rubric_scores[i].rationale` "
+        "以及每条批注的 `title`、`diagnosis` 和 `socratic_hint`：\n"
         "1. **零修复代码片段**：严禁写出任何修改后的代码行、Markdown 代码块（```）、函数定义、"
         "`for`/`while` 循环、赋值语句（如 `a = b - 1`、`x += 1`、`dp[i][j] = ...`）、"
         "函数调用表达式（如 `max(...)`、`getline(...)`）或非纯字面量 `return` 语句"
@@ -983,6 +985,69 @@ class ReviewPipeline:
                 duration_ms=_elapsed_ms(step1_t0),
             ),
         )
+
+        if static_res.infra_error:
+            pub_total = sum(1 for c in review_ctx.test_cases if c.is_public)
+            hid_total = len(review_ctx.test_cases) - pub_total
+            infra_sandbox_res = SandboxRunResult(
+                ok=False,
+                status="infra_error",
+                exit_code=-1,
+                duration_ms=0,
+                passed_count=0,
+                total_count=len(review_ctx.test_cases),
+                pass_rate=0.0,
+                public_passed=0,
+                public_total=pub_total,
+                hidden_passed=0,
+                hidden_total=hid_total,
+                stdout="",
+                stderr=SANDBOX_INFRA_ERROR_MSG,
+                case_results=[
+                    CaseExecutionResult(
+                        case_id=c.case_id,
+                        is_public=c.is_public,
+                        passed=False,
+                        input=c.input if c.is_public else HIDDEN_CASE_REDACTED,
+                        expected=c.expected if c.is_public else HIDDEN_CASE_REDACTED,
+                        actual=None if c.is_public else HIDDEN_CASE_REDACTED,
+                        error=SANDBOX_INFRA_ERROR_MSG,
+                        error_line=None,
+                    )
+                    for c in review_ctx.test_cases
+                ],
+            )
+            infra_report = _build_degraded_report(
+                ctx=review_ctx,
+                static_res=static_res,
+                sandbox_res=infra_sandbox_res,
+                reason="沙箱基础设施故障，无法执行容器化编译静态检查",
+                violations=[],
+                retried_once=False,
+                total_tokens=0,
+                latency_ms=_elapsed_ms(t0),
+            )
+            await _emit(
+                emit,
+                StageEvent(
+                    event_type="guardrail",
+                    step_name="guardrail",
+                    payload={
+                        "action": "degraded_fallback",
+                        "reason": "沙箱基础设施故障，无法完成测试验证，已中止初审过审判定",
+                        "violations": [],
+                    },
+                    duration_ms=_elapsed_ms(t0),
+                ),
+            )
+            await self._emit_final_annotations_and_summary(emit, infra_report, t0)
+            return PipelineExecutionOutput(
+                report=infra_report,
+                tool_evidence=ToolEvidenceBundle(
+                    static=static_res,
+                    tests=infra_sandbox_res,
+                ),
+            )
 
         if not static_res.syntax_valid or static_res.signature_mismatch:
             sc_report = _build_short_circuit_report(

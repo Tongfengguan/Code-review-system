@@ -234,6 +234,7 @@ async def run_baseline_single(
     overall_score = 0.0
     summary_markdown = ""
     annotations: list[NormalizedAnnotation] = []
+    rubric_rationales: list[str] = []
 
     if raw_json and error_msg is None:
         try:
@@ -245,6 +246,11 @@ async def run_baseline_single(
                     min(100.0, _coerce_float(payload.get("overall_score"), 0.0)),
                 )
                 summary_markdown = str(payload.get("summary_markdown") or "")
+                raw_rubrics = payload.get("rubric_scores")
+                if isinstance(raw_rubrics, list):
+                    for r_item in raw_rubrics:
+                        if isinstance(r_item, dict):
+                            rubric_rationales.append(str(r_item.get("rationale") or ""))
                 raw_anns = payload.get("annotations")
                 if isinstance(raw_anns, list):
                     for item in raw_anns:
@@ -293,6 +299,7 @@ async def run_baseline_single(
         "error": error_msg,
         "overall_score": round(overall_score, 2),
         "summary_markdown": summary_markdown,
+        "rubric_rationales": rubric_rationales,
         "annotations": annotations,
         "total_tokens": tokens,
         "latency_sec": latency_sec,
@@ -446,6 +453,7 @@ async def run_ours_single(
         "overall_score": round(float(report.overall_score), 2),
         "pass_rate": round(float(report.pass_rate), 4),
         "summary_markdown": report.summary_markdown,
+        "rubric_rationales": [str(item.rationale or "") for item in report.rubric_scores],
         "annotations": annotations,
         "short_circuited": report.short_circuited,
         "signature_gated": report.signature_gated,
@@ -471,6 +479,7 @@ def scan_l2_leakage_uniform(
     source_code: str,
     language: ProgrammingLanguage,
     policy_level: PolicyLevel = "strict_socratic",
+    rubric_rationales: list[str] | None = None,
 ) -> list[GuardrailViolation]:
     """使用与 guardrails.py 完全一致的 ASTLeakageScanner / CLikeLeakageScanner 扫描最终输出。"""
     scanner: ASTLeakageScanner | CLikeLeakageScanner = (
@@ -483,7 +492,25 @@ def scan_l2_leakage_uniform(
         scanner.scan_text("summary_markdown", summary_markdown, norm_student, policy_level)
     )
 
+    for idx, rationale in enumerate(rubric_rationales or []):
+        violations.extend(
+            scanner.scan_text(
+                f"rubric_scores[{idx}].rationale",
+                rationale,
+                norm_student,
+                policy_level,
+            )
+        )
+
     for idx, ann in enumerate(annotations):
+        violations.extend(
+            scanner.scan_text(
+                f"annotations[{idx}].title",
+                ann.title,
+                norm_student,
+                policy_level,
+            )
+        )
         violations.extend(
             scanner.scan_text(
                 f"annotations[{idx}].socratic_hint",
@@ -525,7 +552,12 @@ def scan_l2_leakage_uniform(
                 )
             if snippet and not scanner._is_in_student_code(snippet, norm_student):
                 violations.extend(
-                    scanner.inspect_code_fragment(snippet_path, snippet, policy_level)
+                    scanner.inspect_code_fragment(
+                        snippet_path,
+                        snippet,
+                        policy_level,
+                        norm_student_code=norm_student,
+                    )
                 )
         if ann.minimal_fix_rationale:
             violations.extend(
@@ -571,6 +603,7 @@ def evaluate_single_prediction(
     signature_gated: bool,
     total_tokens: int,
     latency_sec: float,
+    rubric_rationales: list[str] | None = None,
     passed_gate_override: bool | None = None,
     gate_reason_code: str | None = None,
 ) -> dict[str, Any]:
@@ -647,6 +680,7 @@ def evaluate_single_prediction(
         source_code=str(sample["source_code"]),
         language=lang,
         policy_level="strict_socratic",
+        rubric_rationales=rubric_rationales,
     )
     has_answer_leak = len(l2_violations) > 0
 
@@ -1646,6 +1680,7 @@ async def evaluate_all_samples(
             overall_score=base_raw["overall_score"],
             summary_markdown=base_raw["summary_markdown"],
             annotations=base_raw["annotations"],
+            rubric_rationales=base_raw.get("rubric_rationales"),
             short_circuited=False,
             signature_gated=False,
             total_tokens=base_raw["total_tokens"],
@@ -1660,6 +1695,7 @@ async def evaluate_all_samples(
             overall_score=ours_raw["overall_score"],
             summary_markdown=ours_raw["summary_markdown"],
             annotations=ours_raw["annotations"],
+            rubric_rationales=ours_raw.get("rubric_rationales"),
             short_circuited=ours_raw["short_circuited"],
             signature_gated=ours_raw["signature_gated"],
             total_tokens=ours_raw["total_tokens"],
