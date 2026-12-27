@@ -172,11 +172,6 @@ def extract_last_sentinel_envelope(
     """
     pattern = build_sentinel_regex(nonce)
     matches = list(pattern.finditer(stdout))
-    if not matches and nonce.strip():
-        # 兼容离线单测中直接 Mock 容器 stdout 返回旧版固定哨兵的场景
-        legacy_matches = list(_SENTINEL_RE.finditer(stdout))
-        if len(legacy_matches) == 1:
-            matches = legacy_matches
     if not matches:
         return None, None
 

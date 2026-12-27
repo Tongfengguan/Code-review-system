@@ -535,7 +535,7 @@ async def _seed_teacher_and_students(
 
 
 # ==============================================================================
-# FN-01：双角色 JWT 鉴权隔离、25 接口注册完整性（15 核心 + 10 扩展）与隐藏用例全链路脱敏
+# FN-01：双角色 JWT 鉴权隔离、27 接口注册完整性（15 核心 + 12 扩展）与隐藏用例全链路脱敏
 # ==============================================================================
 
 
@@ -543,7 +543,7 @@ async def test_fn01_role_isolation_and_hidden_case_redaction(
     flow_client: AsyncClient,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """FN-01：验证全部 25 个 /api/v1 接口注册、师生 401/403 越权拦截，以及隐藏用例三重脱敏。"""
+    """FN-01：验证全部 27 个 /api/v1 接口注册、师生 401/403 越权拦截，以及隐藏用例三重脱敏。"""
     openapi_resp = await flow_client.get("/openapi.json")
     assert openapi_resp.status_code == 200
     paths = openapi_resp.json()["paths"]
@@ -553,7 +553,7 @@ async def test_fn01_role_isolation_and_hidden_case_redaction(
         if path.startswith("/api/v1/")
         for method in methods
     ]
-    assert len(api_operations) == 25
+    assert len(api_operations) == 27
 
     teacher, [stu_a, stu_b] = await _seed_teacher_and_students(session_factory)
     tea_h = _auth_headers(teacher)

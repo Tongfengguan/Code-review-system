@@ -1,0 +1,446 @@
+[
+  {
+    "slug": "cpp_cake_shop",
+    "title": "蛋糕店",
+    "description_md": "## 题目描述\n\n给定一个包含 $N$ 个顶点和 $M$ 条边的有向图。顶点编号从 $1$ 到 $N$，第 $i$ 条边是从顶点 $X_i$ 指向顶点 $Y_i$ 的有向边。\n\n初始时，所有顶点都是普通地点（无蛋糕店）。请按顺序处理 $Q$ 个查询，查询共有以下两种类型：\n- `1 v`：在顶点 $v$ 开设一家蛋糕店；\n- `2 v`：判断从顶点 $v$ 出发，是否可以通过遵循有向边到达至少一家蛋糕店（若顶点 $v$ 本身已有蛋糕店，也视为可达）。\n\n## 输入格式\n\n- 第一行包含两个整数 $N, M$；\n- 接下来 $M$ 行，每行包含两个整数 $X_i, Y_i$，表示一条从 $X_i$ 指向 $Y_i$ 的有向边；\n- 接下来一行包含一个整数 $Q$；\n- 接下来 $Q$ 行，每行给出一个查询 `1 v` 或 `2 v`。\n\n## 输出格式\n\n设 $q$ 为第二类查询的总数，输出 $q$ 行。第 $i$ 行对应第 $i$ 个第二类查询的回答：若可达输出 `Yes`，否则输出 `No`。\n\n## 数据范围\n\n- $1 \\le N \\le 3 \\times 10^5$，$0 \\le M \\le 3 \\times 10^5$，$1 \\le Q \\le 3 \\times 10^5$\n- $1 \\le X_i, Y_i, v \\le N$，图中不存在自环与重边\n\n## 示例\n\n- 输入：\n  ```text\n  5 6\n  1 2\n  2 3\n  3 1\n  4 5\n  1 4\n  2 5\n  5\n  1 3\n  2 1\n  2 4\n  1 5\n  2 4\n  ```\n- 输出：\n  ```text\n  Yes\n  No\n  Yes\n  ```",
+    "language": "cpp",
+    "starter_code": "#include <iostream>\n#include <queue>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int n = 0, m = 0;\n    if (!(std::cin >> n >> m)) {\n        return 0;\n    }\n    // TODO: 建图并高效处理 Q 次开店与可达性查询\n    return 0;\n}\n",
+    "entry_signature": {},
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "正确构建有向图的反向邻接表，按查询顺序维护各顶点是否能到达至少一家蛋糕店，准确输出 Yes/No。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "正确处理无边图（M=0）、有向环、重复在同一点开店、单顶点图以及顶点本身即开店（0 步可达）等边界场景，避免深链递归栈溢出。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "利用反向图加已访问标记将均摊复杂度控制在 O(N + M + Q)，开启快速 I/O，符合 C++17 规范且无编译告警。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "标准样例：环与分支可达性变化",
+        "is_public": true,
+        "input": "5 6\n1 2\n2 3\n3 1\n4 5\n1 4\n2 5\n5\n1 3\n2 1\n2 4\n1 5\n2 4\n",
+        "expected": "Yes\nNo\nYes",
+        "description": "顶点 3 开店后环内顶点 1 可达，4 不可达；顶点 5 开店后 4 可达"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "有向链顺序开店查询",
+        "is_public": true,
+        "input": "4 3\n1 2\n2 3\n3 4\n6\n2 1\n1 4\n2 1\n2 4\n1 2\n2 3\n",
+        "expected": "No\nYes\nYes\nYes",
+        "description": "链尾开店后整条上游链全部可达，且节点自身开店立即可达"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "有向边方向性校验",
+        "is_public": true,
+        "input": "3 2\n1 2\n2 3\n4\n1 1\n2 1\n2 2\n2 3\n",
+        "expected": "Yes\nNo\nNo",
+        "description": "仅顶点 1 开店时，下游顶点 2 和 3 不能逆向到达 1"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "无边图与重复开店边界",
+        "is_public": false,
+        "input": "3 0\n5\n2 2\n1 2\n1 2\n2 2\n2 1\n",
+        "expected": "No\nYes\nNo",
+        "description": "隐藏边界：M=0 且同一顶点多次执行 1 v 开店操作"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "带入链与出枝的有向环图",
+        "is_public": false,
+        "input": "5 5\n1 2\n2 3\n3 2\n4 1\n3 5\n6\n1 2\n2 4\n2 3\n2 5\n1 5\n2 5\n",
+        "expected": "Yes\nYes\nNo\nYes",
+        "description": "隐藏边界：检验有向环不会导致死循环，且上游入链可达而下游出枝不可达"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "多连通分量与已标记节点二次触发",
+        "is_public": false,
+        "input": "6 4\n1 2\n2 3\n4 5\n5 6\n7\n1 6\n2 1\n2 4\n1 5\n1 2\n2 1\n2 3\n",
+        "expected": "No\nYes\nYes\nNo",
+        "description": "隐藏边界：互不连通的两条链各自维护独立可达性状态"
+      },
+      {
+        "case_id": "TC_HID_4",
+        "name": "单顶点最小规模图",
+        "is_public": false,
+        "input": "1 0\n3\n2 1\n1 1\n2 1\n",
+        "expected": "No\nYes",
+        "description": "隐藏边界：N=1, M=0 最小规模图开店前后状态切换"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": null,
+    "is_published": true,
+    "reference_solution": "#include <cstdint>\n#include <iostream>\n#include <queue>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int n = 0;\n    int m = 0;\n    if (!(std::cin >> n >> m)) {\n        return 0;\n    }\n\n    std::vector<std::vector<int>> rev_adj(n + 1);\n    for (int i = 0; i < m; ++i) {\n        int x = 0;\n        int y = 0;\n        std::cin >> x >> y;\n        rev_adj[y].push_back(x);\n    }\n\n    std::vector<std::uint8_t> reachable(n + 1, 0);\n    std::queue<int> q;\n\n    int query_count = 0;\n    std::cin >> query_count;\n    for (int i = 0; i < query_count; ++i) {\n        int op = 0;\n        int v = 0;\n        std::cin >> op >> v;\n        if (op == 1) {\n            if (!reachable[v]) {\n                reachable[v] = 1;\n                q.push(v);\n                while (!q.empty()) {\n                    int cur = q.front();\n                    q.pop();\n                    for (int prev : rev_adj[cur]) {\n                        if (!reachable[prev]) {\n                            reachable[prev] = 1;\n                            q.push(prev);\n                        }\n                    }\n                }\n            }\n        } else if (op == 2) {\n            std::cout << (reachable[v] ? \"Yes\\n\" : \"No\\n\");\n        }\n    }\n    return 0;\n}\n"
+  },
+  {
+    "slug": "cpp_max_multiple_sum",
+    "title": "Maximum Multiple Sum",
+    "description_md": "## 题目描述\n\n给定一个整数 $n$，请找出一个整数 $x$，满足以下条件：\n- $2 \\le x \\le n$；\n- $x$ 在小于或等于 $n$ 范围内的所有倍数之和达到最大。形式化地讲，在所有合法的 $x$ 取值中，使得 $x + 2x + 3x + \\dots + kx$（其中 $kx \\le n$）的结果最大。\n\n## 输入格式\n\n- 第一行包含一个整数 $t$（$1 \\le t \\le 100$），表示测试用例的数量；\n- 接下来 $t$ 行，每行包含一个整数 $n$（$2 \\le n \\le 100$）。\n\n## 输出格式\n\n对于每个测试用例，输出一行包含一个整数，即 $x$ 的最优值（题目保证最优解唯一）。\n\n## 示例\n\n- 输入：\n  ```text\n  2\n  3\n  15\n  ```\n- 输出：\n  ```text\n  3\n  2\n  ```\n- 说明：\n  - 当 $n = 3$ 时，$x = 2$ 的倍数之和为 $2$，$x = 3$ 的倍数之和为 $3$，故最优值为 `3`；\n  - 当 $n = 15$ 时，$x = 2$ 的倍数之和为 $2 + 4 + 6 + 8 + 10 + 12 + 14 = 56$，为所有取值中的最大值。",
+    "language": "cpp",
+    "starter_code": "#include <iostream>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int t = 0;\n    if (!(std::cin >> t)) {\n        return 0;\n    }\n    while (t--) {\n        int n = 0;\n        std::cin >> n;\n        // TODO: 计算使 <= n 的所有倍数之和最大的整数 x (2 <= x <= n)\n        std::cout << 2 << '\\n';\n    }\n    return 0;\n}\n",
+    "entry_signature": {},
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "准确求出每组测试用例中令 <= n 的倍数和达到最大的整数 x，满足多组测试数据输出格式要求。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "正确处理最小边界 n = 2、特殊极值点 n = 3 以及上界 n = 100，避免忽略 x = n 自身或错误从 x = 1 开始枚举。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "逻辑清晰简洁（利用等差数列公式或数学性质），无多余嵌套与未初始化变量，符合 C++17 规范。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "官方基础样例",
+        "is_public": true,
+        "input": "2\n3\n15\n",
+        "expected": "3\n2",
+        "description": "n=3 时最优 x=3，n=15 时最优 x=2"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "小规模连续边界值",
+        "is_public": true,
+        "input": "4\n2\n3\n4\n5\n",
+        "expected": "2\n3\n2\n2",
+        "description": "连续验证 n=2, 3, 4, 5 的最优值切换"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "中等与最大规模输入",
+        "is_public": true,
+        "input": "3\n6\n9\n100\n",
+        "expected": "2\n2\n2",
+        "description": "验证 3 的倍数（6、9）与最大上限 100 仍以 x=2 为最优"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "单组最小边界 n=2",
+        "is_public": false,
+        "input": "1\n2\n",
+        "expected": "2",
+        "description": "隐藏边界：t=1 且 n=2"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "混合多组含重复 n=3",
+        "is_public": false,
+        "input": "6\n3\n7\n3\n12\n99\n100\n",
+        "expected": "3\n2\n3\n2\n2\n2",
+        "description": "隐藏边界：多次出现 n=3 时确保每组独立重置状态"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "高区间奇偶连续验证",
+        "is_public": false,
+        "input": "5\n3\n97\n98\n99\n100\n",
+        "expected": "3\n2\n2\n2\n2",
+        "description": "隐藏边界：检验高位奇偶数与 3 的倍数不发生溢出或误判"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": null,
+    "is_published": true,
+    "reference_solution": "#include <iostream>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int t = 0;\n    if (!(std::cin >> t)) {\n        return 0;\n    }\n    while (t--) {\n        int n = 0;\n        std::cin >> n;\n        int best_x = 2;\n        long long best_sum = -1;\n        for (int x = 2; x <= n; ++x) {\n            long long k = n / x;\n            long long cur_sum = static_cast<long long>(x) * k * (k + 1) / 2;\n            if (cur_sum > best_sum) {\n                best_sum = cur_sum;\n                best_x = x;\n            }\n        }\n        std::cout << best_x << '\\n';\n    }\n    return 0;\n}\n"
+  },
+  {
+    "slug": "cpp_string_reverse_concat",
+    "title": "字符串翻转与拼凑",
+    "description_md": "## 题目描述\n\n度度熊拿到两个字符串 `A` 和 `B`。它想把字符串 `A` 进行翻转，然后拼接到字符串 `B` 的前面，形成一个新字符串 `C`。请你输出 `C`。\n\n## 输入格式\n\n包含多组测试数据。每组数据占两行，第一行为字符串 `A`，第二行为字符串 `B`（字符串长度均不超过 100，且仅由小写字母组成）。处理到文件末尾（EOF）为止。\n\n## 输出格式\n\n对于每组数据，输出一行拼凑后的字符串 `C`，相邻两个字符之间没有多余空格。\n\n## 示例\n\n- 输入：\n  ```text\n  abc\n  def\n  china\n  hello\n  ```\n- 输出：\n  ```text\n  cbadef\n  anihchello\n  ```",
+    "language": "cpp",
+    "starter_code": "#include <algorithm>\n#include <iostream>\n#include <string>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    std::string a;\n    std::string b;\n    while (std::cin >> a >> b) {\n        // TODO: 将字符串 a 翻转后拼接到字符串 b 之前并输出\n        std::cout << a << b << '\\n';\n    }\n    return 0;\n}\n",
+    "entry_signature": {},
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "正确将每组输入中的字符串 A 翻转并与 B 拼接输出，严格遵守多组输入直读到 EOF 的要求。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "正确处理单字符字符串、回文串、100 字符上限长度以及单组/多组连续 EOF 输入，无字符数组越界或遗漏最后一组。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "使用 std::string 与 std::reverse（或双指针原地翻转）实现 O(|A|+|B|) 线性复杂度，代码简洁清晰且无编译警告。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "官方双组标准样例",
+        "is_public": true,
+        "input": "abc\ndef\nchina\nhello\n",
+        "expected": "cbadef\nanihchello",
+        "description": "翻转 abc 得 cba 拼 def，翻转 china 得 anihc 拼 hello"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "单字符与不等长字符串",
+        "is_public": true,
+        "input": "a\nb\nx\nyz\n",
+        "expected": "ab\nxyz",
+        "description": "单字符翻转后保持不变并正确拼接"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "回文串翻转拼接",
+        "is_public": true,
+        "input": "level\nup\n",
+        "expected": "levelup",
+        "description": "A 为回文串时翻转结果仍与原串一致"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "单组输入正常 EOF 结束",
+        "is_public": false,
+        "input": "algorithm\ncpp\n",
+        "expected": "mhtiroglacpp",
+        "description": "隐藏边界：单组数据且正确处理输入流结束"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "多组混合重复字符与长短交替",
+        "is_public": false,
+        "input": "aaaa\nbbbb\nz\nabcdefg\nnowcoder\ncontest\n",
+        "expected": "aaaabbbb\nzabcdefg\nredocwoncontest",
+        "description": "隐藏边界：连续 3 组不同长度与重复字符测试"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "百字符上限长度边界",
+        "is_public": false,
+        "input": "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv\nzyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfe\n",
+        "expected": "vutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfe",
+        "description": "隐藏边界：|A|=100 且 |B|=100，防固定小缓冲区截断或越界"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": null,
+    "is_published": true,
+    "reference_solution": "#include <algorithm>\n#include <iostream>\n#include <string>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    std::string a;\n    std::string b;\n    while (std::cin >> a >> b) {\n        std::reverse(a.begin(), a.end());\n        std::cout << a << b << '\\n';\n    }\n    return 0;\n}\n"
+  },
+  {
+    "slug": "cpp_treasure_map",
+    "title": "L2-048 寻宝图",
+    "description_md": "## 题目描述\n\n给定一幅地图，其中有水域，有陆地。被水域完全环绕的陆地是岛屿。有些岛屿上埋藏有宝藏，这些有宝藏的点也被标记出来了。请你统计一下，给定的地图上一共有多少岛屿，其中有多少是有宝藏的岛屿。\n\n## 输入格式\n\n- 第一行给出 2 个正整数 $N$ 和 $M$（$1 < N \\times M \\le 10^5$），表示地图由 $N$ 行 $M$ 列格子构成；\n- 随后 $N$ 行，每行给出 $M$ 位个位数（无空格），其中 `0` 表示水域，`1` 表示普通陆地，`2`~`9` 表示埋有宝藏的陆地。\n\n注意：两个格子共享一条边（上下左右四连通）时才视为“相邻”；宝藏都埋在陆地上；默认地图外围全是水域。\n\n## 输出格式\n\n在一行中输出 2 个整数（以一个空格分隔），分别是岛屿的总数量和有宝藏的岛屿的数量。\n\n## 示例\n\n- 输入：\n  ```text\n  10 11\n  01000000151\n  11000000111\n  00110000811\n  00110100010\n  00000000000\n  00000111000\n  00114111000\n  00110010000\n  00019000010\n  00120000001\n  ```\n- 输出：\n  ```text\n  7 2\n  ```",
+    "language": "cpp",
+    "starter_code": "#include <iostream>\n#include <queue>\n#include <string>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int n = 0, m = 0;\n    if (!(std::cin >> n >> m)) {\n        return 0;\n    }\n    std::vector<std::string> grid(n);\n    for (int i = 0; i < n; ++i) {\n        std::cin >> grid[i];\n    }\n    // TODO: 统计四连通岛屿总数及含宝藏（字符 '2'~'9'）的岛屿数\n    std::cout << \"0 0\\n\";\n    return 0;\n}\n",
+    "entry_signature": {},
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "基于四连通 BFS/DFS 准确划分每个非 '0' 连通块，正确统计岛屿总数与至少包含一个 '2'~'9' 格子的宝藏岛屿数。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "使用动态容器适配极端长宽比（如 1×M 或 N×1），同一岛屿多个宝藏不重复计数，对角格子不误判为连通，全水域输出 0 0。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "采用 O(N*M) 线性遍历与迭代队列 BFS（防深递归爆栈），边界检查严谨，符合 C++17 规范且无编译警告。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "官方 10x11 寻宝地图样例",
+        "is_public": true,
+        "input": "10 11\n01000000151\n11000000111\n00110000811\n00110100010\n00000000000\n00000111000\n00114111000\n00110010000\n00019000010\n00120000001\n",
+        "expected": "7 2",
+        "description": "标准官方样例：共 7 座岛屿，其中 2 座含有宝藏"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "小网格多岛屿混合宝藏",
+        "is_public": true,
+        "input": "3 4\n1102\n0100\n0013\n",
+        "expected": "3 2",
+        "description": "3 座独立岛屿，其中 2 座包含宝藏格"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "对角陆地不视为连通",
+        "is_public": true,
+        "input": "2 2\n10\n02\n",
+        "expected": "2 1",
+        "description": "仅共享顶点的对角陆地属于 2 座独立岛屿"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "全水域地图边界",
+        "is_public": false,
+        "input": "3 3\n000\n000\n000\n",
+        "expected": "0 0",
+        "description": "隐藏边界：不存在任何陆地时输出 0 0"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "单岛多宝藏去重计数",
+        "is_public": false,
+        "input": "3 3\n213\n191\n415\n",
+        "expected": "1 1",
+        "description": "隐藏边界：整块连通陆地包含 5 处宝藏，仅计为 1 座宝藏岛屿"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "极扁单行地图 1x20",
+        "is_public": false,
+        "input": "1 20\n01120010340001105001\n",
+        "expected": "6 3",
+        "description": "隐藏边界：N=1 长行地图检验动态数组维度适应性"
+      },
+      {
+        "case_id": "TC_HID_4",
+        "name": "极瘦单列地图 12x1",
+        "is_public": false,
+        "input": "12 1\n1\n1\n0\n2\n0\n1\n9\n1\n0\n0\n1\n0\n",
+        "expected": "4 2",
+        "description": "隐藏边界：M=1 长列地图检验纵向遍历与边界下标安全"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": null,
+    "is_published": true,
+    "reference_solution": "#include <cstdint>\n#include <iostream>\n#include <queue>\n#include <string>\n#include <utility>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int n = 0;\n    int m = 0;\n    if (!(std::cin >> n >> m)) {\n        return 0;\n    }\n\n    std::vector<std::string> grid(n);\n    for (int i = 0; i < n; ++i) {\n        std::cin >> grid[i];\n    }\n\n    std::vector<std::uint8_t> visited(static_cast<std::size_t>(n) * m, 0);\n    std::queue<std::pair<int, int>> q;\n    constexpr int kDr[4] = {-1, 1, 0, 0};\n    constexpr int kDc[4] = {0, 0, -1, 1};\n\n    int total_islands = 0;\n    int treasure_islands = 0;\n\n    for (int r = 0; r < n; ++r) {\n        for (int c = 0; c < m; ++c) {\n            std::size_t idx = static_cast<std::size_t>(r) * m + c;\n            if (grid[r][c] == '0' || visited[idx]) {\n                continue;\n            }\n            ++total_islands;\n            bool has_treasure = (grid[r][c] >= '2');\n            visited[idx] = 1;\n            q.emplace(r, c);\n\n            while (!q.empty()) {\n                auto [cr, cc] = q.front();\n                q.pop();\n                for (int d = 0; d < 4; ++d) {\n                    int nr = cr + kDr[d];\n                    int nc = cc + kDc[d];\n                    if (nr < 0 || nr >= n || nc < 0 || nc >= m) {\n                        continue;\n                    }\n                    std::size_t nidx = static_cast<std::size_t>(nr) * m + nc;\n                    if (grid[nr][nc] == '0' || visited[nidx]) {\n                        continue;\n                    }\n                    visited[nidx] = 1;\n                    if (grid[nr][nc] >= '2') {\n                        has_treasure = true;\n                    }\n                    q.emplace(nr, nc);\n                }\n            }\n\n            if (has_treasure) {\n                ++treasure_islands;\n            }\n        }\n    }\n\n    std::cout << total_islands << ' ' << treasure_islands << '\\n';\n    return 0;\n}\n"
+  },
+  {
+    "slug": "cpp_stack_pagoda",
+    "title": "L2-045 堆宝塔",
+    "description_md": "## 题目描述\n\n堆宝塔游戏是让小朋友根据抓到的彩虹圈的直径大小，按照从大到小的顺序堆起宝塔。聪明宝宝采用两根柱子（`A` 柱串宝塔，`B` 柱用于临时叠放）的策略：\n\n1. 把第 1 块彩虹圈作为第 1 座宝塔的基座，在 `A` 柱放好；\n2. 将抓到的下一块彩虹圈 `C` 跟当前 `A` 柱最上面的彩虹圈比较：若 `C` 严格更小，就直接放到 `A` 柱上；\n3. 否则将 `C` 与 `B` 柱最上面的彩虹圈比较：\n   - 若 `B` 柱为空，或 `C` 严格大于 `B` 柱最上面的彩虹圈，则把 `C` 放到 `B` 柱上；\n   - 否则先把 `A` 柱上串好的宝塔取下作为一件成品；再把 `B` 柱上所有**严格大于** `C` 的彩虹圈逐一取下放到 `A` 柱上，最后把 `C` 也放到 `A` 柱上；\n4. 所有彩虹圈处理完毕后，`A` 柱上剩下的宝塔作为一件成品；若 `B` 柱上还有剩余彩虹圈，则逐一取下堆成另一座宝塔。\n\n请统计宝宝一共堆出了几个宝塔，以及最高的宝塔有多少层。\n\n## 输入格式\n\n- 第一行给出正整数 $N$（$1 \\le N \\le 10^3$），为彩虹圈个数；\n- 第二行按抓取顺序给出 $N$ 个不超过 $100$ 的正整数，对应每个彩虹圈的直径。\n\n## 输出格式\n\n在一行中输出两个整数（以 1 个空格分隔，行首尾无多余空格）：宝塔总个数与最高宝塔的层数。\n\n## 示例\n\n- 输入：\n  ```text\n  11\n  10 8 9 5 12 11 4 3 1 9 15\n  ```\n- 输出：\n  ```text\n  4 5\n  ```",
+    "language": "cpp",
+    "starter_code": "#include <iostream>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int n = 0;\n    if (!(std::cin >> n)) {\n        return 0;\n    }\n    // TODO: 使用双栈模拟 A 柱与 B 柱的彩虹圈叠放过程，统计宝塔总数与最大高度\n    std::cout << \"0 0\\n\";\n    return 0;\n}\n",
+    "entry_signature": {},
+    "rubric_config": [
+      {
+        "item_id": "func_correctness",
+        "title": "功能正确性",
+        "max_score": 50.0,
+        "criteria": "准确使用双栈模拟 A/B 柱转移规则，正确记录每座成品宝塔层数并输出总个数与最大层数。"
+      },
+      {
+        "item_id": "boundary_robustness",
+        "title": "边界健壮性",
+        "max_score": 25.0,
+        "criteria": "严格区分相等直径与严格大小关系（< 与 >），处理结束时 B 柱为空不误计多一座宝塔，兼容 N=1、全递增、全递减与全相等序列。"
+      },
+      {
+        "item_id": "code_style_complexity",
+        "title": "代码规范与复杂度",
+        "max_score": 25.0,
+        "criteria": "每个元素至多入出栈常数次，时间复杂度 O(N)，栈顶访问前均有判空保护，符合 C++17 规范且无编译警告。"
+      }
+    ],
+    "test_cases_config": [
+      {
+        "case_id": "TC_PUB_1",
+        "name": "官方 11 环模拟样例",
+        "is_public": true,
+        "input": "11\n10 8 9 5 12 11 4 3 1 9 15\n",
+        "expected": "4 5",
+        "description": "官方标准样例，共堆出 4 座宝塔，最高 5 层"
+      },
+      {
+        "case_id": "TC_PUB_2",
+        "name": "严格递减全落 A 柱",
+        "is_public": true,
+        "input": "5\n50 40 30 20 10\n",
+        "expected": "1 5",
+        "description": "B 柱全程为空，结束后不得误将空 B 柱计入宝塔数"
+      },
+      {
+        "case_id": "TC_PUB_3",
+        "name": "严格递增交替分柱",
+        "is_public": true,
+        "input": "5\n10 20 30 40 50\n",
+        "expected": "2 4",
+        "description": "首环留在 A 柱，其余 4 环依次入 B 柱，最终形成 2 座宝塔且最高 4 层"
+      },
+      {
+        "case_id": "TC_HID_1",
+        "name": "单环最小边界 N=1",
+        "is_public": false,
+        "input": "1\n42\n",
+        "expected": "1 1",
+        "description": "隐藏边界：仅 1 块彩虹圈时成 1 座 1 层宝塔"
+      },
+      {
+        "case_id": "TC_HID_2",
+        "name": "相邻相等直径触发转移",
+        "is_public": false,
+        "input": "6\n98 98 26 12 72 49\n",
+        "expected": "2 3",
+        "description": "隐藏边界：两个 98 相等不能直接叠放，验证严格比较逻辑"
+      },
+      {
+        "case_id": "TC_HID_3",
+        "name": "全等直径高频成塔",
+        "is_public": false,
+        "input": "4\n5 5 5 5\n",
+        "expected": "4 1",
+        "description": "隐藏边界：所有直径相同，检验 B 柱严格大于 C 才弹出"
+      },
+      {
+        "case_id": "TC_HID_4",
+        "name": "B 柱批量回倒多环成高塔",
+        "is_public": false,
+        "input": "8\n10 20 30 40 25 15 10 5\n",
+        "expected": "3 6",
+        "description": "隐藏边界：25 触发将 B 柱中 40、30 连续回倒至 A 柱并继续叠放"
+      }
+    ],
+    "ai_pass_threshold": 60.0,
+    "max_score": 100.0,
+    "policy_level": "strict_socratic",
+    "deadline": null,
+    "is_published": true,
+    "reference_solution": "#include <algorithm>\n#include <iostream>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n\n    int n = 0;\n    if (!(std::cin >> n) || n <= 0) {\n        return 0;\n    }\n\n    std::vector<int> a;\n    std::vector<int> b;\n    int pagoda_count = 0;\n    int max_height = 0;\n\n    int first = 0;\n    std::cin >> first;\n    a.push_back(first);\n\n    for (int i = 1; i < n; ++i) {\n        int c = 0;\n        std::cin >> c;\n        if (c < a.back()) {\n            a.push_back(c);\n        } else if (b.empty() || c > b.back()) {\n            b.push_back(c);\n        } else {\n            ++pagoda_count;\n            max_height = std::max(max_height, static_cast<int>(a.size()));\n            a.clear();\n            while (!b.empty() && b.back() > c) {\n                a.push_back(b.back());\n                b.pop_back();\n            }\n            a.push_back(c);\n        }\n    }\n\n    if (!a.empty()) {\n        ++pagoda_count;\n        max_height = std::max(max_height, static_cast<int>(a.size()));\n    }\n    if (!b.empty()) {\n        ++pagoda_count;\n        max_height = std::max(max_height, static_cast<int>(b.size()));\n    }\n\n    std::cout << pagoda_count << ' ' << max_height << '\\n';\n    return 0;\n}\n"
+  }
+]

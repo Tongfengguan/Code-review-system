@@ -537,7 +537,9 @@ async def test_health_seed_auth_and_assignment_hidden_case_isolation(
     assert all(item["id"] != draft_id for item in stu_list)
 
     cutoff = datetime(2026, 12, 20, 23, 59, 59, tzinfo=UTC)
-    for item in stu_list:
+    dated_items = [item for item in stu_list if item["deadline"] is not None]
+    assert len(dated_items) >= 4
+    for item in dated_items:
         dt = datetime.fromisoformat(item["deadline"].replace("Z", "+00:00"))
         assert dt > cutoff
 

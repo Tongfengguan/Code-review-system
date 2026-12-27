@@ -1,15 +1,31 @@
-"""认证鉴权业务服务（登录校验与当前用户画像）。"""
+"""认证鉴权、教师注册与批量导入学生账号业务服务。"""
 
 from __future__ import annotations
 
+import asyncio
+import re
+from datetime import UTC, datetime
+
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import DEMO_USERNAMES, settings
-from app.core.security import create_access_token, verify_password
+from app.core.security import create_access_token, hash_password, verify_password
 from app.models.user import User
-from app.schemas.auth import LoginRequest, TokenResponse, UserProfileResponse
+from app.schemas.auth import (
+    LoginRequest,
+    StudentBatchImportRequest,
+    StudentBatchImportResponse,
+    StudentImportInvalidItem,
+    TeacherRegisterRequest,
+    TokenResponse,
+    UserProfileResponse,
+)
+from app.schemas.enums import UserRole
+
+_STUDENT_NO_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 
 
 async def authenticate_and_issue_token(
@@ -41,4 +57,161 @@ async def authenticate_and_issue_token(
         token_type="bearer",
         expires_in=expires_in,
         user=UserProfileResponse.model_validate(user),
+    )
+
+
+async def register_teacher_and_issue_token(
+    db: AsyncSession,
+    req: TeacherRegisterRequest,
+) -> TokenResponse:
+    """教师使用教师号与手机号注册账号，成功后自动签发 JWT。"""
+    teacher_no = req.teacher_no.strip()
+    phone = req.phone.strip()
+    display_name = (req.display_name or "").strip() or f"教师{teacher_no}"
+
+    dup_stmt = select(User).where(
+        or_(User.username == teacher_no, User.phone == phone)
+    )
+    existing_users = (await db.execute(dup_stmt)).scalars().all()
+    for u in existing_users:
+        if u.username == teacher_no:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"教师号 {teacher_no} 已被注册，请直接登录",
+            )
+        if u.phone == phone:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"手机号 {phone} 已被其他账号绑定",
+            )
+
+    pw_hash = await asyncio.to_thread(hash_password, req.password)
+    now = datetime.now(UTC)
+    new_teacher = User(
+        username=teacher_no,
+        display_name=display_name,
+        student_no=None,
+        phone=phone,
+        password_hash=pw_hash,
+        role=UserRole.TEACHER.value,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(new_teacher)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="教师号或手机号已被注册",
+        ) from exc
+
+    await db.refresh(new_teacher)
+    access_token, expires_in = create_access_token(
+        user_id=new_teacher.id,
+        role=new_teacher.role,
+    )
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=expires_in,
+        user=UserProfileResponse.model_validate(new_teacher),
+    )
+
+
+def _hash_student_passwords(student_nos: list[str]) -> dict[str, str]:
+    """在后台线程批量计算学生初始密码（密码 = 学号）哈希。"""
+    return {stu_no: hash_password(stu_no) for stu_no in student_nos}
+
+
+async def batch_import_students(
+    db: AsyncSession,
+    req: StudentBatchImportRequest,
+) -> StudentBatchImportResponse:
+    """教师一键批量导入学生账号：登录账号与初始密码均自动设为学号，自动跳过已存在学号。"""
+    valid_candidates: list[tuple[str, str]] = []
+    seen_in_batch: set[str] = set()
+    skipped_student_nos: list[str] = []
+    invalid_items: list[StudentImportInvalidItem] = []
+
+    for item in req.students:
+        stu_no = item.student_no.strip()
+        if not stu_no or not _STUDENT_NO_RE.match(stu_no):
+            invalid_items.append(
+                StudentImportInvalidItem(
+                    student_no=stu_no or "(空)",
+                    reason="学号需为 3~32 位字母、数字、下划线或连字符",
+                )
+            )
+            continue
+
+        if stu_no in seen_in_batch:
+            skipped_student_nos.append(stu_no)
+            continue
+        seen_in_batch.add(stu_no)
+
+        disp = (item.display_name or "").strip() or stu_no
+        valid_candidates.append((stu_no, disp[:64]))
+
+    if not valid_candidates:
+        return StudentBatchImportResponse(
+            created_count=0,
+            skipped_count=len(skipped_student_nos),
+            invalid_count=len(invalid_items),
+            created_student_nos=[],
+            skipped_student_nos=skipped_student_nos,
+            invalid_items=invalid_items,
+        )
+
+    candidate_nos = [c[0] for c in valid_candidates]
+    existing_stmt = select(User.username).where(User.username.in_(candidate_nos))
+    existing_set = set((await db.execute(existing_stmt)).scalars().all())
+
+    to_create: list[tuple[str, str]] = []
+    for stu_no, disp in valid_candidates:
+        if stu_no in existing_set:
+            skipped_student_nos.append(stu_no)
+        else:
+            to_create.append((stu_no, disp))
+
+    if not to_create:
+        return StudentBatchImportResponse(
+            created_count=0,
+            skipped_count=len(skipped_student_nos),
+            invalid_count=len(invalid_items),
+            created_student_nos=[],
+            skipped_student_nos=skipped_student_nos,
+            invalid_items=invalid_items,
+        )
+
+    pw_map = await asyncio.to_thread(
+        _hash_student_passwords,
+        [c[0] for c in to_create],
+    )
+    now = datetime.now(UTC)
+    new_users = [
+        User(
+            username=stu_no,
+            display_name=disp,
+            student_no=stu_no,
+            phone=None,
+            password_hash=pw_map[stu_no],
+            role=UserRole.STUDENT.value,
+            created_at=now,
+            updated_at=now,
+        )
+        for stu_no, disp in to_create
+    ]
+    db.add_all(new_users)
+    await db.commit()
+
+    created_nos = [c[0] for c in to_create]
+    return StudentBatchImportResponse(
+        created_count=len(created_nos),
+        skipped_count=len(skipped_student_nos),
+        invalid_count=len(invalid_items),
+        created_student_nos=created_nos,
+        skipped_student_nos=skipped_student_nos,
+        invalid_items=invalid_items,
     )

@@ -368,6 +368,7 @@ export interface UserProfileResponse {
   username: string;
   display_name: string;
   student_no?: string | null;
+  phone?: string | null;
   role: UserRole;
   created_at?: string | null;
 }
@@ -377,6 +378,38 @@ export interface TokenResponse {
   token_type: "bearer";
   expires_in: number;
   user: UserProfileResponse;
+}
+
+/** 教师注册请求：POST /api/v1/auth/register/teacher */
+export interface TeacherRegisterRequest {
+  teacher_no: string;
+  phone: string;
+  display_name?: string | null;
+  password: string;
+}
+
+/** 教师一键批量导入学生账号：POST /api/v1/teacher/students/import */
+export interface StudentImportItem {
+  student_no: string;
+  display_name?: string | null;
+}
+
+export interface StudentBatchImportRequest {
+  students: StudentImportItem[];
+}
+
+export interface StudentImportInvalidItem {
+  student_no: string;
+  reason: string;
+}
+
+export interface StudentBatchImportResponse {
+  created_count: number;
+  skipped_count: number;
+  invalid_count: number;
+  created_student_nos: string[];
+  skipped_student_nos: string[];
+  invalid_items: StudentImportInvalidItem[];
 }
 
 /** 接口 3: GET /api/v1/assignments */
@@ -684,9 +717,8 @@ export interface ProfileSubmissionListResponse {
 
 /** 教师端自定义样例运行学生代码 */
 export interface TeacherCustomRunRequest {
-  custom_input?: JsonValue;
+  custom_input: JsonValue;
   expected_output?: JsonValue | null;
-  test_cases?: JsonValue[] | null;
 }
 
 export interface TeacherCustomRunResponse {

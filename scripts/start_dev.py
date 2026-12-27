@@ -349,7 +349,7 @@ def run_db_migrations_and_seed(
         _info("当前 ALLOW_DEMO_ACCOUNTS=false，自动跳过演示账号种子初始化")
         return
 
-    _info("正在幂等同步演示师生账号与 4 道课程种子题库 ...")
+    _info("正在幂等同步演示师生账号、课程种子题库与公开题库 ...")
     seed_res = subprocess.run(
         [str(venv_py), "-m", "app.scripts.seed_db"],
         cwd=str(BACKEND_DIR),

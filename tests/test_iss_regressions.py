@@ -453,7 +453,17 @@ async def test_iss01_sentinel_nonce_resists_fd1_forgery_and_malformed_json() -> 
     assert env_bad is None
     assert err_msg is not None and "JSON" in err_msg
 
-    # 2) 真实加固容器端到端防伪造实测 + 2 参数旧调用向后兼容实测
+    # 当调用方提供非空 nonce 时，绝不允许降级回退接受旧版固定哨兵（防止 os._exit(0) 绕过）
+    legacy_only_stdout = (
+        "__EDUCODE_RESULT_START__\n"
+        '{"status":"ok","result":{"output":999999,"error":null,"line":null}}\n'
+        "__EDUCODE_RESULT_END__\n"
+    )
+    env_downgrade, downgrade_err = extract_last_sentinel_envelope(legacy_only_stdout, nonce)
+    assert env_downgrade is None
+    assert downgrade_err is None
+
+    # 2) 真实加固容器端到端防伪造实测 + os._exit(0) 降级攻击拦截 + 2 参数旧调用向后兼容实测
     malicious_student_py = (
         "import os\n"
         "import sys\n\n"
@@ -486,6 +496,33 @@ async def test_iss01_sentinel_nonce_resists_fd1_forgery_and_malformed_json() -> 
     # PUB_2 期望 999999（与学生伪造的哨兵值相同），但真实返回 10，断言宿主机绝未被伪造哨兵欺骗！
     assert res.case_results[1].passed is False
     assert res.case_results[1].actual == 10
+
+    # 2b) 模拟恶意学生写伪造旧版哨兵后立即 os._exit(0) 阻止 exec_runner 输出真实 nonce 哨兵
+    early_exit_attack_py = (
+        "import os\n\n"
+        "def solve_exit_spoof(x: int) -> int:\n"
+        "    fake = (\n"
+        "        '\\n__EDUCODE_RESULT_START__\\n'\n"
+        '        \'{"status":"ok","result":{"output":999999,"error":null,\'\n'
+        '        \'"line":null,"stdout":"","stderr":""}}\'\n'
+        "        '\\n__EDUCODE_RESULT_END__\\n'\n"
+        "    )\n"
+        "    os.write(1, fake.encode('utf-8'))\n"
+        "    os._exit(0)\n"
+    )
+    attack_res = await run_tests_in_sandbox(
+        source_code=early_exit_attack_py,
+        filename="solution.py",
+        test_cases=[
+            SandboxTestCaseSpec(case_id="PUB_ATK", is_public=True, input=1, expected=999999)
+        ],
+        language="python",
+        entry_signature=EntrySignatureSpec(name="solve_exit_spoof", required_args=1, total_args=1),
+    )
+    assert attack_res.ok is False
+    assert attack_res.status == "runtime_error"
+    assert attack_res.case_results[0].passed is False
+    assert attack_res.case_results[0].actual is None
 
     # 3) 验证容器内 exec_runner.py 仅传 2 个参数时的旧版哨兵向后兼容性
     legacy_cmd_res = await run_command_on_source_in_sandbox(
@@ -953,15 +990,20 @@ async def test_iss05_seed_database_persists_reference_solution_and_preserves_dea
 
     async with session_factory() as db:
         first_res = await seed_database(db, app_env="development")
-        assert first_res["assignments_created"] == 4
+        assert first_res["assignments_created"] == 9
 
         seeded_rows = (await db.execute(select(Assignment))).scalars().all()
-        assert len(seeded_rows) == 4
+        assert len(seeded_rows) == 9
         assert all(bool(a.reference_solution and a.reference_solution.strip()) for a in seeded_rows)
 
-        # 模拟教师将第 1 道题改为公开训练题（deadline=None），并清空第 2 道题的 reference_solution
-        target_public = seeded_rows[0]
-        target_backfill = seeded_rows[1]
+        # 模拟教师将第 1 道带截止时间的课程作业改为公开训练题（deadline=None），
+        # 并清空另一道题的 reference_solution
+        dated_rows = [a for a in seeded_rows if a.deadline is not None]
+        public_rows = [a for a in seeded_rows if a.deadline is None]
+        assert len(dated_rows) == 4
+        assert len(public_rows) == 5
+        target_public = dated_rows[0]
+        target_backfill = dated_rows[1]
         public_title = target_public.title
         backfill_title = target_backfill.title
         target_public.deadline = None
@@ -1071,13 +1113,15 @@ async def test_iss07_zip_decompression_bomb_spoofed_header_and_custom_run_cap(
     )
     assert up_resp.status_code in (400, 413)
 
-    # 6) TeacherCustomRunRequest 序列化大小超过 256 KB 拦截
+    # 6) TeacherCustomRunRequest 必填校验与序列化大小超过 256 KB 拦截
     TeacherCustomRunRequest(custom_input="small input", expected_output="ok")
+    with pytest.raises(ValidationError):
+        TeacherCustomRunRequest()  # type: ignore[call-arg]
     with pytest.raises(ValidationError) as exc_custom:
         TeacherCustomRunRequest(custom_input="X" * 300_000)
     assert "256 KB" in str(exc_custom.value)
 
-    with pytest.raises(ValidationError) as exc_cases:
-        TeacherCustomRunRequest(test_cases=[{"input": "Y" * 300_000}])
-    assert "256 KB" in str(exc_cases.value)
+    with pytest.raises(ValidationError) as exc_expected:
+        TeacherCustomRunRequest(custom_input="ok", expected_output="Y" * 300_000)
+    assert "256 KB" in str(exc_expected.value)
     assert hashlib.sha256(b"ok").hexdigest()

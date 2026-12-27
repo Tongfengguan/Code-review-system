@@ -21,6 +21,7 @@ from app.schemas.assignments import AssignmentCreateRequest
 from app.schemas.enums import UserRole
 
 DEFAULT_FUTURE_DEADLINE = datetime(2027, 6, 30, 23, 59, 59, tzinfo=UTC)
+PUBLIC_PROBLEMS_JSON_PATH = REPO_ROOT / "datasets" / "public_problems.json"
 
 
 def ensure_demo_seed_allowed(
@@ -302,6 +303,13 @@ def _normalize_future_deadline(raw_deadline: Any) -> datetime:
     return DEFAULT_FUTURE_DEADLINE
 
 
+def _normalize_optional_deadline(raw: dict[str, Any]) -> datetime | None:
+    """种子显式声明 deadline=null（公开训练题）时保留 None，否则归一为未来时间。"""
+    if "deadline" in raw and raw["deadline"] is None:
+        return None
+    return _normalize_future_deadline(raw.get("deadline"))
+
+
 def _normalize_raw_assignment(raw: dict[str, Any]) -> SeedAssignmentSpec | None:
     """兼容外部评测题库 JSON（保留 reference_solution 字段，忽略 slug 等元字段）并校验。"""
     try:
@@ -361,7 +369,7 @@ def _normalize_raw_assignment(raw: dict[str, Any]) -> SeedAssignmentSpec | None:
             "ai_pass_threshold": float(raw.get("ai_pass_threshold", 60.0)),
             "max_score": float(raw.get("max_score", 100.0)),
             "policy_level": str(raw.get("policy_level", "strict_socratic")),
-            "deadline": _normalize_future_deadline(raw.get("deadline")),
+            "deadline": _normalize_optional_deadline(raw),
             "is_published": bool(raw.get("is_published", True)),
         }
         return SeedAssignmentSpec.model_validate(payload)
@@ -369,45 +377,68 @@ def _normalize_raw_assignment(raw: dict[str, Any]) -> SeedAssignmentSpec | None:
         return None
 
 
+def _load_specs_from_json_file(path: Path) -> list[SeedAssignmentSpec]:
+    """从单个 JSON 文件读取并校验种子题目列表。"""
+    loaded: list[SeedAssignmentSpec] = []
+    if not path.is_file():
+        return loaded
+    try:
+        raw_data = json.loads(path.read_text(encoding="utf-8"))
+        raw_items: list[Any] = []
+        if isinstance(raw_data, list):
+            raw_items = raw_data
+        elif isinstance(raw_data, dict):
+            candidate = raw_data.get("assignments") or raw_data.get("items")
+            if isinstance(candidate, list):
+                raw_items = candidate
+
+        for item in raw_items:
+            if isinstance(item, dict):
+                validated = _normalize_raw_assignment(item)
+                if validated is not None:
+                    loaded.append(validated)
+    except Exception:
+        return []
+    return loaded
+
+
 def _load_seed_assignment_specs(
     assignments_json_path: Path | None = None,
+    *,
+    include_public_problems: bool = True,
 ) -> tuple[list[SeedAssignmentSpec], str]:
-    """优先从指定 JSON 或 datasets/seed_assignments.json 加载，缺失或为空时安全回退内置种子题。"""
+    """优先从指定 JSON 或 datasets/seed_assignments.json + datasets/public_problems.json 加载。"""
     target_path = (
         assignments_json_path
         if assignments_json_path is not None
         else (REPO_ROOT / "datasets" / "seed_assignments.json")
     )
 
-    loaded_specs: list[SeedAssignmentSpec] = []
-    if target_path.is_file():
-        try:
-            raw_data = json.loads(target_path.read_text(encoding="utf-8"))
-            raw_items: list[Any] = []
-            if isinstance(raw_data, list):
-                raw_items = raw_data
-            elif isinstance(raw_data, dict):
-                candidate = raw_data.get("assignments") or raw_data.get("items")
-                if isinstance(candidate, list):
-                    raw_items = candidate
-
-            for item in raw_items:
-                if isinstance(item, dict):
-                    validated = _normalize_raw_assignment(item)
-                    if validated is not None:
-                        loaded_specs.append(validated)
-        except Exception:
-            loaded_specs = []
-
+    loaded_specs = _load_specs_from_json_file(target_path)
+    sources: list[str] = []
     if loaded_specs:
-        return loaded_specs, str(target_path)
+        sources.append(str(target_path))
+    else:
+        loaded_specs = [
+            spec
+            for raw in DEFAULT_SEED_ASSIGNMENTS
+            if (spec := _normalize_raw_assignment(raw)) is not None
+        ]
+        sources.append("builtin_fallback")
 
-    fallback_specs = [
-        spec
-        for raw in DEFAULT_SEED_ASSIGNMENTS
-        if (spec := _normalize_raw_assignment(raw)) is not None
-    ]
-    return fallback_specs, "builtin_fallback"
+    if (
+        assignments_json_path is None
+        and include_public_problems
+        and PUBLIC_PROBLEMS_JSON_PATH.is_file()
+    ):
+        existing_titles = {s.title for s in loaded_specs}
+        public_specs = _load_specs_from_json_file(PUBLIC_PROBLEMS_JSON_PATH)
+        added_public = [s for s in public_specs if s.title not in existing_titles]
+        if added_public:
+            loaded_specs.extend(added_public)
+            sources.append(str(PUBLIC_PROBLEMS_JSON_PATH))
+
+    return loaded_specs, " + ".join(sources)
 
 
 async def seed_database(
@@ -416,6 +447,7 @@ async def seed_database(
     *,
     app_env: str | None = None,
     overwrite_existing: bool = False,
+    include_public_problems: bool = True,
 ) -> dict[str, Any]:
     """幂等初始化演示师生账号与课程种子作业（仅允许在 development 模式下执行）。
 
@@ -463,7 +495,10 @@ async def seed_database(
     if teacher_user is None:
         raise RuntimeError("未找到演示教师账号，种子初始化异常")
 
-    assignment_specs, source_label = _load_seed_assignment_specs(assignments_json_path)
+    assignment_specs, source_label = _load_seed_assignment_specs(
+        assignments_json_path,
+        include_public_problems=include_public_problems,
+    )
     assignments_created = 0
     assignments_updated = 0
 
@@ -475,7 +510,9 @@ async def seed_database(
         )
         rubric_json = [r.model_dump(mode="json") for r in spec.rubric_config]
         cases_json = [c.model_dump(mode="json") for c in spec.test_cases_config]
-        deadline_utc = _normalize_future_deadline(spec.deadline)
+        deadline_utc = (
+            _normalize_future_deadline(spec.deadline) if spec.deadline is not None else None
+        )
 
         res = await session.execute(
             select(Assignment).where(Assignment.title == spec.title).limit(1)

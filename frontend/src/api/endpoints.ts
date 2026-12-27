@@ -19,6 +19,8 @@ import type {
   SolutionPostItemResponse,
   SolutionPostUpdateRequest,
   StudentAssignmentDetailResponse,
+  StudentBatchImportRequest,
+  StudentBatchImportResponse,
   StudentReviewReportDetailResponse,
   SubmissionDiffResponse,
   SubmissionHistoryItemResponse,
@@ -27,6 +29,7 @@ import type {
   TeacherAssignmentStatsResponse,
   TeacherCustomRunRequest,
   TeacherCustomRunResponse,
+  TeacherRegisterRequest,
   TeacherReviewDecisionRequest,
   TeacherReviewDecisionResponse,
   TeacherReviewQueueResponse,
@@ -40,6 +43,26 @@ import { httpDelete, httpGet, httpPost, httpPostFormData, httpPut } from "@/api/
 /** 接口 1: POST /api/v1/auth/login */
 export function loginApi(payload: LoginRequest): Promise<TokenResponse> {
   return httpPost<TokenResponse, LoginRequest>("/api/v1/auth/login", payload);
+}
+
+/** 教师注册：POST /api/v1/auth/register/teacher */
+export function registerTeacherApi(
+  payload: TeacherRegisterRequest
+): Promise<TokenResponse> {
+  return httpPost<TokenResponse, TeacherRegisterRequest>(
+    "/api/v1/auth/register/teacher",
+    payload
+  );
+}
+
+/** 教师一键批量导入学生账号：POST /api/v1/teacher/students/import */
+export function batchImportStudentsApi(
+  payload: StudentBatchImportRequest
+): Promise<StudentBatchImportResponse> {
+  return httpPost<StudentBatchImportResponse, StudentBatchImportRequest>(
+    "/api/v1/teacher/students/import",
+    payload
+  );
 }
 
 /** 接口 2: GET /api/v1/auth/me */

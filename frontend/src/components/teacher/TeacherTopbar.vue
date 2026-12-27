@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { getTeacherReviewQueueApi } from "@/api/endpoints";
 import { useAuthStore } from "@/stores/auth";
+import StudentImportDialog from "@/components/teacher/StudentImportDialog.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -18,6 +19,7 @@ const props = withDefaults(
 const router = useRouter();
 const authStore = useAuthStore();
 const fetchedPendingCount = ref<number | null>(null);
+const importDialogOpen = ref<boolean>(false);
 
 const effectivePendingCount = computed<number | null>(() => {
   if (props.pendingCount !== null && props.pendingCount !== undefined) {
@@ -97,6 +99,14 @@ onMounted(() => {
     <div class="top-right">
       <slot name="actions" />
 
+      <button
+        type="button"
+        class="ec-btn ec-btn-sm"
+        @click="importDialogOpen = true"
+      >
+        一键导入学生
+      </button>
+
       <span v-if="authStore.user" class="teacher-chip">
         <strong>{{ authStore.user.display_name }}</strong> 老师
         <span class="teacher-id">（{{ authStore.user.username }}）</span>
@@ -106,6 +116,8 @@ onMounted(() => {
         退出登录
       </button>
     </div>
+
+    <StudentImportDialog v-model="importDialogOpen" />
   </header>
 </template>
 

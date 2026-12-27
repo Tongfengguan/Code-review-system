@@ -1,7 +1,12 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
-import type { LoginRequest, UserProfileResponse, UserRole } from "@/types/api";
-import { getMeApi, loginApi } from "@/api/endpoints";
+import type {
+  LoginRequest,
+  TeacherRegisterRequest,
+  UserProfileResponse,
+  UserRole,
+} from "@/types/api";
+import { getMeApi, loginApi, registerTeacherApi } from "@/api/endpoints";
 import { AUTH_TOKEN_STORAGE_KEY, AUTH_USER_STORAGE_KEY } from "@/api/http";
 
 function readInitialToken(): { token: string | null; remember: boolean } {
@@ -42,6 +47,7 @@ function readInitialUser(): UserProfileResponse | null {
           username: u["username"],
           display_name: u["display_name"],
           student_no: typeof u["student_no"] === "string" ? u["student_no"] : null,
+          phone: typeof u["phone"] === "string" ? u["phone"] : null,
           role: u["role"] as UserRole,
           created_at: typeof u["created_at"] === "string" ? u["created_at"] : null,
         };
@@ -108,6 +114,15 @@ export const useAuthStore = defineStore("auth", () => {
     return res.user;
   }
 
+  async function registerTeacher(
+    payload: TeacherRegisterRequest,
+    remember = true
+  ): Promise<UserProfileResponse> {
+    const res = await registerTeacherApi(payload);
+    persistSession(res.access_token, res.user, remember);
+    return res.user;
+  }
+
   async function restoreSession(): Promise<UserProfileResponse | null> {
     if (!token.value) {
       user.value = null;
@@ -150,6 +165,7 @@ export const useAuthStore = defineStore("auth", () => {
     isAuthenticated,
     role,
     login,
+    registerTeacher,
     restoreSession,
     clearSession,
     getHomePathForRole,

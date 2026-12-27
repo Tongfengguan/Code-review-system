@@ -489,3 +489,88 @@ async def test_teacher_custom_run_student_submission(
     )
     assert ok_expected.status_code == 200
     assert ok_expected.json()["matched_expected"] is True
+
+
+@pytest.mark.asyncio
+async def test_teacher_register_and_batch_import_students(
+    profile_api_env: dict[str, Any],
+) -> None:
+    client: AsyncClient = profile_api_env["client"]
+    s1_headers = profile_api_env["s1_headers"]
+
+    # 1. 教师使用教师号 + 手机号注册成功并自动签发 JWT
+    reg_resp = await client.post(
+        "/api/v1/auth/register/teacher",
+        json={
+            "teacher_no": "T2026999",
+            "phone": "13800138999",
+            "display_name": "刘老师",
+            "password": "TeacherPass123!",
+        },
+    )
+    assert reg_resp.status_code == 201
+    reg_body = reg_resp.json()
+    assert reg_body["user"]["username"] == "T2026999"
+    assert reg_body["user"]["phone"] == "13800138999"
+    assert reg_body["user"]["role"] == "teacher"
+    new_teacher_headers = {"Authorization": f"Bearer {reg_body['access_token']}"}
+
+    # 重复教师号或手机号注册均返回 409
+    dup_no = await client.post(
+        "/api/v1/auth/register/teacher",
+        json={
+            "teacher_no": "T2026999",
+            "phone": "13900139999",
+            "password": "TeacherPass123!",
+        },
+    )
+    assert dup_no.status_code == 409
+
+    dup_phone = await client.post(
+        "/api/v1/auth/register/teacher",
+        json={
+            "teacher_no": "T2026888",
+            "phone": "13800138999",
+            "password": "TeacherPass123!",
+        },
+    )
+    assert dup_phone.status_code == 409
+
+    # 2. 学生无权调用一键导入学生接口
+    stu_imp = await client.post(
+        "/api/v1/teacher/students/import",
+        headers=s1_headers,
+        json={"students": [{"student_no": "20260001"}]},
+    )
+    assert stu_imp.status_code == 403
+
+    # 3. 新注册教师一键批量导入学生账号（账号=学号，初始密码=学号）
+    imp_resp = await client.post(
+        "/api/v1/teacher/students/import",
+        headers=new_teacher_headers,
+        json={
+            "students": [
+                {"student_no": "20260001", "display_name": "孙同学"},
+                {"student_no": "20260002"},
+                {"student_no": "20260001"},  # 批内重复应跳过
+                {"student_no": "prof_stu_1"},  # 数据库中已存在应跳过
+                {"student_no": "x"},  # 格式非法
+            ]
+        },
+    )
+    assert imp_resp.status_code == 200
+    imp_data = imp_resp.json()
+    assert imp_data["created_count"] == 2
+    assert imp_data["skipped_count"] == 2
+    assert imp_data["invalid_count"] == 1
+    assert set(imp_data["created_student_nos"]) == {"20260001", "20260002"}
+
+    # 4. 验证导入的学生可用「学号 + 学号」直接登录
+    stu_login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "20260001", "password": "20260001"},
+    )
+    assert stu_login.status_code == 200
+    assert stu_login.json()["user"]["student_no"] == "20260001"
+    assert stu_login.json()["user"]["display_name"] == "孙同学"
+    assert stu_login.json()["user"]["role"] == "student"
