@@ -583,50 +583,44 @@ def _extract_static_flags(
     return True, False
 
 
+_SANDBOX_FAIL_REASON_MAP: dict[str, GateReasonCode] = {
+    "compile_error": "sandbox_compile_error",
+    "timeout": "sandbox_timeout",
+    "oom": "sandbox_oom",
+    "runtime_error": "sandbox_runtime_error",
+}
+
+
 def _extract_sandbox_metrics(
     tests_ev: SandboxRunResult | dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """将 SandboxRunResult 或字典归一化为确定性门控判定所需的客观测试指标。"""
     if tests_ev is None:
         return None
-    if isinstance(tests_ev, SandboxRunResult):
-        case_passed_flags = [bool(c.passed) for c in tests_ev.case_results]
-        return {
-            "ok": bool(tests_ev.ok),
-            "status": str(tests_ev.status),
-            "passed_count": int(tests_ev.passed_count),
-            "total_count": int(tests_ev.total_count),
-            "public_passed": int(tests_ev.public_passed),
-            "public_total": int(tests_ev.public_total),
-            "hidden_passed": int(tests_ev.hidden_passed),
-            "hidden_total": int(tests_ev.hidden_total),
-            "case_passed_flags": case_passed_flags,
-        }
-    if isinstance(tests_ev, dict):
-        raw_cases = tests_ev.get("case_results")
-        case_passed_flags = (
-            [bool(c.get("passed", False)) for c in raw_cases if isinstance(c, dict)]
-            if isinstance(raw_cases, list)
-            else []
-        )
-        pub_passed = int(tests_ev.get("public_passed", 0) or 0)
-        pub_total = int(tests_ev.get("public_total", 0) or 0)
-        hid_passed = int(tests_ev.get("hidden_passed", 0) or 0)
-        hid_total = int(tests_ev.get("hidden_total", 0) or 0)
-        total_count = int(tests_ev.get("total_count", pub_total + hid_total) or 0)
-        passed_count = int(tests_ev.get("passed_count", pub_passed + hid_passed) or 0)
-        return {
-            "ok": bool(tests_ev.get("ok", False)),
-            "status": str(tests_ev.get("status") or "runtime_error"),
-            "passed_count": passed_count,
-            "total_count": total_count,
-            "public_passed": pub_passed,
-            "public_total": pub_total,
-            "hidden_passed": hid_passed,
-            "hidden_total": hid_total,
-            "case_passed_flags": case_passed_flags,
-        }
-    return None
+    raw = tests_ev.model_dump() if isinstance(tests_ev, SandboxRunResult) else tests_ev
+    if not isinstance(raw, dict):
+        return None
+    raw_cases = raw.get("case_results")
+    case_passed_flags = (
+        [bool(c.get("passed", False)) for c in raw_cases if isinstance(c, dict)]
+        if isinstance(raw_cases, list)
+        else []
+    )
+    pub_passed = int(raw.get("public_passed", 0) or 0)
+    pub_total = int(raw.get("public_total", 0) or 0)
+    hid_passed = int(raw.get("hidden_passed", 0) or 0)
+    hid_total = int(raw.get("hidden_total", 0) or 0)
+    return {
+        "ok": bool(raw.get("ok", False)),
+        "status": str(raw.get("status") or "runtime_error"),
+        "passed_count": int(raw.get("passed_count", pub_passed + hid_passed) or 0),
+        "total_count": int(raw.get("total_count", pub_total + hid_total) or 0),
+        "public_passed": pub_passed,
+        "public_total": pub_total,
+        "hidden_passed": hid_passed,
+        "hidden_total": hid_total,
+        "case_passed_flags": case_passed_flags,
+    }
 
 
 def evaluate_ai_gate(
@@ -747,17 +741,7 @@ def evaluate_ai_gate(
         )
 
     if not all_tests_passed:
-        sb_status = sb["status"]
-        if sb_status == "compile_error":
-            rc: GateReasonCode = "sandbox_compile_error"
-        elif sb_status == "timeout":
-            rc = "sandbox_timeout"
-        elif sb_status == "oom":
-            rc = "sandbox_oom"
-        elif sb_status == "runtime_error":
-            rc = "sandbox_runtime_error"
-        else:
-            rc = "sandbox_tests_failed"
+        rc: GateReasonCode = _SANDBOX_FAIL_REASON_MAP.get(sb["status"], "sandbox_tests_failed")
         return _decision(
             det_passed=False,
             passed_gate=False,

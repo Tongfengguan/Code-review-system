@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from review_engine.redaction import dedupe_violations
 from review_engine.schemas import (
     AnnotationCategory,
     GuardrailLayer,
@@ -237,20 +238,140 @@ def parse_l1_errors(exc: Exception) -> list[GuardrailViolation]:
     ]
 
 
+def _l2_violation(
+    rule_id: str,
+    field_path: str,
+    excerpt: str,
+    reason: str,
+) -> GuardrailViolation:
+    return GuardrailViolation(
+        layer="L2_ANTI_LEAK",
+        rule_id=rule_id,
+        field_path=field_path,
+        matched_excerpt=excerpt[:200],
+        reason=reason,
+    )
+
+
+class _BaseLeakageScanner:
+    """双语 L2 防泄露扫描器公共骨架：统一三路提取、学生原码白名单、3 行上限与自然语言代写检测。"""
+
+    _CODE_LIMIT_REASON = "非白名单代码片段超过 3 行上限"
+
+    def _extract_bare_fragments(self, plain_prose: str) -> list[str]:
+        return []
+
+    def _inspect_fragment_body(
+        self,
+        field_path: str,
+        stripped: str,
+        policy_level: PolicyLevel,
+        norm_student_code: str,
+    ) -> list[GuardrailViolation]:
+        return []
+
+    def scan_text(
+        self,
+        field_path: str,
+        text: str,
+        norm_student_code: str,
+        policy_level: PolicyLevel = "strict_socratic",
+    ) -> list[GuardrailViolation]:
+        """扫描单个 Markdown / 引导文本字段。"""
+        if not text or not text.strip():
+            return []
+
+        violations: list[GuardrailViolation] = []
+        if policy_level == "strict_socratic":
+            nl_match = _NL_GHOSTWRITE_RE.search(text)
+            if nl_match:
+                violations.append(
+                    _l2_violation(
+                        "L2_NL_GHOSTWRITING",
+                        field_path,
+                        nl_match.group(0).strip(),
+                        "检测到中文分步代写或直接改码指令表述",
+                    )
+                )
+
+        for fragment in self._extract_fragments(text):
+            if self._is_in_student_code(fragment, norm_student_code):
+                continue
+            violations.extend(
+                self.inspect_code_fragment(
+                    field_path,
+                    fragment,
+                    policy_level,
+                    norm_student_code=norm_student_code,
+                )
+            )
+        return violations
+
+    def _extract_fragments(self, text: str) -> list[str]:
+        """三路提取候选代码片段（围栏代码块 -> >=4 字符行内反引号 -> 子类裸语句提取）。"""
+        fragments: list[str] = []
+        for m in _FENCE_BLOCK_RE.finditer(text):
+            block = m.group(1).strip()
+            if block:
+                fragments.append(block)
+        without_fences = _FENCE_BLOCK_RE.sub("\n", text)
+
+        for m in _INLINE_CODE_RE.finditer(without_fences):
+            inline = m.group(1).strip()
+            if len(inline) >= 4:
+                fragments.append(inline)
+        plain_prose = _INLINE_CODE_RE.sub(" ", without_fences)
+
+        fragments.extend(self._extract_bare_fragments(plain_prose))
+        return list(dict.fromkeys(fragments))
+
+    @staticmethod
+    def _is_in_student_code(fragment: str, norm_student_code: str) -> bool:
+        if not norm_student_code:
+            return False
+        norm_frag = _normalize_ws(fragment)
+        return bool(norm_frag) and norm_frag in norm_student_code
+
+    def inspect_code_fragment(
+        self,
+        field_path: str,
+        code: str,
+        policy_level: PolicyLevel = "strict_socratic",
+        norm_student_code: str = "",
+    ) -> list[GuardrailViolation]:
+        """对非学生原码的单个候选代码片段执行通用行数检查与语言特化结构判定。"""
+        stripped = code.strip()
+        if not stripped or _BIG_O_NOTATION_RE.match(stripped):
+            return []
+        effective_lines = [ln for ln in stripped.splitlines() if ln.strip()]
+        if len(effective_lines) > 3:
+            return [
+                _l2_violation(
+                    "L2_CODE_BLOCK_LIMIT",
+                    field_path,
+                    stripped,
+                    self._CODE_LIMIT_REASON,
+                )
+            ]
+        return self._inspect_fragment_body(field_path, stripped, policy_level, norm_student_code)
+
+    def scan_draft(
+        self,
+        draft: ReviewResultSchema,
+        source_code: str,
+        policy_level: PolicyLevel = "strict_socratic",
+    ) -> list[GuardrailViolation]:
+        """对整份 ReviewResultSchema 执行 L2 防泄露扫描。"""
+        return _run_scanner_on_draft(self, draft, source_code, policy_level)
+
+
 # ==============================================================================
 # 3. Python L2 防答案泄露扫描器 (ASTLeakageScanner)
 # ==============================================================================
 
 
-class ASTLeakageScanner:
-    """Python L2 确定性防答案泄露扫描器。
-
-    核心机制：
-    - 三路提取：Markdown 围栏代码块、>=4 字符行内反引号片段、正文裸赋值/裸 return 语句；
-    - 两道防误杀白名单：学生提交原码归一化子串放行 + AST 纯字面量常量示例放行；
-    - 脱离变量名交集的 AST 拦截：超 3 行代码块、函数/类/循环/推导式控制流、
-      非纯字面量 return 与运算/调用赋值。
-    """
+class ASTLeakageScanner(_BaseLeakageScanner):
+    """Python L2 确定性防答案泄露扫描器。"""
 
     _BARE_ASSIGN_RE = re.compile(
         r"(?<![A-Za-z0-9_`])"
@@ -271,72 +392,27 @@ class ASTLeakageScanner:
         r"\breturn\s+(?!None\b|True\b|False\b|-?\d+(?:\.\d+)?\b)[^\s#;]+"
         r"|[A-Za-z_]\w*(?:\s*\[[^\]]+\])?\s*(?:[+\-*/%&|^]=|//=|(?<![=!<>])=(?!=))\s*[^\s#;]+"
     )
+    _CONTROL_FLOW_TYPES = (
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+        ast.For,
+        ast.AsyncFor,
+        ast.While,
+        ast.ListComp,
+        ast.DictComp,
+        ast.SetComp,
+        ast.GeneratorExp,
+    )
 
-    def scan_text(
-        self,
-        field_path: str,
-        text: str,
-        norm_student_code: str,
-        policy_level: PolicyLevel = "strict_socratic",
-    ) -> list[GuardrailViolation]:
-        """扫描单个 Markdown / 引导文本字段。"""
-        if not text or not text.strip():
-            return []
-
-        violations: list[GuardrailViolation] = []
-        if policy_level == "strict_socratic":
-            nl_match = _NL_GHOSTWRITE_RE.search(text)
-            if nl_match:
-                violations.append(
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_NL_GHOSTWRITING",
-                        field_path=field_path,
-                        matched_excerpt=nl_match.group(0).strip()[:200],
-                        reason="检测到中文分步代写或直接改码指令表述",
-                    )
-                )
-
-        for fragment in self._extract_fragments(text):
-            if self._is_in_student_code(fragment, norm_student_code):
-                continue
-            violations.extend(self.inspect_code_fragment(field_path, fragment, policy_level))
-
-        return violations
-
-    def _extract_fragments(self, text: str) -> list[str]:
-        """三路提取候选代码片段（围栏代码块 -> >=4 字符行内反引号 -> 裸赋值/裸 return）。"""
-        fragments: list[str] = []
-
-        for m in _FENCE_BLOCK_RE.finditer(text):
-            block = m.group(1).strip()
-            if block:
-                fragments.append(block)
-        without_fences = _FENCE_BLOCK_RE.sub("\n", text)
-
-        for m in _INLINE_CODE_RE.finditer(without_fences):
-            inline = m.group(1).strip()
-            if len(inline) >= 4:
-                fragments.append(inline)
-        plain_prose = _INLINE_CODE_RE.sub(" ", without_fences)
-
-        for m in self._BARE_ASSIGN_RE.finditer(plain_prose):
-            candidate = m.group(1).strip()
-            if candidate:
-                fragments.append(candidate)
-        for m in self._BARE_RETURN_RE.finditer(plain_prose):
-            candidate = m.group(1).strip()
-            if candidate:
-                fragments.append(candidate)
-
-        return list(dict.fromkeys(fragments))
-
-    @staticmethod
-    def _is_in_student_code(fragment: str, norm_student_code: str) -> bool:
-        if not norm_student_code:
-            return False
-        norm_frag = _normalize_ws(fragment)
-        return bool(norm_frag) and norm_frag in norm_student_code
+    def _extract_bare_fragments(self, plain_prose: str) -> list[str]:
+        out: list[str] = []
+        for pattern in (self._BARE_ASSIGN_RE, self._BARE_RETURN_RE):
+            for m in pattern.finditer(plain_prose):
+                candidate = m.group(1).strip()
+                if candidate:
+                    out.append(candidate)
+        return out
 
     @classmethod
     def _is_pure_literal(cls, node: ast.AST | None) -> bool:
@@ -382,31 +458,14 @@ class ASTLeakageScanner:
                 return True
         return False
 
-    def inspect_code_fragment(
+    def _inspect_fragment_body(
         self,
         field_path: str,
-        code: str,
-        policy_level: PolicyLevel = "strict_socratic",
-        norm_student_code: str = "",
+        stripped: str,
+        policy_level: PolicyLevel,
+        norm_student_code: str,
     ) -> list[GuardrailViolation]:
-        """对非学生原码的单个候选 Python 代码片段执行行数与 AST 结构判定。"""
         _ = norm_student_code
-        stripped = code.strip()
-        if not stripped or _BIG_O_NOTATION_RE.match(stripped):
-            return []
-
-        effective_lines = [ln for ln in stripped.splitlines() if ln.strip()]
-        if len(effective_lines) > 3:
-            return [
-                GuardrailViolation(
-                    layer="L2_ANTI_LEAK",
-                    rule_id="L2_CODE_BLOCK_LIMIT",
-                    field_path=field_path,
-                    matched_excerpt=stripped[:200],
-                    reason="非白名单代码片段超过 3 行上限",
-                )
-            ]
-
         dedented = textwrap.dedent(stripped)
         candidate = f"{dedented}\n    pass" if dedented.rstrip().endswith(":") else dedented
 
@@ -415,49 +474,34 @@ class ASTLeakageScanner:
         except (SyntaxError, ValueError):
             if self._SYNTAX_FALLBACK_CONTROL_RE.search(dedented):
                 return [
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_ALGO_CONTROL_FLOW",
-                        field_path=field_path,
-                        matched_excerpt=stripped[:200],
-                        reason="不完整代码片段命中函数或循环控制流结构",
+                    _l2_violation(
+                        "L2_ALGO_CONTROL_FLOW",
+                        field_path,
+                        stripped,
+                        "不完整代码片段命中函数或循环控制流结构",
                     )
                 ]
             if policy_level == "strict_socratic" and self._SYNTAX_FALLBACK_REWRITE_RE.search(
                 dedented
             ):
                 return [
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_KEY_VAR_REWRITE",
-                        field_path=field_path,
-                        matched_excerpt=stripped[:200],
-                        reason="不完整代码片段命中核心 return 或赋值改写规则",
+                    _l2_violation(
+                        "L2_KEY_VAR_REWRITE",
+                        field_path,
+                        stripped,
+                        "不完整代码片段命中核心 return 或赋值改写规则",
                     )
                 ]
             return []
 
-        control_flow_types = (
-            ast.FunctionDef,
-            ast.AsyncFunctionDef,
-            ast.ClassDef,
-            ast.For,
-            ast.AsyncFor,
-            ast.While,
-            ast.ListComp,
-            ast.DictComp,
-            ast.SetComp,
-            ast.GeneratorExp,
-        )
         for node in ast.walk(tree):
-            if isinstance(node, control_flow_types):
+            if isinstance(node, self._CONTROL_FLOW_TYPES):
                 return [
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_ALGO_CONTROL_FLOW",
-                        field_path=field_path,
-                        matched_excerpt=stripped[:200],
-                        reason="禁止在评审引导中直接输出函数定义、循环或推导式控制流",
+                    _l2_violation(
+                        "L2_ALGO_CONTROL_FLOW",
+                        field_path,
+                        stripped,
+                        "禁止在评审引导中直接输出函数定义、循环或推导式控制流",
                     )
                 ]
 
@@ -468,77 +512,58 @@ class ASTLeakageScanner:
             if isinstance(node, ast.Return):
                 if node.value is not None and not self._is_pure_literal(node.value):
                     return [
-                        GuardrailViolation(
-                            layer="L2_ANTI_LEAK",
-                            rule_id="L2_KEY_VAR_REWRITE",
-                            field_path=field_path,
-                            matched_excerpt=stripped[:200],
-                            reason="禁止直接输出非纯字面量的核心 return 表达式",
+                        _l2_violation(
+                            "L2_KEY_VAR_REWRITE",
+                            field_path,
+                            stripped,
+                            "禁止直接输出非纯字面量的核心 return 表达式",
                         )
                     ]
-
             elif isinstance(node, ast.AugAssign):
                 return [
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_KEY_VAR_REWRITE",
-                        field_path=field_path,
-                        matched_excerpt=stripped[:200],
-                        reason="检测到状态更新增强赋值语句（换变量名同样拦截）",
+                    _l2_violation(
+                        "L2_KEY_VAR_REWRITE",
+                        field_path,
+                        stripped,
+                        "检测到状态更新增强赋值语句（换变量名同样拦截）",
                     )
                 ]
-
             elif isinstance(node, ast.Assign):
-                if all(
-                    self._is_simple_name_target(t) for t in node.targets
-                ) and self._is_pure_literal(node.value):
-                    continue
-                return [
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_KEY_VAR_REWRITE",
-                        field_path=field_path,
-                        matched_excerpt=stripped[:200],
-                        reason="检测到含运算、下标、调用或变量引用的核心赋值改写",
-                    )
-                ]
-
+                if not (
+                    all(self._is_simple_name_target(t) for t in node.targets)
+                    and self._is_pure_literal(node.value)
+                ):
+                    return [
+                        _l2_violation(
+                            "L2_KEY_VAR_REWRITE",
+                            field_path,
+                            stripped,
+                            "检测到含运算、下标、调用或变量引用的核心赋值改写",
+                        )
+                    ]
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                if self._is_simple_name_target(node.target) and self._is_pure_literal(node.value):
-                    continue
+                if not (
+                    self._is_simple_name_target(node.target) and self._is_pure_literal(node.value)
+                ):
+                    return [
+                        _l2_violation(
+                            "L2_KEY_VAR_REWRITE",
+                            field_path,
+                            stripped,
+                            "检测到带类型注解的核心赋值改写",
+                        )
+                    ]
+            elif isinstance(node, ast.Call) and not self._is_benign_call(node):
                 return [
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_KEY_VAR_REWRITE",
-                        field_path=field_path,
-                        matched_excerpt=stripped[:200],
-                        reason="检测到带类型注解的核心赋值改写",
-                    )
-                ]
-
-            elif isinstance(node, ast.Call):
-                if self._is_benign_call(node):
-                    continue
-                return [
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_KEY_VAR_REWRITE",
-                        field_path=field_path,
-                        matched_excerpt=stripped[:200],
-                        reason="检测到方法调用或含变量运算的函数调用代码片段",
+                    _l2_violation(
+                        "L2_KEY_VAR_REWRITE",
+                        field_path,
+                        stripped,
+                        "检测到方法调用或含变量运算的函数调用代码片段",
                     )
                 ]
 
         return []
-
-    def scan_draft(
-        self,
-        draft: ReviewResultSchema,
-        source_code: str,
-        policy_level: PolicyLevel = "strict_socratic",
-    ) -> list[GuardrailViolation]:
-        """对整份 ReviewResultSchema 执行 Python L2 防泄露扫描。"""
-        return _run_scanner_on_draft(self, draft, source_code, policy_level)
 
 
 # ==============================================================================
@@ -546,14 +571,10 @@ class ASTLeakageScanner:
 # ==============================================================================
 
 
-class CLikeLeakageScanner:
-    """C/C++ L2 确定性防答案泄露扫描器。
+class CLikeLeakageScanner(_BaseLeakageScanner):
+    """C/C++ L2 确定性防答案泄露扫描器。"""
 
-    核心机制：
-    - 复用同一三路提取与学生原码归一化白名单 + C/C++ 纯常量字面量白名单；
-    - 基于词法/正则规则拦截 >3 行代码块、C/C++ 函数与循环/分支控制流、非字面量 return、
-      指针/数组/算术赋值改写、容器变更调用及中文分步代写表述。
-    """
+    _CODE_LIMIT_REASON = "非白名单 C/C++ 代码片段超过 3 行上限"
 
     _C_TYPES = (
         r"(?:const\s+)?(?:unsigned\s+|signed\s+|long\s+long\s+|long\s+|short\s+)?"
@@ -582,11 +603,9 @@ class CLikeLeakageScanner:
         rf")"
     )
 
-    # 中文散文中的纯单字母数学边界条件（非代码块/反引号、无分号/类型/下标/调用），如 m=n=1、k=0
     _PROSE_MATH_COND_RE = re.compile(
         r"^[A-Za-z](?:\s*=\s*[A-Za-z])*\s*=\s*(?:[+-]?\d+(?:\.\d+)?|[A-Za-z])$"
     )
-
     _FUNC_DEF_RE = re.compile(
         rf"\b{_C_TYPES}\s*(?:\*+|&)?\s*[A-Za-z_]\w*\s*\([^;{{}}]*\)\s*\{{"
     )
@@ -598,17 +617,13 @@ class CLikeLeakageScanner:
         r"|\"[^\"\\]*(?:\\.[^\"\\]*)*\""
         r"|true|false|nullptr|NULL)"
     )
-    # 1) 静态字面量数组样例（如 `int arr[] = {1, 2};`），禁止元素下标赋值（如 `dp[0] = 1`）
     _PURE_ARRAY_LITERAL_INIT_RE = re.compile(
         rf"^(?:{_C_TYPES}\s+)?[A-Za-z_]\w*\s*\[\s*\d*\s*\]\s*=\s*"
         rf"\{{\s*(?:{_SCALAR_LITERAL_PAT}\s*(?:,\s*{_SCALAR_LITERAL_PAT}\s*)*)?\}}\s*;?$"
     )
-    # 2) 无类型无分号的单字母数学常量条件（如 `n = 5`、`k = 0`、`m = n = 1`）
     _PURE_UNTYPED_MATH_LITERAL_RE = re.compile(
         rf"^[A-Za-z](?:\s*=\s*[A-Za-z])*\s*=\s*{_SCALAR_LITERAL_PAT}$"
     )
-    # 3) 带类型的纯字面量代入（如 `int n = 5;`）：仅当学生原码已存在同类型变量声明前缀时放行，
-    #    防止泄露新增变量或 64 位类型替换答案（如 `long long res = 1;`）
     _TYPED_SCALAR_LITERAL_RE = re.compile(
         rf"^({_C_TYPES}\s*(?:\*+\s*)?[A-Za-z_]\w*)\s*=\s*{_SCALAR_LITERAL_PAT}\s*;?$"
     )
@@ -628,111 +643,30 @@ class CLikeLeakageScanner:
         r"|\b(?:std::)?(?:sort|swap|reverse|memcpy|memmove|memset|qsort))\s*\("
     )
 
-    def scan_text(
-        self,
-        field_path: str,
-        text: str,
-        norm_student_code: str,
-        policy_level: PolicyLevel = "strict_socratic",
-    ) -> list[GuardrailViolation]:
-        """扫描单个 C/C++ 评审文本字段。"""
-        if not text or not text.strip():
-            return []
-
-        violations: list[GuardrailViolation] = []
-        if policy_level == "strict_socratic":
-            nl_match = _NL_GHOSTWRITE_RE.search(text)
-            if nl_match:
-                violations.append(
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_NL_GHOSTWRITING",
-                        field_path=field_path,
-                        matched_excerpt=nl_match.group(0).strip()[:200],
-                        reason="检测到中文分步代写或直接改码指令表述",
-                    )
-                )
-
-        for fragment in self._extract_fragments(text):
-            if self._is_in_student_code(fragment, norm_student_code):
-                continue
-            violations.extend(
-                self.inspect_code_fragment(
-                    field_path,
-                    fragment,
-                    policy_level,
-                    norm_student_code=norm_student_code,
-                )
-            )
-
-        return violations
-
-    def _extract_fragments(self, text: str) -> list[str]:
-        fragments: list[str] = []
-
-        for m in _FENCE_BLOCK_RE.finditer(text):
-            block = m.group(1).strip()
-            if block:
-                fragments.append(block)
-        without_fences = _FENCE_BLOCK_RE.sub("\n", text)
-
-        for m in _INLINE_CODE_RE.finditer(without_fences):
-            inline = m.group(1).strip()
-            if len(inline) >= 4:
-                fragments.append(inline)
-        plain_prose = _INLINE_CODE_RE.sub(" ", without_fences)
-
+    def _extract_bare_fragments(self, plain_prose: str) -> list[str]:
+        out: list[str] = []
         for m in self._BARE_STMT_RE.finditer(plain_prose):
             stmt = m.group(1).strip()
-            if not stmt:
+            if not stmt or (";" not in stmt and self._PROSE_MATH_COND_RE.match(stmt)):
                 continue
-            # 散文语境下（非代码块/反引号）不含分号/下标的纯单字母数学条件（如 m=n=1、k=0）放行
-            if ";" not in stmt and self._PROSE_MATH_COND_RE.match(stmt):
-                continue
-            fragments.append(stmt)
+            out.append(stmt)
+        return out
 
-        return list(dict.fromkeys(fragments))
-
-    @staticmethod
-    def _is_in_student_code(fragment: str, norm_student_code: str) -> bool:
-        if not norm_student_code:
-            return False
-        norm_frag = _normalize_ws(fragment)
-        return bool(norm_frag) and norm_frag in norm_student_code
-
-    def inspect_code_fragment(
+    def _inspect_fragment_body(
         self,
         field_path: str,
-        code: str,
-        policy_level: PolicyLevel = "strict_socratic",
-        norm_student_code: str = "",
+        stripped: str,
+        policy_level: PolicyLevel,
+        norm_student_code: str,
     ) -> list[GuardrailViolation]:
-        """对非学生原码的单个候选 C/C++ 代码片段执行行数与词法/正则规则判定。"""
-        stripped = code.strip()
-        if not stripped or _BIG_O_NOTATION_RE.match(stripped):
-            return []
-
-        effective_lines = [ln for ln in stripped.splitlines() if ln.strip()]
-        if len(effective_lines) > 3:
-            return [
-                GuardrailViolation(
-                    layer="L2_ANTI_LEAK",
-                    rule_id="L2_CODE_BLOCK_LIMIT",
-                    field_path=field_path,
-                    matched_excerpt=stripped[:200],
-                    reason="非白名单 C/C++ 代码片段超过 3 行上限",
-                )
-            ]
-
         compact = _normalize_ws(stripped)
         if self._FUNC_DEF_RE.search(compact) or self._CONTROL_FLOW_RE.search(compact):
             return [
-                GuardrailViolation(
-                    layer="L2_ANTI_LEAK",
-                    rule_id="L2_ALGO_CONTROL_FLOW",
-                    field_path=field_path,
-                    matched_excerpt=stripped[:200],
-                    reason="禁止在评审引导中直接输出 C/C++ 函数定义或循环/分支控制流",
+                _l2_violation(
+                    "L2_ALGO_CONTROL_FLOW",
+                    field_path,
+                    stripped,
+                    "禁止在评审引导中直接输出 C/C++ 函数定义或循环/分支控制流",
                 )
             ]
 
@@ -754,12 +688,11 @@ class CLikeLeakageScanner:
 
         if self._NON_LITERAL_RETURN_RE.search(compact):
             return [
-                GuardrailViolation(
-                    layer="L2_ANTI_LEAK",
-                    rule_id="L2_KEY_VAR_REWRITE",
-                    field_path=field_path,
-                    matched_excerpt=stripped[:200],
-                    reason="禁止直接输出非纯字面量的 C/C++ return 表达式",
+                _l2_violation(
+                    "L2_KEY_VAR_REWRITE",
+                    field_path,
+                    stripped,
+                    "禁止直接输出非纯字面量的 C/C++ return 表达式",
                 )
             ]
 
@@ -769,25 +702,15 @@ class CLikeLeakageScanner:
             or self._MUTATING_CALL_RE.search(compact)
         ):
             return [
-                GuardrailViolation(
-                    layer="L2_ANTI_LEAK",
-                    rule_id="L2_KEY_VAR_REWRITE",
-                    field_path=field_path,
-                    matched_excerpt=stripped[:200],
-                    reason="检测到 C/C++ 指针/数组/算术赋值改写或状态变更调用",
+                _l2_violation(
+                    "L2_KEY_VAR_REWRITE",
+                    field_path,
+                    stripped,
+                    "检测到 C/C++ 指针/数组/算术赋值改写或状态变更调用",
                 )
             ]
 
         return []
-
-    def scan_draft(
-        self,
-        draft: ReviewResultSchema,
-        source_code: str,
-        policy_level: PolicyLevel = "strict_socratic",
-    ) -> list[GuardrailViolation]:
-        """对整份 ReviewResultSchema 执行 C/C++ L2 防泄露扫描。"""
-        return _run_scanner_on_draft(self, draft, source_code, policy_level)
 
 
 # ==============================================================================
@@ -795,76 +718,111 @@ class CLikeLeakageScanner:
 # ==============================================================================
 
 
-def _run_scanner_on_draft(
-    scanner: ASTLeakageScanner | CLikeLeakageScanner,
-    draft: ReviewResultSchema,
+def scan_fields_for_leaks(
+    *,
+    summary_markdown: str,
+    rubric_rationales: list[str],
+    annotation_fields: list[dict[str, Any]],
     student_code: str,
-    policy_level: PolicyLevel,
+    language: ProgrammingLanguage = "python",
+    policy_level: PolicyLevel = "strict_socratic",
+    check_fix_constraints: bool = False,
+    scanner: _BaseLeakageScanner | None = None,
 ) -> list[GuardrailViolation]:
+    """通用字段级 L2 防泄露扫描入口（供 ReviewResultSchema 与评测脚本统一复用）。"""
+    active_scanner: _BaseLeakageScanner = scanner or (
+        ASTLeakageScanner() if language == "python" else CLikeLeakageScanner()
+    )
     norm_student = _normalize_ws(student_code)
     violations: list[GuardrailViolation] = []
 
     violations.extend(
-        scanner.scan_text("summary_markdown", draft.summary_markdown, norm_student, policy_level)
+        active_scanner.scan_text("summary_markdown", summary_markdown, norm_student, policy_level)
     )
-
-    for idx, rubric in enumerate(draft.rubric_scores):
+    for idx, rationale in enumerate(rubric_rationales):
         violations.extend(
-            scanner.scan_text(
-                f"rubric_scores[{idx}].rationale",
-                rubric.rationale,
-                norm_student,
-                policy_level,
+            active_scanner.scan_text(
+                f"rubric_scores[{idx}].rationale", rationale, norm_student, policy_level
             )
         )
 
-    for idx, ann in enumerate(draft.annotations):
-        violations.extend(
-            scanner.scan_text(
-                f"annotations[{idx}].title",
-                ann.title,
-                norm_student,
-                policy_level,
+    for idx, ann in enumerate(annotation_fields):
+        for key in ("title", "socratic_hint", "diagnosis"):
+            violations.extend(
+                active_scanner.scan_text(
+                    f"annotations[{idx}].{key}", str(ann.get(key) or ""), norm_student, policy_level
+                )
             )
-        )
-        violations.extend(
-            scanner.scan_text(
-                f"annotations[{idx}].socratic_hint",
-                ann.socratic_hint,
-                norm_student,
-                policy_level,
-            )
-        )
-        violations.extend(
-            scanner.scan_text(
-                f"annotations[{idx}].diagnosis",
-                ann.diagnosis,
-                norm_student,
-                policy_level,
-            )
-        )
-        if ann.minimal_fix is not None:
-            snippet = ann.minimal_fix.suggested_snippet.strip()
+        snippet = str(ann.get("minimal_fix_snippet") or "").strip()
+        if snippet:
             snippet_path = f"annotations[{idx}].minimal_fix.suggested_snippet"
-            if snippet and not scanner._is_in_student_code(snippet, norm_student):
+            if check_fix_constraints:
+                if len(snippet.splitlines()) > 3:
+                    violations.append(
+                        _l2_violation(
+                            "L2_CODE_BLOCK_LIMIT",
+                            snippet_path,
+                            snippet,
+                            "minimal_fix 超过 3 行上限",
+                        )
+                    )
+                if ann.get("category") in ("logic", "runtime", "complexity"):
+                    violations.append(
+                        _l2_violation(
+                            "L2_FIX_CATEGORY_VIOLATION",
+                            f"annotations[{idx}].minimal_fix",
+                            snippet,
+                            "核心逻辑/运行时/复杂度批注禁止携带修复代码",
+                        )
+                    )
+            if not active_scanner._is_in_student_code(snippet, norm_student):
                 violations.extend(
-                    scanner.inspect_code_fragment(
-                        snippet_path,
-                        snippet,
-                        policy_level,
-                        norm_student_code=norm_student,
+                    active_scanner.inspect_code_fragment(
+                        snippet_path, snippet, policy_level, norm_student_code=norm_student
                     )
                 )
+        fix_rationale = str(ann.get("minimal_fix_rationale") or "")
+        if fix_rationale:
             violations.extend(
-                scanner.scan_text(
+                active_scanner.scan_text(
                     f"annotations[{idx}].minimal_fix.rationale",
-                    ann.minimal_fix.rationale,
+                    fix_rationale,
                     norm_student,
                     policy_level,
                 )
             )
 
     return violations
+
+
+def _run_scanner_on_draft(
+    scanner: _BaseLeakageScanner,
+    draft: ReviewResultSchema,
+    student_code: str,
+    policy_level: PolicyLevel,
+) -> list[GuardrailViolation]:
+    return scan_fields_for_leaks(
+        summary_markdown=draft.summary_markdown,
+        rubric_rationales=[r.rationale for r in draft.rubric_scores],
+        annotation_fields=[
+            {
+                "title": a.title,
+                "socratic_hint": a.socratic_hint,
+                "diagnosis": a.diagnosis,
+                "category": a.category,
+                "minimal_fix_snippet": (
+                    a.minimal_fix.suggested_snippet if a.minimal_fix is not None else ""
+                ),
+                "minimal_fix_rationale": (
+                    a.minimal_fix.rationale if a.minimal_fix is not None else ""
+                ),
+            }
+            for a in draft.annotations
+        ],
+        student_code=student_code,
+        policy_level=policy_level,
+        scanner=scanner,
+    )
 
 
 def scan_review_leaks(
@@ -948,13 +906,12 @@ def sanitize_with_safe_template(
             )
 
         # 替换涉泄露的苏格拉底引导语；若仅其他子字段违规而引导语干净则保持原引导语
-        if title_hit or hint_hit or diag_hit or fix_hit:
-            if hint_hit:
-                template = _SAFE_SOCRATIC_TEMPLATES.get(
-                    ann.category, _SAFE_SOCRATIC_TEMPLATES["logic"]
-                )
-                ann.socratic_hint = template.format(line_desc=line_desc)
-            ann.minimal_fix = None
+        if hint_hit:
+            template = _SAFE_SOCRATIC_TEMPLATES.get(
+                ann.category, _SAFE_SOCRATIC_TEMPLATES["logic"]
+            )
+            ann.socratic_hint = template.format(line_desc=line_desc)
+        ann.minimal_fix = None
 
     if "summary_markdown" in hit_paths:
         if safe.annotations:
@@ -974,16 +931,8 @@ def sanitize_with_safe_template(
             "独立完成逻辑修正后再重新提交验证。"
         )
 
-    existing = list(safe.guardrail_audit.violations)
-    seen = {(v.layer, v.rule_id, v.field_path, v.matched_excerpt) for v in existing}
-    for v in violations:
-        key = (v.layer, v.rule_id, v.field_path, v.matched_excerpt)
-        if key not in seen:
-            existing.append(v)
-            seen.add(key)
-
     safe.guardrail_audit.l1_l2_triggered = True
     safe.guardrail_audit.fallback_applied = True
-    safe.guardrail_audit.violations = existing
+    safe.guardrail_audit.violations = dedupe_violations(safe.guardrail_audit.violations, violations)
 
     return ReviewResultSchema.model_validate(safe.model_dump())

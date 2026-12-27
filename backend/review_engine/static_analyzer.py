@@ -22,17 +22,19 @@ import importlib.util
 import json
 import re
 import sys
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from docker.errors import DockerException
 
+from review_engine.redaction import normalize_newlines as _normalize_newlines
 from review_engine.sandbox_runner import (
     SANDBOX_INFRA_ERROR_MSG,
     SandboxRuntimeConfig,
     get_sandbox_config,
     run_command_on_source_in_sandbox,
-    validate_safe_filename,
 )
+from review_engine.sandbox_runner import resolve_language_filename as _resolve_filename
 from review_engine.schemas import (
     MAX_SOURCE_BYTES,
     DetectedFunctionSignature,
@@ -126,40 +128,12 @@ _CLIKE_DECISION_RE = re.compile(r"\b(?:if|for|while|case|catch)\b|&&|\|\||\?")
 _CLIKE_LOOP_TOKEN_RE = re.compile(r"\b(?:for|while)\b|\{|\}")
 
 
-def _normalize_newlines(text: str) -> str:
-    """将 Windows CRLF / CR 统一归一化为 LF (\n)。"""
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
 def _default_source_tag(
     language: ProgrammingLanguage,
 ) -> Literal["ast", "gcc", "g++"]:
     if language == "python":
         return "ast"
-    if language == "c":
-        return "gcc"
-    return "g++"
-
-
-def _resolve_filename(filename: str | None, language: ProgrammingLanguage) -> str:
-    """校验文件名路径穿越风险并确保扩展名与目标语言编译器兼容。"""
-    if filename is not None and filename.strip():
-        safe = validate_safe_filename(filename)
-    else:
-        safe = (
-            "solution.py"
-            if language == "python"
-            else ("main.c" if language == "c" else "main.cpp")
-        )
-
-    lower = safe.lower()
-    if language == "python" and not lower.endswith(".py"):
-        return "solution.py"
-    if language == "c" and not lower.endswith(".c"):
-        return "main.c"
-    if language == "cpp" and not lower.endswith((".cpp", ".cc", ".cxx")):
-        return "main.cpp"
-    return safe
+    return "gcc" if language == "c" else "g++"
 
 
 def _normalize_entry_signature(
@@ -195,37 +169,17 @@ def _collect_issue_lines(issues: list[StaticIssue], total_lines: int) -> list[in
     return sorted(lines)
 
 
+@dataclass(slots=True)
 class _PythonFuncMeta:
     """内部辅助结构：保存顶层函数的参数细节以执行精确入口签名门控比对。"""
 
-    __slots__ = (
-        "signature",
-        "pos_required",
-        "kw_required",
-        "pos_total",
-        "declared_total",
-        "has_vararg",
-        "has_kwarg",
-    )
-
-    def __init__(
-        self,
-        signature: DetectedFunctionSignature,
-        *,
-        pos_required: int,
-        kw_required: int,
-        pos_total: int,
-        declared_total: int,
-        has_vararg: bool,
-        has_kwarg: bool,
-    ) -> None:
-        self.signature = signature
-        self.pos_required = pos_required
-        self.kw_required = kw_required
-        self.pos_total = pos_total
-        self.declared_total = declared_total
-        self.has_vararg = has_vararg
-        self.has_kwarg = has_kwarg
+    signature: DetectedFunctionSignature
+    pos_required: int
+    kw_required: int
+    pos_total: int
+    declared_total: int
+    has_vararg: bool
+    has_kwarg: bool
 
 
 def _extract_python_top_level_functions(
@@ -871,32 +825,9 @@ async def _analyze_clike_static(
             sandbox_config=sandbox_config,
         )
     except (DockerException, OSError):
-        infra_issue = StaticIssue(
-            source=compiler,
-            code="sandbox_infra_error",
-            severity="warning",
-            line=1,
-            col=1,
-            message=SANDBOX_INFRA_ERROR_MSG,
-        )
-        all_infra_issues = [infra_issue, *security_issues]
-        return StaticAnalysisResult(
-            language=language,
-            syntax_valid=True,
-            infra_error=True,
-            signature_mismatch=False,
-            signature_error=None,
-            file_size_bytes=file_size_bytes,
-            total_lines=total_lines,
-            cyclomatic_complexity=complexity,
-            max_loop_depth=max_loop_depth,
-            signatures=[],
-            risky_calls=risky_calls,
-            issues=all_infra_issues,
-            issue_lines=_collect_issue_lines(all_infra_issues, total_lines),
-        )
+        exec_res = None
 
-    if exec_res.infra_error:
+    if exec_res is None or exec_res.infra_error:
         infra_issue = StaticIssue(
             source=compiler,
             code="sandbox_infra_error",
@@ -1002,43 +933,38 @@ async def analyze_static(
     effective_size = max(raw_bytes, norm_bytes)
     default_src = _default_source_tag(language)
 
-    if not normalized.strip():
-        empty_issue = StaticIssue(
-            source=default_src,
-            code="ERR_EMPTY_SOURCE",
-            severity="error",
-            line=1,
-            col=1,
-            message="提交源码为空白内容，请编写有效代码后再提交",
-        )
+    def _early_error(code: str, message: str, size_bytes: int) -> StaticAnalysisResult:
         return StaticAnalysisResult(
             language=language,
             syntax_valid=False,
-            file_size_bytes=norm_bytes,
+            file_size_bytes=size_bytes,
             total_lines=total_lines,
-            issues=[empty_issue],
+            issues=[
+                StaticIssue(
+                    source=default_src,
+                    code=code,
+                    severity="error",
+                    line=1,
+                    col=1,
+                    message=message,
+                )
+            ],
             issue_lines=[1],
         )
 
+    if not normalized.strip():
+        return _early_error(
+            "ERR_EMPTY_SOURCE", "提交源码为空白内容，请编写有效代码后再提交", norm_bytes
+        )
+
     if effective_size > MAX_SOURCE_BYTES:
-        size_issue = StaticIssue(
-            source=default_src,
-            code="ERR_SOURCE_SIZE",
-            severity="error",
-            line=1,
-            col=1,
-            message=(
+        return _early_error(
+            "ERR_SOURCE_SIZE",
+            (
                 f"源码体积 ({effective_size} 字节) 超过单文件安全上限 "
                 f"{MAX_SOURCE_BYTES} 字节 (64 KB)"
             ),
-        )
-        return StaticAnalysisResult(
-            language=language,
-            syntax_valid=False,
-            file_size_bytes=effective_size,
-            total_lines=total_lines,
-            issues=[size_issue],
-            issue_lines=[1],
+            effective_size,
         )
 
     if language == "python":

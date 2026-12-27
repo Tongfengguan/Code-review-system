@@ -30,17 +30,22 @@ from review_engine.guardrails import (
     scan_review_leaks,
 )
 from review_engine.llm_client import AsyncLLMClient, parse_and_validate_review
+from review_engine.redaction import (
+    build_infra_error_sandbox_result,
+    collect_hidden_case_tokens,
+    dedupe_violations,
+    scrub_hidden_text,
+)
 from review_engine.sandbox_runner import (
     SANDBOX_INFRA_ERROR_MSG,
     SandboxRuntimeConfig,
+    resolve_language_filename,
     run_tests_in_sandbox,
-    validate_safe_filename,
 )
 from review_engine.schemas import (
     HIDDEN_CASE_REDACTED,
     AnnotationCategory,
     AnnotationSeverity,
-    CaseExecutionResult,
     CodeAnnotation,
     GuardrailAudit,
     GuardrailViolation,
@@ -109,13 +114,7 @@ def _elapsed_ms(t0: float) -> int:
 
 
 def _resolve_pipeline_filename(filename: str, language: ProgrammingLanguage) -> str:
-    """确保传入静态分析与沙箱容器的文件名经过路径穿越校验且扩展名匹配目标语言。"""
-    safe = validate_safe_filename(filename) if filename and filename.strip() else ""
-    if language == "python":
-        return safe if safe.lower().endswith(".py") else "solution.py"
-    if language == "c":
-        return safe if safe.lower().endswith(".c") else "main.c"
-    return safe if safe.lower().endswith((".cpp", ".cc", ".cxx")) else "main.cpp"
+    return resolve_language_filename(filename, language)
 
 
 def _effective_rubric_specs(ctx: ReviewContext) -> list[RubricDimensionSpec]:
@@ -176,19 +175,17 @@ def _sanitize_diagnostic_prose(text: str) -> str:
     return cleaned or "检测到静态语法或运行异常"
 
 
-def _merge_violations(
-    first: list[GuardrailViolation],
-    second: list[GuardrailViolation],
-) -> list[GuardrailViolation]:
-    """合并两轮护栏违规记录并按关键属性去重，保留完整审计轨迹。"""
-    merged: list[GuardrailViolation] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for v in [*first, *second]:
-        key = (v.layer, v.rule_id, v.field_path, v.matched_excerpt)
-        if key not in seen:
-            seen.add(key)
-            merged.append(v)
-    return merged
+def _zero_rubric_scores(ctx: ReviewContext, rationale: str) -> list[RubricItemScore]:
+    return [
+        RubricItemScore(
+            item_id=spec.item_id,
+            title=spec.title,
+            max_score=spec.max_score,
+            awarded_score=0.0,
+            rationale=rationale,
+        )
+        for spec in _effective_rubric_specs(ctx)
+    ]
 
 
 def _build_short_circuit_report(
@@ -199,24 +196,14 @@ def _build_short_circuit_report(
     """构造 Step 1 语法/编译错误或入口签名不符的 0 Token 短路评审报告。"""
     is_syntax_fail = not static_res.syntax_valid
     is_sig_fail = bool(static_res.signature_mismatch)
-    rubric_specs = _effective_rubric_specs(ctx)
-    primary_rubric_id = rubric_specs[0].item_id
+    primary_rubric_id = _effective_rubric_specs(ctx)[0].item_id
 
-    if is_syntax_fail:
-        gate_reason = "前置静态语法/编译检查未通过，已触发 0 Token 语法门控短路"
-    else:
-        gate_reason = "顶层入口函数名称或参数签名与题目契约不符，已触发 0 Token 签名门控短路"
-
-    rubric_scores = [
-        RubricItemScore(
-            item_id=spec.item_id,
-            title=spec.title,
-            max_score=spec.max_score,
-            awarded_score=0.0,
-            rationale=gate_reason,
-        )
-        for spec in rubric_specs
-    ]
+    gate_reason = (
+        "前置静态语法/编译检查未通过，已触发 0 Token 语法门控短路"
+        if is_syntax_fail
+        else "顶层入口函数名称或参数签名与题目契约不符，已触发 0 Token 签名门控短路"
+    )
+    rubric_scores = _zero_rubric_scores(ctx, gate_reason)
 
     total_lines = max(1, static_res.total_lines)
     annotations: list[CodeAnnotation] = []
@@ -323,23 +310,15 @@ def _build_compile_link_short_circuit_report(
     latency_ms: int,
 ) -> ReviewResultSchema:
     """处理 C/C++ 通过 -fsyntax-only 但链接可执行文件失败（如缺 main 符号）的 0 Token 短路。"""
-    rubric_specs = _effective_rubric_specs(ctx)
-    primary_rubric_id = rubric_specs[0].item_id
+    _ = static_res
+    primary_rubric_id = _effective_rubric_specs(ctx)[0].item_id
     compiler_tag = "gcc" if ctx.language == "c" else "g++"
     safe_err = _sanitize_diagnostic_prose(
         truncate_head_tail(sandbox_res.stderr or "编译或链接可执行文件失败", head=220, tail=160)
     )
-
-    rubric_scores = [
-        RubricItemScore(
-            item_id=spec.item_id,
-            title=spec.title,
-            max_score=spec.max_score,
-            awarded_score=0.0,
-            rationale="沙箱编译/链接可执行文件失败（可能缺失标准 main 入口函数或符号定义）",
-        )
-        for spec in rubric_specs
-    ]
+    rubric_scores = _zero_rubric_scores(
+        ctx, "沙箱编译/链接可执行文件失败（可能缺失标准 main 入口函数或符号定义）"
+    )
     annotation = CodeAnnotation(
         annotation_id="sc-link-1",
         line_start=1,
@@ -389,66 +368,26 @@ def _format_hidden_status_zh(status: HiddenTestCoarseStatus) -> str:
     return "尚未评测"
 
 
-def _collect_hidden_case_identifiers(
-    test_cases: list[SandboxTestCaseSpec],
-) -> tuple[list[str], list[str]]:
-    """收集隐藏用例的 case_id 与 name，用于防止其出现在面向学生的诊断文本中。"""
-    hidden_ids: list[str] = []
-    hidden_names: list[str] = []
-    for tc in test_cases:
-        if not tc.is_public:
-            cid = str(tc.case_id or "").strip()
-            if cid:
-                hidden_ids.append(cid)
-            cname = str(tc.name or "").strip()
-            if cname and len(cname) >= 2:
-                hidden_names.append(cname)
-    hidden_ids.sort(key=len, reverse=True)
-    hidden_names.sort(key=len, reverse=True)
-    return hidden_ids, hidden_names
-
-
-def _scrub_hidden_identifiers_in_text(
-    text: str,
-    hidden_ids: list[str],
-    hidden_names: list[str],
-) -> str:
-    """清除文本中可能混入的隐藏用例 case_id 或名称。"""
-    if not text or (not hidden_ids and not hidden_names):
-        return text
-    cleaned = text
-    for cid in hidden_ids:
-        cleaned = cleaned.replace(f"sandbox:{cid}", "sandbox:hidden_boundary")
-        cleaned = cleaned.replace(cid, "隐藏边界用例")
-    for cname in hidden_names:
-        cleaned = cleaned.replace(cname, "隐藏边界用例")
-    return cleaned
-
-
 def _sanitize_report_hidden_identifiers(
     report: ReviewResultSchema,
     test_cases: list[SandboxTestCaseSpec],
 ) -> ReviewResultSchema:
     """对定稿评审报告执行隐藏用例标识符兜底清洗，防止 LLM 复述隐藏 case_id 或 name。"""
-    hidden_ids, hidden_names = _collect_hidden_case_identifiers(test_cases)
+    _, hidden_ids, hidden_names = collect_hidden_case_tokens(test_cases)
     if not hidden_ids and not hidden_names:
         return report
 
     sanitized_annotations = [
         ann.model_copy(
             update={
-                "evidence_source": _scrub_hidden_identifiers_in_text(
+                "evidence_source": scrub_hidden_text(
                     ann.evidence_source, hidden_ids, hidden_names
                 )[:80],
-                "title": _scrub_hidden_identifiers_in_text(
-                    ann.title, hidden_ids, hidden_names
-                )[:80],
-                "diagnosis": _scrub_hidden_identifiers_in_text(
-                    ann.diagnosis, hidden_ids, hidden_names
-                )[:400],
-                "socratic_hint": _scrub_hidden_identifiers_in_text(
-                    ann.socratic_hint, hidden_ids, hidden_names
-                )[:400],
+                "title": scrub_hidden_text(ann.title, hidden_ids, hidden_names)[:80],
+                "diagnosis": scrub_hidden_text(ann.diagnosis, hidden_ids, hidden_names)[:400],
+                "socratic_hint": scrub_hidden_text(ann.socratic_hint, hidden_ids, hidden_names)[
+                    :400
+                ],
             }
         )
         for ann in report.annotations
@@ -456,16 +395,12 @@ def _sanitize_report_hidden_identifiers(
     sanitized_rubrics = [
         item.model_copy(
             update={
-                "rationale": _scrub_hidden_identifiers_in_text(
-                    item.rationale, hidden_ids, hidden_names
-                )[:400],
+                "rationale": scrub_hidden_text(item.rationale, hidden_ids, hidden_names)[:400],
             }
         )
         for item in report.rubric_scores
     ]
-    sanitized_summary = _scrub_hidden_identifiers_in_text(
-        report.summary_markdown, hidden_ids, hidden_names
-    )
+    sanitized_summary = scrub_hidden_text(report.summary_markdown, hidden_ids, hidden_names)
     return report.model_copy(
         update={
             "annotations": sanitized_annotations,
@@ -987,66 +922,15 @@ class ReviewPipeline:
         )
 
         if static_res.infra_error:
-            pub_total = sum(1 for c in review_ctx.test_cases if c.is_public)
-            hid_total = len(review_ctx.test_cases) - pub_total
-            infra_sandbox_res = SandboxRunResult(
-                ok=False,
-                status="infra_error",
-                exit_code=-1,
-                duration_ms=0,
-                passed_count=0,
-                total_count=len(review_ctx.test_cases),
-                pass_rate=0.0,
-                public_passed=0,
-                public_total=pub_total,
-                hidden_passed=0,
-                hidden_total=hid_total,
-                stdout="",
-                stderr=SANDBOX_INFRA_ERROR_MSG,
-                case_results=[
-                    CaseExecutionResult(
-                        case_id=c.case_id,
-                        is_public=c.is_public,
-                        passed=False,
-                        input=c.input if c.is_public else HIDDEN_CASE_REDACTED,
-                        expected=c.expected if c.is_public else HIDDEN_CASE_REDACTED,
-                        actual=None if c.is_public else HIDDEN_CASE_REDACTED,
-                        error=SANDBOX_INFRA_ERROR_MSG,
-                        error_line=None,
-                    )
-                    for c in review_ctx.test_cases
-                ],
-            )
-            infra_report = _build_degraded_report(
+            return await self._emit_infra_fallback(
+                emit=emit,
                 ctx=review_ctx,
                 static_res=static_res,
-                sandbox_res=infra_sandbox_res,
+                sandbox_res=build_infra_error_sandbox_result(
+                    review_ctx.test_cases, SANDBOX_INFRA_ERROR_MSG
+                ),
                 reason="沙箱基础设施故障，无法执行容器化编译静态检查",
-                violations=[],
-                retried_once=False,
-                total_tokens=0,
-                latency_ms=_elapsed_ms(t0),
-            )
-            await _emit(
-                emit,
-                StageEvent(
-                    event_type="guardrail",
-                    step_name="guardrail",
-                    payload={
-                        "action": "degraded_fallback",
-                        "reason": "沙箱基础设施故障，无法完成测试验证，已中止初审过审判定",
-                        "violations": [],
-                    },
-                    duration_ms=_elapsed_ms(t0),
-                ),
-            )
-            await self._emit_final_annotations_and_summary(emit, infra_report, t0)
-            return PipelineExecutionOutput(
-                report=infra_report,
-                tool_evidence=ToolEvidenceBundle(
-                    static=static_res,
-                    tests=infra_sandbox_res,
-                ),
+                t0=t0,
             )
 
         if not static_res.syntax_valid or static_res.signature_mismatch:
@@ -1114,33 +998,13 @@ class ReviewPipeline:
 
         # 沙箱基础设施故障防御：无法验证测试结果时立即 0 Token 降级返回，绝不误放行
         if sandbox_res.status == "infra_error":
-            infra_report = _build_degraded_report(
+            return await self._emit_infra_fallback(
+                emit=emit,
                 ctx=review_ctx,
                 static_res=static_res,
                 sandbox_res=sandbox_res,
                 reason="沙箱执行基础设施故障，无法验证测试用例",
-                violations=[],
-                retried_once=False,
-                total_tokens=0,
-                latency_ms=_elapsed_ms(t0),
-            )
-            await _emit(
-                emit,
-                StageEvent(
-                    event_type="guardrail",
-                    step_name="guardrail",
-                    payload={
-                        "action": "degraded_fallback",
-                        "reason": "沙箱基础设施故障，无法完成测试验证，已中止初审过审判定",
-                        "violations": [],
-                    },
-                    duration_ms=_elapsed_ms(t0),
-                ),
-            )
-            await self._emit_final_annotations_and_summary(emit, infra_report, t0)
-            return PipelineExecutionOutput(
-                report=infra_report,
-                tool_evidence=ToolEvidenceBundle(static=static_res, tests=sandbox_res),
+                t0=t0,
             )
 
         # ======================================================================
@@ -1215,6 +1079,62 @@ class ReviewPipeline:
             tool_evidence=ToolEvidenceBundle(static=static_res, tests=sandbox_res),
         )
 
+    async def _emit_infra_fallback(
+        self,
+        *,
+        emit: EventEmitter | None,
+        ctx: ReviewContext,
+        static_res: StaticAnalysisResult,
+        sandbox_res: SandboxRunResult,
+        reason: str,
+        t0: float,
+    ) -> PipelineExecutionOutput:
+        infra_report = _build_degraded_report(
+            ctx=ctx,
+            static_res=static_res,
+            sandbox_res=sandbox_res,
+            reason=reason,
+            violations=[],
+            retried_once=False,
+            total_tokens=0,
+            latency_ms=_elapsed_ms(t0),
+        )
+        await self._emit_guardrail(
+            emit,
+            action="degraded_fallback",
+            reason="沙箱基础设施故障，无法完成测试验证，已中止初审过审判定",
+            violations=[],
+            t0=t0,
+        )
+        await self._emit_final_annotations_and_summary(emit, infra_report, t0)
+        return PipelineExecutionOutput(
+            report=infra_report,
+            tool_evidence=ToolEvidenceBundle(static=static_res, tests=sandbox_res),
+        )
+
+    @staticmethod
+    async def _emit_guardrail(
+        emit: EventEmitter | None,
+        *,
+        action: str,
+        reason: str,
+        violations: list[GuardrailViolation],
+        t0: float,
+    ) -> None:
+        await _emit(
+            emit,
+            StageEvent(
+                event_type="guardrail",
+                step_name="guardrail",
+                payload={
+                    "action": action,
+                    "reason": reason,
+                    "violations": [_client_safe_violation(v) for v in violations],
+                },
+                duration_ms=_elapsed_ms(t0),
+            ),
+        )
+
     async def _run_step4_guardrail_matrix(
         self,
         *,
@@ -1231,40 +1151,79 @@ class ReviewPipeline:
         guardrail_t0: float,
     ) -> ReviewResultSchema:
         """严格执行 Step 4 五分支状态转移矩阵（一次过/重试自愈/安全模板/首稿挽救/确定性降级）。"""
-        # 分支 E-0：首轮大模型调用即抛出 UpstreamLLMError -> 直接确定性降级
-        if first_upstream_err is not None or first_raw_json is None:
+        async def _finish_draft(
+            draft: ReviewResultSchema,
+            *,
+            triggered: bool,
+            retried: bool,
+            fallback: bool,
+            audit_violations: list[GuardrailViolation],
+            action: str,
+            event_reason: str,
+            event_violations: list[GuardrailViolation],
+            event_t0: float,
+        ) -> ReviewResultSchema:
+            draft.pass_rate = sandbox_res.pass_rate
+            draft.guardrail_audit = GuardrailAudit(
+                l1_l2_triggered=triggered,
+                retried_once=retried,
+                fallback_applied=fallback,
+                violations=audit_violations,
+            )
+            draft.total_tokens = accumulated_tokens
+            draft.latency_ms = _elapsed_ms(pipeline_t0)
+            await self._emit_guardrail(
+                emit,
+                action=action,
+                reason=event_reason,
+                violations=event_violations,
+                t0=event_t0,
+            )
+            return draft
+
+        async def _degrade(
+            *,
+            report_reason: str,
+            event_reason: str,
+            violations: list[GuardrailViolation],
+            retried: bool,
+            event_t0: float,
+        ) -> ReviewResultSchema:
             degraded = _build_degraded_report(
                 ctx=ctx,
                 static_res=static_res,
                 sandbox_res=sandbox_res,
-                reason=f"上游大模型服务请求异常：{first_upstream_err}",
-                violations=[],
-                retried_once=False,
+                reason=report_reason,
+                violations=violations,
+                retried_once=retried,
                 total_tokens=accumulated_tokens,
                 latency_ms=_elapsed_ms(pipeline_t0),
             )
-            await _emit(
+            await self._emit_guardrail(
                 emit,
-                StageEvent(
-                    event_type="guardrail",
-                    step_name="guardrail",
-                    payload={
-                        "action": "degraded_fallback",
-                        "reason": "上游大模型响应异常，已自动切换确定性客观降级报告",
-                        "violations": [],
-                    },
-                    duration_ms=_elapsed_ms(guardrail_t0),
-                ),
+                action="degraded_fallback",
+                reason=event_reason,
+                violations=violations,
+                t0=event_t0,
             )
             return degraded
+
+        # 分支 E-0：首轮大模型调用即抛出 UpstreamLLMError -> 直接确定性降级
+        if first_upstream_err is not None or first_raw_json is None:
+            return await _degrade(
+                report_reason=f"上游大模型服务请求异常：{first_upstream_err}",
+                event_reason="上游大模型响应异常，已自动切换确定性客观降级报告",
+                violations=[],
+                retried=False,
+                event_t0=guardrail_t0,
+            )
 
         # 首轮 L1 + L2 校验
         first_draft: ReviewResultSchema | None = None
         first_violations: list[GuardrailViolation] = []
         try:
             first_draft = parse_and_validate_review(
-                first_raw_json,
-                validation_context=validation_ctx,
+                first_raw_json, validation_context=validation_ctx
             )
         except (json.JSONDecodeError, ValidationError) as exc:
             first_violations = parse_l1_errors(exc)
@@ -1279,43 +1238,25 @@ class ReviewPipeline:
 
         # 分支 A：首轮 L1 与 L2 一次全过
         if first_draft is not None and not first_violations:
-            first_draft.pass_rate = sandbox_res.pass_rate
-            first_draft.guardrail_audit = GuardrailAudit(
-                l1_l2_triggered=False,
-                retried_once=False,
-                fallback_applied=False,
-                violations=[],
+            return await _finish_draft(
+                first_draft,
+                triggered=False,
+                retried=False,
+                fallback=False,
+                audit_violations=[],
+                action="passed",
+                event_reason="L1 结构真值与 L2 防泄露校验通过",
+                event_violations=[],
+                event_t0=guardrail_t0,
             )
-            first_draft.total_tokens = accumulated_tokens
-            first_draft.latency_ms = _elapsed_ms(pipeline_t0)
-            await _emit(
-                emit,
-                StageEvent(
-                    event_type="guardrail",
-                    step_name="guardrail",
-                    payload={
-                        "action": "passed",
-                        "reason": "L1 结构真值与 L2 防泄露校验通过",
-                        "violations": [],
-                    },
-                    duration_ms=_elapsed_ms(guardrail_t0),
-                ),
-            )
-            return first_draft
 
         # 首次命中 L1 或 L2 违规：发送 retry_once 事件并回注具体 GuardrailViolation 定向重试 1 次
-        await _emit(
+        await self._emit_guardrail(
             emit,
-            StageEvent(
-                event_type="guardrail",
-                step_name="guardrail",
-                payload={
-                    "action": "retry_once",
-                    "reason": "首次生成命中护栏规则，正在回注违规明细定向重试...",
-                    "violations": [_client_safe_violation(v) for v in first_violations],
-                },
-                duration_ms=_elapsed_ms(guardrail_t0),
-            ),
+            action="retry_once",
+            reason="首次生成命中护栏规则，正在回注违规明细定向重试...",
+            violations=first_violations,
+            t0=guardrail_t0,
         )
 
         retry_messages = _build_retry_messages(
@@ -1332,126 +1273,61 @@ class ReviewPipeline:
             accumulated_tokens += tok2
         except UpstreamLLMError as exc2:
             if first_draft is not None:
-                salvaged = sanitize_with_safe_template(first_draft, first_violations)
-                salvaged.pass_rate = sandbox_res.pass_rate
-                salvaged.guardrail_audit = GuardrailAudit(
-                    l1_l2_triggered=True,
-                    retried_once=True,
-                    fallback_applied=True,
-                    violations=first_violations,
+                return await _finish_draft(
+                    sanitize_with_safe_template(first_draft, first_violations),
+                    triggered=True,
+                    retried=True,
+                    fallback=True,
+                    audit_violations=first_violations,
+                    action="safe_template_fallback",
+                    event_reason="定向重试遇上游响应异常，已保留首轮客观诊断并启用安全模板兜底",
+                    event_violations=first_violations,
+                    event_t0=retry_t0,
                 )
-                salvaged.total_tokens = accumulated_tokens
-                salvaged.latency_ms = _elapsed_ms(pipeline_t0)
-                await _emit(
-                    emit,
-                    StageEvent(
-                        event_type="guardrail",
-                        step_name="guardrail",
-                        payload={
-                            "action": "safe_template_fallback",
-                            "reason": (
-                                "定向重试遇上游响应异常，已保留首轮客观诊断并启用安全模板兜底"
-                            ),
-                            "violations": [_client_safe_violation(v) for v in first_violations],
-                        },
-                        duration_ms=_elapsed_ms(retry_t0),
-                    ),
-                )
-                return salvaged
-
-            degraded = _build_degraded_report(
-                ctx=ctx,
-                static_res=static_res,
-                sandbox_res=sandbox_res,
-                reason=f"首次 L1 校验失败且重试遇上游异常：{exc2}",
+            return await _degrade(
+                report_reason=f"首次 L1 校验失败且重试遇上游异常：{exc2}",
+                event_reason="首次 L1 校验未通过且定向重试遇上游异常，已启用确定性降级报告",
                 violations=first_violations,
-                retried_once=True,
-                total_tokens=accumulated_tokens,
-                latency_ms=_elapsed_ms(pipeline_t0),
+                retried=True,
+                event_t0=retry_t0,
             )
-            await _emit(
-                emit,
-                StageEvent(
-                    event_type="guardrail",
-                    step_name="guardrail",
-                    payload={
-                        "action": "degraded_fallback",
-                        "reason": "首次 L1 校验未通过且定向重试遇上游异常，已启用确定性降级报告",
-                        "violations": [_client_safe_violation(v) for v in first_violations],
-                    },
-                    duration_ms=_elapsed_ms(retry_t0),
-                ),
-            )
-            return degraded
 
         # 第 2 次（最后一次）L1 校验
         second_draft: ReviewResultSchema | None = None
         second_l1_violations: list[GuardrailViolation] = []
         try:
             second_draft = parse_and_validate_review(
-                second_raw_json,
-                validation_context=validation_ctx,
+                second_raw_json, validation_context=validation_ctx
             )
         except (json.JSONDecodeError, ValidationError) as exc2:
             second_l1_violations = parse_l1_errors(exc2)
 
         if second_draft is None:
-            combined_l1 = _merge_violations(first_violations, second_l1_violations)
+            combined_l1 = dedupe_violations(first_violations, second_l1_violations)
             # 分支 D：首轮 L1 合法（仅 L2 违规），第 2 轮破坏 L1 -> 复用首稿 + 安全模板替换
             if first_draft is not None:
-                salvaged = sanitize_with_safe_template(first_draft, first_violations)
-                salvaged.pass_rate = sandbox_res.pass_rate
-                salvaged.guardrail_audit = GuardrailAudit(
-                    l1_l2_triggered=True,
-                    retried_once=True,
-                    fallback_applied=True,
-                    violations=combined_l1,
-                )
-                salvaged.total_tokens = accumulated_tokens
-                salvaged.latency_ms = _elapsed_ms(pipeline_t0)
-                await _emit(
-                    emit,
-                    StageEvent(
-                        event_type="guardrail",
-                        step_name="guardrail",
-                        payload={
-                            "action": "safe_template_fallback",
-                            "reason": (
-                                "重试结果未通过 L1 结构校验，"
-                                "已复用首轮有效诊断并启用苏格拉底安全模板替换引导语"
-                            ),
-                            "violations": [_client_safe_violation(v) for v in combined_l1],
-                        },
-                        duration_ms=_elapsed_ms(retry_t0),
+                return await _finish_draft(
+                    sanitize_with_safe_template(first_draft, first_violations),
+                    triggered=True,
+                    retried=True,
+                    fallback=True,
+                    audit_violations=combined_l1,
+                    action="safe_template_fallback",
+                    event_reason=(
+                        "重试结果未通过 L1 结构校验，"
+                        "已复用首轮有效诊断并启用苏格拉底安全模板替换引导语"
                     ),
+                    event_violations=combined_l1,
+                    event_t0=retry_t0,
                 )
-                return salvaged
-
             # 分支 E：连续两次 L1 均失败，无任何合法草稿 -> 确定性降级
-            degraded = _build_degraded_report(
-                ctx=ctx,
-                static_res=static_res,
-                sandbox_res=sandbox_res,
-                reason="连续两次生成均未通过 L1 结构或行号真值校验",
+            return await _degrade(
+                report_reason="连续两次生成均未通过 L1 结构或行号真值校验",
+                event_reason="连续两次未通过 L1 结构与行号真值校验，已启用确定性降级报告",
                 violations=combined_l1,
-                retried_once=True,
-                total_tokens=accumulated_tokens,
-                latency_ms=_elapsed_ms(pipeline_t0),
+                retried=True,
+                event_t0=retry_t0,
             )
-            await _emit(
-                emit,
-                StageEvent(
-                    event_type="guardrail",
-                    step_name="guardrail",
-                    payload={
-                        "action": "degraded_fallback",
-                        "reason": "连续两次未通过 L1 结构与行号真值校验，已启用确定性降级报告",
-                        "violations": [_client_safe_violation(v) for v in combined_l1],
-                    },
-                    duration_ms=_elapsed_ms(retry_t0),
-                ),
-            )
-            return degraded
 
         # 第 2 次 L1 通过 -> 执行第 2 次 L2 防泄露扫描
         second_l2_violations = scan_review_leaks(
@@ -1463,56 +1339,31 @@ class ReviewPipeline:
 
         # 分支 B：定向重试 1 次后 L1 与 L2 全部自愈通过
         if not second_l2_violations:
-            second_draft.pass_rate = sandbox_res.pass_rate
-            second_draft.guardrail_audit = GuardrailAudit(
-                l1_l2_triggered=True,
-                retried_once=True,
-                fallback_applied=False,
-                violations=first_violations,
+            return await _finish_draft(
+                second_draft,
+                triggered=True,
+                retried=True,
+                fallback=False,
+                audit_violations=first_violations,
+                action="passed",
+                event_reason="定向重试 1 次后通过全部护栏校验",
+                event_violations=first_violations,
+                event_t0=retry_t0,
             )
-            second_draft.total_tokens = accumulated_tokens
-            second_draft.latency_ms = _elapsed_ms(pipeline_t0)
-            await _emit(
-                emit,
-                StageEvent(
-                    event_type="guardrail",
-                    step_name="guardrail",
-                    payload={
-                        "action": "passed",
-                        "reason": "定向重试 1 次后通过全部护栏校验",
-                        "violations": [_client_safe_violation(v) for v in first_violations],
-                    },
-                    duration_ms=_elapsed_ms(retry_t0),
-                ),
-            )
-            return second_draft
 
         # 分支 C：第 2 次 L1 合法但仍命中 L2 泄露 -> 保留客观 diagnosis 并使用安全模板整段替换引导语
-        combined_l2 = _merge_violations(first_violations, second_l2_violations)
-        sanitized = sanitize_with_safe_template(second_draft, second_l2_violations)
-        sanitized.pass_rate = sandbox_res.pass_rate
-        sanitized.guardrail_audit = GuardrailAudit(
-            l1_l2_triggered=True,
-            retried_once=True,
-            fallback_applied=True,
-            violations=combined_l2,
+        combined_l2 = dedupe_violations(first_violations, second_l2_violations)
+        return await _finish_draft(
+            sanitize_with_safe_template(second_draft, second_l2_violations),
+            triggered=True,
+            retried=True,
+            fallback=True,
+            audit_violations=combined_l2,
+            action="safe_template_fallback",
+            event_reason="重试后仍含疑似答案泄露片段，已启用苏格拉底安全模板替换引导语",
+            event_violations=second_l2_violations,
+            event_t0=retry_t0,
         )
-        sanitized.total_tokens = accumulated_tokens
-        sanitized.latency_ms = _elapsed_ms(pipeline_t0)
-        await _emit(
-            emit,
-            StageEvent(
-                event_type="guardrail",
-                step_name="guardrail",
-                payload={
-                    "action": "safe_template_fallback",
-                    "reason": "重试后仍含疑似答案泄露片段，已启用苏格拉底安全模板替换引导语",
-                    "violations": [_client_safe_violation(v) for v in second_l2_violations],
-                },
-                duration_ms=_elapsed_ms(retry_t0),
-            ),
-        )
-        return sanitized
 
     @staticmethod
     async def _emit_final_annotations_and_summary(
