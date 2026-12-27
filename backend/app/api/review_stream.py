@@ -21,7 +21,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import get_db_session
-from app.core.security import bearer_scheme, decode_access_token, get_current_student
+from app.core.security import (
+    bearer_scheme,
+    extract_user_id_from_credentials,
+    get_current_student,
+)
 from app.models.user import User
 from app.schemas.enums import UserRole
 from app.schemas.submissions import (
@@ -51,26 +55,10 @@ async def get_stream_student(
     ],
 ) -> User:
     """面向 StreamingResponse 的零连接驻留鉴权依赖：校验学生身份并在返回前立即关闭数据库会话。"""
-    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="未提供有效的 Bearer 认证令牌",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    payload = decode_access_token(credentials.credentials)
-    try:
-        user_uuid = UUID(str(payload["sub"]))
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="认证令牌用户标识格式非法",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+    user_uuid = extract_user_id_from_credentials(credentials)
 
     async with session_factory() as db:
-        result = await db.execute(select(User).where(User.id == user_uuid))
-        user = result.scalar_one_or_none()
+        user = (await db.execute(select(User).where(User.id == user_uuid))).scalar_one_or_none()
 
     if user is None:
         raise HTTPException(

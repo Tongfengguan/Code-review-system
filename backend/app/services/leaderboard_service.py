@@ -4,16 +4,15 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import HTTPException, status
 from sqlalchemy import case, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.assignment import Assignment
 from app.models.submission import Submission
 from app.models.teacher_review import TeacherReview
 from app.models.user import User
-from app.schemas.enums import SubmissionStatus, TeacherDecision, UserRole
+from app.schemas.enums import SubmissionStatus, TeacherDecision
 from app.schemas.leaderboard import LeaderboardEntryResponse, LeaderboardResponse
+from app.services._common import get_assignment_for_user_access
 
 
 def mask_display_name(display_name: str) -> str:
@@ -45,15 +44,13 @@ async def get_assignment_leaderboard(
     current_user: User,
 ) -> LeaderboardResponse:
     """查询单题已通过人数、参与人数、本人排名与脱敏 Top 10 榜单（仅纳入 status='correct'）。"""
-    asg_res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-    asg = asg_res.scalar_one_or_none()
-    if asg is None or (current_user.role == UserRole.STUDENT.value and not asg.is_published):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在或尚未发布")
-    if current_user.role == UserRole.TEACHER.value and asg.teacher_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：无权查看其他教师作业的排行榜",
-        )
+    await get_assignment_for_user_access(
+        db,
+        assignment_id,
+        current_user,
+        missing_detail="作业不存在或尚未发布",
+        teacher_forbidden_detail="权限不足：无权查看其他教师作业的排行榜",
+    )
 
     counts_stmt = select(
         func.count(

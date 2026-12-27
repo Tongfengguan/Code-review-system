@@ -21,10 +21,13 @@ from app.schemas.solutions import (
     SolutionPostItemResponse,
     SolutionPostUpdateRequest,
 )
-
-
-def _ensure_utc(dt: datetime) -> datetime:
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+from app.services._common import (
+    ensure_utc as _ensure_utc,
+)
+from app.services._common import (
+    get_assignment_for_user_access,
+)
+from review_engine.redaction import normalize_newlines
 
 
 async def _load_assignment_or_404(
@@ -32,20 +35,26 @@ async def _load_assignment_or_404(
     assignment_id: UUID,
     current_user: User,
 ) -> Assignment:
-    res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-    asg = res.scalar_one_or_none()
-    if asg is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在")
+    return await get_assignment_for_user_access(
+        db,
+        assignment_id,
+        current_user,
+        teacher_forbidden_detail="权限不足：无权管理其他教师作业的题解区",
+    )
 
-    if current_user.role == UserRole.STUDENT.value and not asg.is_published:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在或尚未发布")
 
-    if current_user.role == UserRole.TEACHER.value and asg.teacher_id != current_user.id:
+def _normalize_solution_fields(
+    req: SolutionPostCreateRequest | SolutionPostUpdateRequest,
+) -> tuple[str, str, str]:
+    title = req.title.strip()
+    content_md = req.content_md.strip()
+    code = normalize_newlines(req.code)
+    if not title or not content_md or not code.strip():
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：无权管理其他教师作业的题解区",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="题解标题、思路说明与分享代码均不能为空",
         )
-    return asg
+    return title, content_md, code
 
 
 async def _check_solution_access(
@@ -161,14 +170,7 @@ async def create_solution_post(
             detail=reason or "当前暂不可发布题解",
         )
 
-    title = req.title.strip()
-    content_md = req.content_md.strip()
-    code = req.code.replace("\r\n", "\n").replace("\r", "\n")
-    if not title or not content_md or not code.strip():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="题解标题、思路说明与分享代码均不能为空",
-        )
+    title, content_md, code = _normalize_solution_fields(req)
 
     now = datetime.now(UTC)
     post = SolutionPost(
@@ -222,14 +224,7 @@ async def update_solution_post(
             detail="权限不足：仅题解作者本人可编辑",
         )
 
-    title = req.title.strip()
-    content_md = req.content_md.strip()
-    code = req.code.replace("\r\n", "\n").replace("\r", "\n")
-    if not title or not content_md or not code.strip():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="题解标题、思路说明与分享代码均不能为空",
-        )
+    title, content_md, code = _normalize_solution_fields(req)
 
     post.title = title
     post.content_md = content_md

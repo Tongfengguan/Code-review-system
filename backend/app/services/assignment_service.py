@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import HTTPException, status
 from sqlalchemy import case, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -29,10 +28,14 @@ from app.schemas.enums import (
     SubmissionStatus,
     UserRole,
 )
-
-
-def _ensure_utc(dt: datetime) -> datetime:
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+from app.services._common import (
+    ensure_utc as _ensure_utc,
+)
+from app.services._common import (
+    get_assignment_for_user_access,
+    get_teacher_owned_assignment,
+)
+from review_engine.redaction import normalize_newlines
 
 
 def _dump_entry_signature(sig: Any, language: AssignmentLanguage) -> dict[str, Any]:
@@ -231,23 +234,17 @@ async def get_assignment_detail_for_user(
     current_user: User,
 ) -> StudentAssignmentDetailResponse | TeacherAssignmentDetailResponse:
     """按角色隔离返回作业详情：学生端物理剔除全部隐藏用例及其 expected，未发布返 404。"""
-    res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-    asg = res.scalar_one_or_none()
-    if asg is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在")
-
-    if current_user.role == UserRole.STUDENT.value and not asg.is_published:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在或尚未发布")
+    asg = await get_assignment_for_user_access(
+        db,
+        assignment_id,
+        current_user,
+        teacher_forbidden_detail="权限不足：无权查看其他教师创建的作业详情",
+    )
 
     agg_map = await _fetch_assignment_aggregates(db, [asg.id])
     passed_cnt, participant_cnt, pending_cnt = agg_map.get(asg.id, (0, 0, 0))
 
     if current_user.role == UserRole.TEACHER.value:
-        if asg.teacher_id != current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="权限不足：无权查看其他教师创建的作业详情",
-            )
         return _build_teacher_assignment_detail(
             asg,
             passed_count=passed_cnt,
@@ -321,6 +318,30 @@ async def get_assignment_detail_for_user(
     )
 
 
+def _extract_assignment_fields(
+    req: AssignmentCreateRequest | AssignmentUpdateRequest,
+) -> dict[str, Any]:
+    return {
+        "title": req.title.strip(),
+        "description_md": req.description_md,
+        "language": req.language.value,
+        "starter_code": req.starter_code,
+        "reference_solution": (
+            normalize_newlines(req.reference_solution)
+            if req.reference_solution and req.reference_solution.strip()
+            else None
+        ),
+        "entry_signature": _dump_entry_signature(req.entry_signature, req.language),
+        "rubric_config": [r.model_dump(mode="json") for r in req.rubric_config],
+        "test_cases_config": [c.model_dump(mode="json") for c in req.test_cases_config],
+        "ai_pass_threshold": req.ai_pass_threshold,
+        "max_score": req.max_score,
+        "policy_level": req.policy_level.value,
+        "deadline": _ensure_utc(req.deadline) if req.deadline is not None else None,
+        "is_published": req.is_published,
+    }
+
+
 async def create_assignment(
     db: AsyncSession,
     teacher: User,
@@ -330,25 +351,9 @@ async def create_assignment(
     now = datetime.now(UTC)
     new_asg = Assignment(
         teacher_id=teacher.id,
-        title=req.title.strip(),
-        description_md=req.description_md,
-        language=req.language.value,
-        starter_code=req.starter_code,
-        reference_solution=(
-            req.reference_solution.replace("\r\n", "\n").replace("\r", "\n")
-            if req.reference_solution and req.reference_solution.strip()
-            else None
-        ),
-        entry_signature=_dump_entry_signature(req.entry_signature, req.language),
-        rubric_config=[r.model_dump(mode="json") for r in req.rubric_config],
-        test_cases_config=[c.model_dump(mode="json") for c in req.test_cases_config],
-        ai_pass_threshold=req.ai_pass_threshold,
-        max_score=req.max_score,
-        policy_level=req.policy_level.value,
-        deadline=_ensure_utc(req.deadline) if req.deadline is not None else None,
-        is_published=req.is_published,
         created_at=now,
         updated_at=now,
+        **_extract_assignment_fields(req),
     )
     db.add(new_asg)
     await db.commit()
@@ -363,33 +368,14 @@ async def update_assignment(
     req: AssignmentUpdateRequest,
 ) -> TeacherAssignmentDetailResponse:
     """教师更新已有课程作业配置（严格校验当前教师为作业归属者）。"""
-    res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-    asg = res.scalar_one_or_none()
-    if asg is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标作业不存在")
-    if asg.teacher_id != teacher.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：无权修改其他教师创建的作业",
-        )
-
-    asg.title = req.title.strip()
-    asg.description_md = req.description_md
-    asg.language = req.language.value
-    asg.starter_code = req.starter_code
-    asg.reference_solution = (
-        req.reference_solution.replace("\r\n", "\n").replace("\r", "\n")
-        if req.reference_solution and req.reference_solution.strip()
-        else None
+    asg = await get_teacher_owned_assignment(
+        db,
+        assignment_id,
+        teacher,
+        forbidden_detail="权限不足：无权修改其他教师创建的作业",
     )
-    asg.entry_signature = _dump_entry_signature(req.entry_signature, req.language)
-    asg.rubric_config = [r.model_dump(mode="json") for r in req.rubric_config]
-    asg.test_cases_config = [c.model_dump(mode="json") for c in req.test_cases_config]
-    asg.ai_pass_threshold = req.ai_pass_threshold
-    asg.max_score = req.max_score
-    asg.policy_level = req.policy_level.value
-    asg.deadline = _ensure_utc(req.deadline) if req.deadline is not None else None
-    asg.is_published = req.is_published
+    for key, value in _extract_assignment_fields(req).items():
+        setattr(asg, key, value)
     asg.updated_at = datetime.now(UTC)
 
     await db.commit()

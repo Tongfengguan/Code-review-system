@@ -33,6 +33,10 @@ from app.schemas.teacher import (
     TeacherReviewQueueResponse,
     TopFailedCaseStatDTO,
 )
+from app.services._common import (
+    get_teacher_owned_assignment,
+    lock_submission_group,
+)
 
 
 async def get_teacher_assignment_stats(
@@ -43,15 +47,12 @@ async def get_teacher_assignment_stats(
     keyword: str | None = None,
 ) -> TeacherAssignmentStatsResponse:
     """基于现有 5 表聚合单题学情统计、状态分布、失败用例 Top 3 与学生明细（校验作业归属）。"""
-    asg_res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-    asg = asg_res.scalar_one_or_none()
-    if asg is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标作业不存在")
-    if asg.teacher_id != teacher.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：无权查看其他教师作业的学情统计",
-        )
+    asg = await get_teacher_owned_assignment(
+        db,
+        assignment_id,
+        teacher,
+        forbidden_detail="权限不足：无权查看其他教师作业的学情统计",
+    )
 
     stu_stmt = (
         select(User)
@@ -478,19 +479,12 @@ async def submit_teacher_review_decision(
     if meta_row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标提交记录不存在")
 
-    # Step 2: 与 tx1 / tx2 保持严格一致的升序 (version_no, id) 组级 FOR UPDATE 加锁，
-    # 确保并发 tx2 与教师标 correct 严格串行，杜绝 correct + pending_teacher 双态并存。
-    group_lock_stmt = (
-        select(Submission)
-        .where(
-            Submission.assignment_id == meta_row.assignment_id,
-            Submission.student_id == meta_row.student_id,
-        )
-        .order_by(Submission.version_no.asc(), Submission.id.asc())
-        .with_for_update()
-        .execution_options(populate_existing=True)
+    group_subs = await lock_submission_group(
+        db,
+        meta_row.assignment_id,
+        meta_row.student_id,
+        populate_existing=True,
     )
-    group_subs = list((await db.execute(group_lock_stmt)).scalars().all())
     sub = next((s for s in group_subs if s.id == submission_id), None)
     if sub is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标提交记录不存在")

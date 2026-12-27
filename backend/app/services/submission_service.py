@@ -12,7 +12,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.assignment import Assignment
 from app.models.submission import Submission
 from app.models.teacher_review import TeacherReview
 from app.models.user import User
@@ -30,44 +29,23 @@ from app.schemas.submissions import (
     TeacherReviewReportDetailResponse,
     TeacherReviewSummaryDTO,
 )
+from app.services._common import (
+    compute_report_hidden_status,
+    get_published_assignment,
+)
+from review_engine.redaction import (
+    collect_hidden_case_tokens,
+    normalize_newlines,
+    project_student_sandbox_summary,
+    scrub_annotation_dict,
+    scrub_hidden_text,
+    scrub_violation_dicts,
+)
 from review_engine.schemas import (
     HIDDEN_CASE_REDACTED,
     HiddenTestCoarseStatus,
-    PublicCaseExecutionResult,
-    StudentSandboxSummary,
     compute_hidden_test_status,
 )
-
-
-def _extract_hidden_case_tokens(
-    assignment_test_cases: list[dict[str, Any]] | None,
-) -> tuple[set[str], list[str], list[str]]:
-    """从题目配置提取隐藏用例 ID 集合与名称列表（按长度降序，便于安全清洗）。"""
-    hidden_id_set: set[str] = set()
-    hidden_names: list[str] = []
-    for c in assignment_test_cases or []:
-        if isinstance(c, dict) and not bool(c.get("is_public", True)):
-            cid = str(c.get("case_id") or "").strip()
-            if cid:
-                hidden_id_set.add(cid)
-            cname = str(c.get("name") or "").strip()
-            if cname and len(cname) >= 2:
-                hidden_names.append(cname)
-    hidden_ids_sorted = sorted(hidden_id_set, key=len, reverse=True)
-    hidden_names_sorted = sorted(set(hidden_names), key=len, reverse=True)
-    return hidden_id_set, hidden_ids_sorted, hidden_names_sorted
-
-
-def _scrub_hidden_tokens(text: str, hidden_ids: list[str], hidden_names: list[str]) -> str:
-    if not text or (not hidden_ids and not hidden_names):
-        return text
-    cleaned = text
-    for cid in hidden_ids:
-        cleaned = cleaned.replace(f"sandbox:{cid}", "sandbox:hidden_boundary")
-        cleaned = cleaned.replace(cid, "隐藏边界用例")
-    for cname in hidden_names:
-        cleaned = cleaned.replace(cname, "隐藏边界用例")
-    return cleaned
 
 
 def _build_student_tool_evidence(
@@ -80,14 +58,12 @@ def _build_student_tool_evidence(
     public_total_count: int,
 ) -> tuple[StudentToolEvidenceDTO, HiddenTestCoarseStatus]:
     """将数据库落库的完整工具取证投影为学生端安全 DTO：物理剥离全部隐藏用例明细与精确计数。"""
-    hidden_id_set, _, _ = _extract_hidden_case_tokens(assignment_test_cases)
+    hidden_id_set, _, _ = collect_hidden_case_tokens(assignment_test_cases)
     effective_hidden_total = max(hidden_total_count, len(hidden_id_set))
 
     if not raw_evidence or not isinstance(raw_evidence, dict):
         hidden_status = compute_hidden_test_status(
-            hidden_passed_count,
-            effective_hidden_total,
-            evaluated=False,
+            hidden_passed_count, effective_hidden_total, evaluated=False
         )
         return StudentToolEvidenceDTO(static={}, tests=None), hidden_status
 
@@ -95,54 +71,19 @@ def _build_student_tool_evidence(
     tests_block = raw_evidence.get("tests")
     if not isinstance(tests_block, dict):
         hidden_status = compute_hidden_test_status(
-            hidden_passed_count,
-            effective_hidden_total,
-            evaluated=False,
+            hidden_passed_count, effective_hidden_total, evaluated=False
         )
         return StudentToolEvidenceDTO(static=static_block, tests=None), hidden_status
 
     hidden_status = compute_hidden_test_status(
-        hidden_passed_count,
-        effective_hidden_total,
-        evaluated=True,
+        hidden_passed_count, effective_hidden_total, evaluated=True
     )
-
-    raw_cases = tests_block.get("public_case_results")
-    if raw_cases is None:
-        raw_cases = tests_block.get("case_results")
-
-    public_case_results: list[PublicCaseExecutionResult] = []
-    if isinstance(raw_cases, list):
-        for cr in raw_cases:
-            if not isinstance(cr, dict):
-                continue
-            cid = str(cr.get("case_id", ""))
-            is_pub = bool(cr.get("is_public", True)) and (cid not in hidden_id_set)
-            if not is_pub:
-                continue
-            public_case_results.append(
-                PublicCaseExecutionResult(
-                    case_id=cid,
-                    is_public=True,
-                    passed=bool(cr.get("passed", False)),
-                    input=cr.get("input"),
-                    expected=cr.get("expected"),
-                    actual=cr.get("actual"),
-                    error=cr.get("error"),
-                    error_line=cr.get("error_line"),
-                )
-            )
-
-    student_tests = StudentSandboxSummary(
-        ok=bool(tests_block.get("ok", False)),
-        status=tests_block.get("status", "runtime_error"),
-        duration_ms=max(0, int(tests_block.get("duration_ms", 0) or 0)),
-        public_passed=max(0, int(public_passed_count)),
-        public_total=max(0, int(public_total_count)),
-        hidden_test_status=hidden_status,
-        stdout=str(tests_block.get("stdout") or ""),
-        stderr=str(tests_block.get("stderr") or ""),
-        public_case_results=public_case_results,
+    student_tests = project_student_sandbox_summary(
+        tests_block,
+        assignment_test_cases,
+        public_passed_override=public_passed_count,
+        public_total_override=public_total_count,
+        hidden_status_override=hidden_status,
     )
     return StudentToolEvidenceDTO(static=static_block, tests=student_tests), hidden_status
 
@@ -190,10 +131,7 @@ async def list_my_submissions(
     student: User,
 ) -> list[SubmissionHistoryItemResponse]:
     """返回当前登录学生在该作业下的全部历史提交版本（按 version_no DESC）。"""
-    asg_res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-    asg = asg_res.scalar_one_or_none()
-    if asg is None or not asg.is_published:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="作业不存在或尚未发布")
+    asg = await get_published_assignment(db, assignment_id)
 
     stmt = (
         select(Submission)
@@ -209,26 +147,11 @@ async def list_my_submissions(
     )
     subs = (await db.execute(stmt)).scalars().all()
 
-    configured_hidden_total = sum(
-        1
-        for c in (asg.test_cases_config or [])
-        if isinstance(c, dict) and not bool(c.get("is_public", True))
-    )
-
     items: list[SubmissionHistoryItemResponse] = []
     for sub in subs:
         rep = sub.review_report
         tr = sub.teacher_review
-        hidden_status: HiddenTestCoarseStatus | None = None
-        if rep is not None:
-            tests_evaluated = isinstance(rep.tool_evidence, dict) and (
-                rep.tool_evidence.get("tests") is not None
-            )
-            hidden_status = compute_hidden_test_status(
-                rep.hidden_passed_count,
-                max(rep.hidden_total_count, configured_hidden_total),
-                evaluated=tests_evaluated,
-            )
+        hidden_status = compute_report_hidden_status(rep, asg) if rep is not None else None
         items.append(
             SubmissionHistoryItemResponse(
                 id=sub.id,
@@ -303,8 +226,8 @@ async def get_submissions_diff(
             detail="权限不足：无权对比其他教师作业的提交版本",
         )
 
-    base_norm = base_sub.source_code.replace("\r\n", "\n")
-    target_norm = target_sub.source_code.replace("\r\n", "\n")
+    base_norm = normalize_newlines(base_sub.source_code)
+    target_norm = normalize_newlines(target_sub.source_code)
     diff_lines = list(
         difflib.unified_diff(
             base_norm.splitlines(),
@@ -382,8 +305,34 @@ async def get_submission_report_detail(
             reviewed_at=tr.reviewed_at,
         )
 
+    common_fields: dict[str, Any] = {
+        "report_id": rep.id,
+        "submission_id": sub.id,
+        "assignment_id": sub.assignment_id,
+        "student_id": sub.student_id,
+        "version_no": sub.version_no,
+        "filename": sub.filename,
+        "language": AssignmentLanguage(asg.language),
+        "source_code": sub.source_code,
+        "code_sha256": sub.code_sha256.strip(),
+        "status": SubmissionStatus(sub.status),
+        "model_name": rep.model_name,
+        "ai_score": float(rep.ai_score),
+        "ai_pass_threshold": float(asg.ai_pass_threshold),
+        "passed_ai_gate": rep.passed_ai_gate,
+        "public_passed_count": rep.public_passed_count,
+        "public_total_count": rep.public_total_count,
+        "short_circuited": rep.short_circuited,
+        "signature_gated": rep.signature_gated,
+        "is_degraded": rep.is_degraded,
+        "total_tokens": rep.total_tokens,
+        "latency_ms": rep.latency_ms,
+        "teacher_review": tr_dto,
+        "created_at": rep.created_at,
+    }
+
     if current_user.role == UserRole.STUDENT.value:
-        _, hidden_ids, hidden_names = _extract_hidden_case_tokens(asg.test_cases_config)
+        _, hidden_ids, hidden_names = collect_hidden_case_tokens(asg.test_cases_config)
         student_evidence, hidden_status = _build_student_tool_evidence(
             rep.tool_evidence,
             asg.test_cases_config,
@@ -394,98 +343,42 @@ async def get_submission_report_detail(
         )
         student_guardrail: dict[str, Any] = dict(rep.guardrail_audit or {})
         if isinstance(student_guardrail.get("violations"), list):
-            student_guardrail["violations"] = [
-                {
-                    **v,
-                    "matched_excerpt": "",
-                    "reason": _scrub_hidden_tokens(
-                        str(v.get("reason", "")), hidden_ids, hidden_names
-                    ),
-                }
-                if isinstance(v, dict)
-                else v
-                for v in student_guardrail["violations"]
-            ]
+            student_guardrail["violations"] = scrub_violation_dicts(
+                student_guardrail["violations"], hidden_ids, hidden_names
+            )
 
-        student_annotations: list[dict[str, Any]] = []
-        for raw_ann in rep.annotations or []:
-            if isinstance(raw_ann, dict):
-                ann_copy = dict(raw_ann)
-                for field in ("evidence_source", "title", "diagnosis", "socratic_hint"):
-                    if isinstance(ann_copy.get(field), str):
-                        ann_copy[field] = _scrub_hidden_tokens(
-                            ann_copy[field], hidden_ids, hidden_names
-                        )
-                student_annotations.append(ann_copy)
-
-        student_rubrics: list[dict[str, Any]] = []
-        for raw_rub in rep.rubric_scores or []:
-            if isinstance(raw_rub, dict):
-                rub_copy = dict(raw_rub)
-                if isinstance(rub_copy.get("rationale"), str):
-                    rub_copy["rationale"] = _scrub_hidden_tokens(
-                        rub_copy["rationale"], hidden_ids, hidden_names
-                    )
-                student_rubrics.append(rub_copy)
-
-        student_summary = _scrub_hidden_tokens(
-            rep.summary_markdown, hidden_ids, hidden_names
-        )
+        student_annotations = [
+            scrub_annotation_dict(raw_ann, hidden_ids, hidden_names)
+            for raw_ann in (rep.annotations or [])
+            if isinstance(raw_ann, dict)
+        ]
+        student_rubrics = [
+            {
+                **raw_rub,
+                **(
+                    {"rationale": scrub_hidden_text(raw_rub["rationale"], hidden_ids, hidden_names)}
+                    if isinstance(raw_rub.get("rationale"), str)
+                    else {}
+                ),
+            }
+            for raw_rub in (rep.rubric_scores or [])
+            if isinstance(raw_rub, dict)
+        ]
 
         return StudentReviewReportDetailResponse(
-            report_id=rep.id,
-            submission_id=sub.id,
-            assignment_id=sub.assignment_id,
-            student_id=sub.student_id,
-            version_no=sub.version_no,
-            filename=sub.filename,
-            language=AssignmentLanguage(asg.language),
-            source_code=sub.source_code,
-            code_sha256=sub.code_sha256.strip(),
-            status=SubmissionStatus(sub.status),
-            model_name=rep.model_name,
-            ai_score=float(rep.ai_score),
-            ai_pass_threshold=float(asg.ai_pass_threshold),
-            passed_ai_gate=rep.passed_ai_gate,
-            public_passed_count=rep.public_passed_count,
-            public_total_count=rep.public_total_count,
+            **common_fields,
             hidden_test_status=hidden_status,
             rubric_scores=student_rubrics,
             annotations=student_annotations,
             tool_evidence=student_evidence,
             guardrail_audit=student_guardrail,
-            summary_markdown=student_summary,
-            short_circuited=rep.short_circuited,
-            signature_gated=rep.signature_gated,
-            is_degraded=rep.is_degraded,
-            total_tokens=rep.total_tokens,
-            latency_ms=rep.latency_ms,
-            teacher_review=tr_dto,
-            created_at=rep.created_at,
+            summary_markdown=scrub_hidden_text(rep.summary_markdown, hidden_ids, hidden_names),
         )
 
-    teacher_evidence = _build_teacher_tool_evidence(
-        rep.tool_evidence,
-        asg.test_cases_config,
-    )
+    teacher_evidence = _build_teacher_tool_evidence(rep.tool_evidence, asg.test_cases_config)
     return TeacherReviewReportDetailResponse(
-        report_id=rep.id,
-        submission_id=sub.id,
-        assignment_id=sub.assignment_id,
-        student_id=sub.student_id,
-        version_no=sub.version_no,
-        filename=sub.filename,
-        language=AssignmentLanguage(asg.language),
-        source_code=sub.source_code,
-        code_sha256=sub.code_sha256.strip(),
-        status=SubmissionStatus(sub.status),
-        model_name=rep.model_name,
-        ai_score=float(rep.ai_score),
-        ai_pass_threshold=float(asg.ai_pass_threshold),
-        passed_ai_gate=rep.passed_ai_gate,
+        **common_fields,
         test_pass_rate=float(rep.test_pass_rate),
-        public_passed_count=rep.public_passed_count,
-        public_total_count=rep.public_total_count,
         hidden_passed_count=rep.hidden_passed_count,
         hidden_total_count=rep.hidden_total_count,
         rubric_scores=rep.rubric_scores or [],
@@ -493,11 +386,4 @@ async def get_submission_report_detail(
         tool_evidence=teacher_evidence,
         guardrail_audit=rep.guardrail_audit or {},
         summary_markdown=rep.summary_markdown,
-        short_circuited=rep.short_circuited,
-        signature_gated=rep.signature_gated,
-        is_degraded=rep.is_degraded,
-        total_tokens=rep.total_tokens,
-        latency_ms=rep.latency_ms,
-        teacher_review=tr_dto,
-        created_at=rep.created_at,
     )

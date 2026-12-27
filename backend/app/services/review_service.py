@@ -58,15 +58,29 @@ from app.schemas.teacher import (
     TeacherCustomRunRequest,
     TeacherCustomRunResponse,
 )
+from app.services._common import (
+    ensure_utc as _ensure_utc,
+)
+from app.services._common import (
+    get_published_assignment,
+    lock_submission_group,
+)
 from review_engine.llm_client import AsyncLLMClient
 from review_engine.pipeline import ReviewPipeline
+from review_engine.redaction import (
+    build_infra_error_sandbox_result,
+    collect_hidden_case_tokens,
+    project_student_sandbox_summary,
+    scrub_annotation_dict,
+    scrub_hidden_text,
+    scrub_violation_dicts,
+)
 from review_engine.sandbox_runner import (
     SANDBOX_INFRA_ERROR_MSG,
     cleanup_orphan_containers,
     run_tests_in_sandbox,
 )
 from review_engine.schemas import (
-    CaseExecutionResult,
     CodeAnnotation,
     EntrySignatureSpec,
     GuardrailAudit,
@@ -74,18 +88,14 @@ from review_engine.schemas import (
     PipelineStepName,
     PolicyLevel,
     ProgrammingLanguage,
-    PublicCaseExecutionResult,
     ReviewContext,
     ReviewResultSchema,
     RubricDimensionSpec,
     RubricItemScore,
-    SandboxRunResult,
     SandboxTestCaseSpec,
     StageEvent,
     StageEventType,
-    StudentSandboxSummary,
     ToolEvidenceBundle,
-    build_student_sandbox_summary,
     compute_hidden_test_status,
     evaluate_ai_gate,
 )
@@ -155,13 +165,6 @@ def get_review_concurrency_semaphore() -> asyncio.Semaphore:
     return cached[1]
 
 
-def _ensure_utc(dt: datetime) -> datetime:
-    """将 datetime 安全归一化为 UTC aware 时间戳。"""
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
-
-
 def _validate_filename_matches_language(filename: str, language: str) -> None:
     """校验请求源码文件扩展名与作业目标编程语言严格一致，不匹配返回 400。"""
     allowed_exts = _EXPECTED_EXTENSIONS.get(language)
@@ -212,155 +215,38 @@ def _parse_rubric_specs(raw_rubric: list[dict[str, Any]] | None) -> list[RubricD
     ]
 
 
-def _collect_hidden_tokens(test_cases: list[SandboxTestCaseSpec]) -> tuple[list[str], list[str]]:
-    """提取隐藏用例 case_id 与名称列表，用于学生端 SSE 二次纵深脱敏。"""
-    hidden_ids: list[str] = []
-    hidden_names: list[str] = []
-    for tc in test_cases:
-        if not tc.is_public:
-            cid = str(tc.case_id or "").strip()
-            if cid:
-                hidden_ids.append(cid)
-            cname = str(tc.name or "").strip()
-            if cname and len(cname) >= 2:
-                hidden_names.append(cname)
-    hidden_ids.sort(key=len, reverse=True)
-    hidden_names.sort(key=len, reverse=True)
-    return hidden_ids, hidden_names
-
-
-def _scrub_student_text(text: str, hidden_ids: list[str], hidden_names: list[str]) -> str:
-    if not text or (not hidden_ids and not hidden_names):
-        return text
-    cleaned = text
-    for cid in hidden_ids:
-        cleaned = cleaned.replace(f"sandbox:{cid}", "sandbox:hidden_boundary")
-        cleaned = cleaned.replace(cid, "隐藏边界用例")
-    for cname in hidden_names:
-        cleaned = cleaned.replace(cname, "隐藏边界用例")
-    return cleaned
-
-
-def _project_tests_payload_for_student(
-    raw_tests: Any,
-    test_cases: list[SandboxTestCaseSpec],
-) -> dict[str, Any] | None:
-    """将 tests 载荷强制收敛为 StudentSandboxSummary（零隐藏明细与全量通过率）。"""
-    if raw_tests is None:
-        return None
-    if isinstance(raw_tests, SandboxRunResult):
-        return build_student_sandbox_summary(raw_tests).model_dump(mode="json")
-    if isinstance(raw_tests, StudentSandboxSummary):
-        return raw_tests.model_dump(mode="json")
-    if not isinstance(raw_tests, dict):
-        return None
-
-    hidden_id_set = {str(tc.case_id) for tc in test_cases if not tc.is_public}
-    configured_hidden_total = len(hidden_id_set)
-
-    # 若已经是 StudentSandboxSummary 结构，仍做隐藏 ID 过滤校验
-    raw_cases = raw_tests.get("public_case_results")
-    if raw_cases is None:
-        raw_cases = raw_tests.get("case_results")
-
-    public_case_results: list[PublicCaseExecutionResult] = []
-    if isinstance(raw_cases, list):
-        for cr in raw_cases:
-            if not isinstance(cr, dict):
-                continue
-            cid = str(cr.get("case_id", ""))
-            is_pub = bool(cr.get("is_public", True)) and (cid not in hidden_id_set)
-            if not is_pub:
-                continue
-            public_case_results.append(
-                PublicCaseExecutionResult(
-                    case_id=cid,
-                    is_public=True,
-                    passed=bool(cr.get("passed", False)),
-                    input=cr.get("input"),
-                    expected=cr.get("expected"),
-                    actual=cr.get("actual"),
-                    error=cr.get("error"),
-                    error_line=cr.get("error_line"),
-                )
-            )
-
-    raw_hidden_status = raw_tests.get("hidden_test_status")
-    if raw_hidden_status in ("not_configured", "not_evaluated", "all_passed", "not_all_passed"):
-        hidden_status = raw_hidden_status
-    else:
-        hid_passed = int(raw_tests.get("hidden_passed", 0) or 0)
-        hid_total = int(raw_tests.get("hidden_total", configured_hidden_total) or 0)
-        hidden_status = compute_hidden_test_status(hid_passed, hid_total, evaluated=True)
-
-    summary = StudentSandboxSummary(
-        ok=bool(raw_tests.get("ok", False)),
-        status=raw_tests.get("status", "runtime_error"),
-        duration_ms=max(0, int(raw_tests.get("duration_ms", 0) or 0)),
-        public_passed=max(
-            0,
-            int(
-                raw_tests.get(
-                    "public_passed",
-                    sum(1 for c in public_case_results if c.passed),
-                )
-                or 0
-            ),
-        ),
-        public_total=max(
-            0,
-            int(raw_tests.get("public_total", len(public_case_results)) or 0),
-        ),
-        hidden_test_status=hidden_status,
-        stdout=str(raw_tests.get("stdout") or ""),
-        stderr=str(raw_tests.get("stderr") or ""),
-        public_case_results=public_case_results,
-    )
-    return summary.model_dump(mode="json")
-
-
 def _sanitize_sse_event_payload_for_student(
     ev: StageEvent,
     test_cases: list[SandboxTestCaseSpec],
 ) -> dict[str, Any]:
     """学生端 POST-SSE 出口纵深脱敏：确保任何事件帧均不含隐藏用例标识、逐条结果或全量计数。"""
     payload = dict(ev.payload or {})
-    hidden_ids, hidden_names = _collect_hidden_tokens(test_cases)
+    _, hidden_ids, hidden_names = collect_hidden_case_tokens(test_cases)
 
     if ev.event_type == "tool_result":
+        projected = project_student_sandbox_summary(payload.get("tests"), test_cases)
         return {
             "static": payload.get("static"),
-            "tests": _project_tests_payload_for_student(payload.get("tests"), test_cases),
+            "tests": projected.model_dump(mode="json") if projected is not None else None,
         }
 
     if ev.event_type == "annotation" and isinstance(payload.get("annotation"), dict):
-        ann = dict(payload["annotation"])
-        for field in ("evidence_source", "title", "diagnosis", "socratic_hint"):
-            if isinstance(ann.get(field), str):
-                ann[field] = _scrub_student_text(ann[field], hidden_ids, hidden_names)
-        payload["annotation"] = ann
+        payload["annotation"] = scrub_annotation_dict(
+            payload["annotation"], hidden_ids, hidden_names
+        )
         return payload
 
     if ev.event_type == "summary_chunk" and isinstance(payload.get("chunk"), str):
-        payload["chunk"] = _scrub_student_text(payload["chunk"], hidden_ids, hidden_names)
+        payload["chunk"] = scrub_hidden_text(payload["chunk"], hidden_ids, hidden_names)
         return payload
 
     if ev.event_type == "guardrail":
         if isinstance(payload.get("reason"), str):
-            payload["reason"] = _scrub_student_text(payload["reason"], hidden_ids, hidden_names)
+            payload["reason"] = scrub_hidden_text(payload["reason"], hidden_ids, hidden_names)
         if isinstance(payload.get("violations"), list):
-            payload["violations"] = [
-                {
-                    **v,
-                    "matched_excerpt": "",
-                    "reason": _scrub_student_text(
-                        str(v.get("reason", "")), hidden_ids, hidden_names
-                    ),
-                }
-                if isinstance(v, dict)
-                else v
-                for v in payload["violations"]
-            ]
+            payload["violations"] = scrub_violation_dicts(
+                payload["violations"], hidden_ids, hidden_names
+            )
         return payload
 
     return payload
@@ -398,13 +284,7 @@ async def run_assignment_dry_run(
     req: DryRunRequest,
 ) -> DryRunResponse:
     """执行 0 LLM 公开用例一键试运行（不写 submissions 表，过截止时间但已发布仍允许自测）。"""
-    asg_res = await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-    asg = asg_res.scalar_one_or_none()
-    if asg is None or not asg.is_published:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="作业不存在或尚未发布",
-        )
+    asg = await get_published_assignment(db, assignment_id)
 
     lang_str = asg.language
     _validate_filename_matches_language(req.filename, lang_str)
@@ -431,39 +311,11 @@ async def run_assignment_dry_run(
 
     if static_res.infra_error:
         pub_cases = [tc for tc in test_cases if tc.is_public]
-        infra_sb = SandboxRunResult(
-            ok=False,
-            status="infra_error",
-            exit_code=-1,
-            duration_ms=0,
-            passed_count=0,
-            total_count=len(pub_cases),
-            pass_rate=0.0,
-            public_passed=0,
-            public_total=len(pub_cases),
-            hidden_passed=0,
-            hidden_total=0,
-            stdout="",
-            stderr=SANDBOX_INFRA_ERROR_MSG,
-            case_results=[
-                CaseExecutionResult(
-                    case_id=c.case_id,
-                    is_public=True,
-                    passed=False,
-                    input=c.input,
-                    expected=c.expected,
-                    actual=None,
-                    error=SANDBOX_INFRA_ERROR_MSG,
-                    error_line=None,
-                )
-                for c in pub_cases
-            ],
-        )
         return DryRunResponse(
             assignment_id=asg_uuid,
             language=AssignmentLanguage(lang_str),
             static_check=static_res,
-            sandbox_result=infra_sb,
+            sandbox_result=build_infra_error_sandbox_result(pub_cases, SANDBOX_INFRA_ERROR_MSG),
             short_circuited=False,
             signature_gated=False,
             total_tokens=0,
@@ -598,36 +450,18 @@ async def create_reviewing_submission_tx1(
 ) -> PreparedStreamReview:
     """短事务 1：校验作业截止与状态锁，写入 submissions(status='ai_reviewing') 后立即关闭连接。"""
     async with session_factory() as db:
-        asg = (
-            await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-        ).scalar_one_or_none()
-        if asg is None or not asg.is_published:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="作业不存在或尚未发布",
-            )
+        asg = await get_published_assignment(db, assignment_id)
 
         _validate_filename_matches_language(req.filename, asg.language)
 
         now_utc = datetime.now(UTC)
-        if asg.deadline is not None:
-            deadline_utc = _ensure_utc(asg.deadline)
-            if now_utc > deadline_utc:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="作业已过截止时间，现仅支持试运行公开用例",
-                )
-
-        existing_stmt = (
-            select(Submission)
-            .where(
-                Submission.assignment_id == assignment_id,
-                Submission.student_id == student.id,
+        if asg.deadline is not None and now_utc > _ensure_utc(asg.deadline):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="作业已过截止时间，现仅支持试运行公开用例",
             )
-            .order_by(Submission.version_no.asc(), Submission.id.asc())
-            .with_for_update()
-        )
-        existing_subs = (await db.execute(existing_stmt)).scalars().all()
+
+        existing_subs = await lock_submission_group(db, assignment_id, student.id)
 
         if any(s.status == SubmissionStatus.CORRECT.value for s in existing_subs):
             raise HTTPException(
@@ -877,6 +711,44 @@ async def _emit_cached_pipeline_events(
     )
 
 
+def _build_review_report_orm(
+    *,
+    submission_id: UUID,
+    model_name: str,
+    report: ReviewResultSchema,
+    tool_evidence: ToolEvidenceBundle,
+    passed_ai_gate: bool,
+    authoritative_pass_rate: float,
+    pub_passed: int,
+    pub_total: int,
+    hid_passed: int,
+    hid_total: int,
+    created_at: datetime,
+) -> ReviewReport:
+    return ReviewReport(
+        submission_id=submission_id,
+        model_name=(model_name or settings.LLM_MODEL)[:64],
+        ai_score=round(float(report.overall_score), 2),
+        passed_ai_gate=passed_ai_gate,
+        test_pass_rate=authoritative_pass_rate,
+        public_passed_count=pub_passed,
+        public_total_count=pub_total,
+        hidden_passed_count=hid_passed,
+        hidden_total_count=hid_total,
+        rubric_scores=[item.model_dump(mode="json") for item in report.rubric_scores],
+        annotations=[ann.model_dump(mode="json") for ann in report.annotations],
+        tool_evidence=tool_evidence.model_dump(mode="json"),
+        guardrail_audit=report.guardrail_audit.model_dump(mode="json"),
+        summary_markdown=report.summary_markdown,
+        short_circuited=bool(report.short_circuited),
+        signature_gated=bool(report.signature_gated),
+        is_degraded=bool(report.is_degraded),
+        total_tokens=int(report.total_tokens),
+        latency_ms=int(report.latency_ms),
+        created_at=created_at,
+    )
+
+
 async def finalize_submission_review_tx2(
     *,
     session_factory: async_sessionmaker[AsyncSession],
@@ -899,10 +771,8 @@ async def finalize_submission_review_tx2(
     raw_passed_ai_gate = gate.passed_ai_gate
 
     tests_res = tool_evidence.tests
-    pub_passed = gate.public_passed
-    pub_total = gate.public_total
-    hid_passed = gate.hidden_passed
-    hid_total = gate.hidden_total
+    pub_passed, pub_total = gate.public_passed, gate.public_total
+    hid_passed, hid_total = gate.hidden_passed, gate.hidden_total
     authoritative_pass_rate = (
         round(gate.total_passed / gate.total_count, 3) if gate.total_count > 0 else 0.0
     )
@@ -911,65 +781,40 @@ async def finalize_submission_review_tx2(
     stale_status_preserved = False
 
     async with session_factory() as db:
-        # 统一按 (assignment_id, student_id) 升序 (version_no, id) 加组级 FOR UPDATE 行锁，
-        # 与 tx1 及教师终审 submit_teacher_review_decision 保持严格一致的加锁顺序，
-        # 杜绝 Read Committed 下 tx2 与教师标 correct 的并发竞态和死锁。
-        group_lock_stmt = (
-            select(Submission)
-            .where(
-                Submission.assignment_id == prepared.assignment_id,
-                Submission.student_id == prepared.student_id,
-            )
-            .order_by(Submission.version_no.asc(), Submission.id.asc())
-            .with_for_update()
-            .execution_options(populate_existing=True)
+        group_subs = await lock_submission_group(
+            db,
+            prepared.assignment_id,
+            prepared.student_id,
+            populate_existing=True,
         )
-        group_subs = list((await db.execute(group_lock_stmt)).scalars().all())
         sub = next((s for s in group_subs if s.id == prepared.submission_id), None)
         if sub is None:
             raise RuntimeError(f"目标提交记录不存在: {prepared.submission_id}")
 
         now_utc = datetime.now(UTC)
 
-        # 幂等与僵尸回收竞态保护：若当前提交在流式运行期间已被僵尸巡检或断连补偿置为非 ai_reviewing
-        # （如 failed），严禁将其复活为 pending_teacher / ai_rejected，也严禁覆盖其他新版记录！
         if sub.status != SubmissionStatus.AI_REVIEWING.value:
             stale_status_preserved = True
             effective_passed_ai_gate = False
             final_status = SubmissionStatus(sub.status)
             existing_rep = (
                 await db.execute(
-                    select(ReviewReport.id)
-                    .where(ReviewReport.submission_id == sub.id)
-                    .limit(1)
+                    select(ReviewReport.id).where(ReviewReport.submission_id == sub.id).limit(1)
                 )
             ).scalar_one_or_none()
             if existing_rep is None:
                 db.add(
-                    ReviewReport(
+                    _build_review_report_orm(
                         submission_id=sub.id,
-                        model_name=(model_name or settings.LLM_MODEL)[:64],
-                        ai_score=round(float(report.overall_score), 2),
+                        model_name=model_name,
+                        report=report,
+                        tool_evidence=tool_evidence,
                         passed_ai_gate=False,
-                        test_pass_rate=authoritative_pass_rate,
-                        public_passed_count=pub_passed,
-                        public_total_count=pub_total,
-                        hidden_passed_count=hid_passed,
-                        hidden_total_count=hid_total,
-                        rubric_scores=[
-                            item.model_dump(mode="json") for item in report.rubric_scores
-                        ],
-                        annotations=[
-                            ann.model_dump(mode="json") for ann in report.annotations
-                        ],
-                        tool_evidence=tool_evidence.model_dump(mode="json"),
-                        guardrail_audit=report.guardrail_audit.model_dump(mode="json"),
-                        summary_markdown=report.summary_markdown,
-                        short_circuited=bool(report.short_circuited),
-                        signature_gated=bool(report.signature_gated),
-                        is_degraded=bool(report.is_degraded),
-                        total_tokens=int(report.total_tokens),
-                        latency_ms=int(report.latency_ms),
+                        authoritative_pass_rate=authoritative_pass_rate,
+                        pub_passed=pub_passed,
+                        pub_total=pub_total,
+                        hid_passed=hid_passed,
+                        hid_total=hid_total,
                         created_at=now_utc,
                     )
                 )
@@ -977,56 +822,39 @@ async def finalize_submission_review_tx2(
             correct_exists = None
             newer_active_exists = None
         else:
-            # 基于已完成组级 FOR UPDATE 加锁后的最新已提交快照判定 correct 与更新活跃版本
             correct_exists = next(
                 (s.id for s in group_subs if s.status == SubmissionStatus.CORRECT.value),
                 None,
             )
-
-            # 单调版本保护：检查是否已有更高 version_no 的新提交处于 pending_teacher 或 correct
             newer_active_exists = next(
                 (
                     s.id
                     for s in group_subs
                     if s.version_no > sub.version_no
                     and s.status
-                    in (
-                        SubmissionStatus.PENDING_TEACHER.value,
-                        SubmissionStatus.CORRECT.value,
-                    )
+                    in (SubmissionStatus.PENDING_TEACHER.value, SubmissionStatus.CORRECT.value)
                 ),
                 None,
             )
-
             effective_passed_ai_gate = (
-                raw_passed_ai_gate
-                and (correct_exists is None)
-                and (newer_active_exists is None)
+                raw_passed_ai_gate and (correct_exists is None) and (newer_active_exists is None)
             )
 
-            report_row = ReviewReport(
-                submission_id=sub.id,
-                model_name=(model_name or settings.LLM_MODEL)[:64],
-                ai_score=round(float(report.overall_score), 2),
-                passed_ai_gate=effective_passed_ai_gate,
-                test_pass_rate=authoritative_pass_rate,
-                public_passed_count=pub_passed,
-                public_total_count=pub_total,
-                hidden_passed_count=hid_passed,
-                hidden_total_count=hid_total,
-                rubric_scores=[item.model_dump(mode="json") for item in report.rubric_scores],
-                annotations=[ann.model_dump(mode="json") for ann in report.annotations],
-                tool_evidence=tool_evidence.model_dump(mode="json"),
-                guardrail_audit=report.guardrail_audit.model_dump(mode="json"),
-                summary_markdown=report.summary_markdown,
-                short_circuited=bool(report.short_circuited),
-                signature_gated=bool(report.signature_gated),
-                is_degraded=bool(report.is_degraded),
-                total_tokens=int(report.total_tokens),
-                latency_ms=int(report.latency_ms),
-                created_at=now_utc,
+            db.add(
+                _build_review_report_orm(
+                    submission_id=sub.id,
+                    model_name=model_name,
+                    report=report,
+                    tool_evidence=tool_evidence,
+                    passed_ai_gate=effective_passed_ai_gate,
+                    authoritative_pass_rate=authoritative_pass_rate,
+                    pub_passed=pub_passed,
+                    pub_total=pub_total,
+                    hid_passed=hid_passed,
+                    hid_total=hid_total,
+                    created_at=now_utc,
+                )
             )
-            db.add(report_row)
 
             if effective_passed_ai_gate:
                 old_pending_subs = [
@@ -1039,29 +867,21 @@ async def finalize_submission_review_tx2(
                     old_sub.status = SubmissionStatus.SUPERSEDED.value
                     old_sub.updated_at = now_utc
                     superseded_submission_id = old_sub.id
-
                 if old_pending_subs:
-                    # 关键红线顺序：先 flush 释放部分唯一索引 uq_sub_one_pending_per_stu 槽位
+                    # 先 flush 释放部分唯一索引 uq_sub_one_pending_per_stu 槽位
                     await db.flush()
-
                 final_status = SubmissionStatus.PENDING_TEACHER
-                sub.status = final_status.value
-                sub.updated_at = now_utc
             elif (
                 correct_exists is not None or newer_active_exists is not None
             ) and raw_passed_ai_gate:
                 final_status = SubmissionStatus.SUPERSEDED
-                sub.status = final_status.value
-                sub.updated_at = now_utc
             elif gate.outcome == "failed":
                 final_status = SubmissionStatus.FAILED
-                sub.status = final_status.value
-                sub.updated_at = now_utc
             else:
                 final_status = SubmissionStatus.AI_REJECTED
-                sub.status = final_status.value
-                sub.updated_at = now_utc
 
+            sub.status = final_status.value
+            sub.updated_at = now_utc
             await db.commit()
 
     if stale_status_preserved:
@@ -1121,11 +941,11 @@ async def finalize_submission_review_tx2(
         max(hid_total, configured_hidden_total),
         evaluated=tests_evaluated,
     )
-    hidden_ids, hidden_names = _collect_hidden_tokens(prepared.review_context.test_cases)
+    _, hidden_ids, hidden_names = collect_hidden_case_tokens(prepared.review_context.test_cases)
     student_rubric_scores = [
         item.model_copy(
             update={
-                "rationale": _scrub_student_text(item.rationale, hidden_ids, hidden_names)[:400]
+                "rationale": scrub_hidden_text(item.rationale, hidden_ids, hidden_names)[:400]
             }
         )
         for item in report.rubric_scores
@@ -1213,6 +1033,17 @@ async def stream_submission_review_events(
             return await pipeline.execute(prepared.review_context, emit=_on_stage_event)
         finally:
             await queue.put(None)
+
+    async def _cancel_and_compensate() -> None:
+        nonlocal compensated
+        if pipeline_task is not None and not pipeline_task.done():
+            pipeline_task.cancel()
+            with contextlib.suppress(BaseException):
+                await pipeline_task
+        if not terminal_committed and not compensated:
+            with contextlib.suppress(BaseException):
+                await _shielded_mark_failed(session_factory, prepared.submission_id)
+            compensated = True
 
     try:
         try:
@@ -1313,14 +1144,7 @@ async def stream_submission_review_events(
             duration_ms=total_ms,
         )
     except (asyncio.CancelledError, GeneratorExit):
-        if pipeline_task is not None and not pipeline_task.done():
-            pipeline_task.cancel()
-            with contextlib.suppress(BaseException):
-                await pipeline_task
-        if not terminal_committed and not compensated:
-            with contextlib.suppress(BaseException):
-                await _shielded_mark_failed(session_factory, prepared.submission_id)
-            compensated = True
+        await _cancel_and_compensate()
         raise
     except Exception as exc:
         logger.exception(
@@ -1328,10 +1152,7 @@ async def stream_submission_review_events(
             prepared.submission_id,
             exc,
         )
-        if not terminal_committed and not compensated:
-            with contextlib.suppress(BaseException):
-                await _shielded_mark_failed(session_factory, prepared.submission_id)
-            compensated = True
+        await _cancel_and_compensate()
 
         with contextlib.suppress(BaseException):
             if not await request.is_disconnected():
@@ -1351,14 +1172,7 @@ async def stream_submission_review_events(
                 )
     finally:
         try:
-            if pipeline_task is not None and not pipeline_task.done():
-                pipeline_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await pipeline_task
-            if not terminal_committed and not compensated:
-                with contextlib.suppress(BaseException):
-                    await _shielded_mark_failed(session_factory, prepared.submission_id)
-                compensated = True
+            await _cancel_and_compensate()
         finally:
             release_semaphore()
 

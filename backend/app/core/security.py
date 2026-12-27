@@ -106,21 +106,19 @@ def decode_access_token(token: str) -> dict[str, Any]:
         ) from exc
 
 
-async def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> User:
-    """校验 Bearer Token 并加载当前登录用户实体。"""
+def extract_user_id_from_credentials(
+    credentials: HTTPAuthorizationCredentials | None,
+) -> UUID:
+    """校验 Bearer 认证头并解析用户 UUID，供普通路由与零占库流式路由共同复用。"""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="未提供有效的 Bearer 认证令牌",
             headers={"WWW-Authenticate": "Bearer"},
         )
-
     payload = decode_access_token(credentials.credentials)
     try:
-        user_uuid = UUID(str(payload["sub"]))
+        return UUID(str(payload["sub"]))
     except (ValueError, TypeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -128,8 +126,14 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-    stmt = select(User).where(User.id == user_uuid)
-    result = await db.execute(stmt)
+
+async def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> User:
+    """校验 Bearer Token 并加载当前登录用户实体。"""
+    user_uuid = extract_user_id_from_credentials(credentials)
+    result = await db.execute(select(User).where(User.id == user_uuid))
     user = result.scalar_one_or_none()
     if user is None:
         raise HTTPException(

@@ -49,9 +49,5 @@ class SolutionPostCreateRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=30000)
 
 
-class SolutionPostUpdateRequest(BaseModel):
+class SolutionPostUpdateRequest(SolutionPostCreateRequest):
     """PUT /api/v1/assignments/{assignment_id}/solutions/{post_id} 编辑题解请求体。"""
-
-    title: str = Field(..., min_length=1, max_length=128)
-    content_md: str = Field(..., min_length=1, max_length=10000)
-    code: str = Field(..., min_length=1, max_length=30000)

@@ -59,14 +59,16 @@ def validate_source_code_size(v: str) -> str:
 # ==============================================================================
 
 
-class DryRunRequest(BaseModel):
-    """POST /api/v1/assignments/{id}/dry-run 请求体。"""
-
+class _SourceSubmissionRequest(BaseModel):
     filename: str = Field(default="solution.py", min_length=1, max_length=64)
     source_code: str = Field(..., min_length=1)
 
     _check_filename = field_validator("filename")(validate_safe_source_filename)
     _check_source = field_validator("source_code")(validate_source_code_size)
+
+
+class DryRunRequest(_SourceSubmissionRequest):
+    """POST /api/v1/assignments/{id}/dry-run 请求体。"""
 
 
 class DryRunResponse(BaseModel):
@@ -86,14 +88,8 @@ class DryRunResponse(BaseModel):
 # ==============================================================================
 
 
-class SubmissionStreamRequest(BaseModel):
+class SubmissionStreamRequest(_SourceSubmissionRequest):
     """POST /api/v1/assignments/{id}/submissions/stream 请求体。"""
-
-    filename: str = Field(default="solution.py", min_length=1, max_length=64)
-    source_code: str = Field(..., min_length=1)
-
-    _check_filename = field_validator("filename")(validate_safe_source_filename)
-    _check_source = field_validator("source_code")(validate_source_code_size)
 
 
 class SSEStageProgressPayload(BaseModel):
@@ -252,80 +248,56 @@ class StudentToolEvidenceDTO(BaseModel):
     tests: StudentSandboxSummary | None = None
 
 
-class StudentReviewReportDetailResponse(BaseModel):
+class _ReviewReportDetailBase(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    report_id: UUID
+    submission_id: UUID
+    assignment_id: UUID
+    student_id: UUID
+    version_no: int = Field(..., ge=1)
+    filename: str
+    language: AssignmentLanguage
+    source_code: str
+    code_sha256: str = Field(..., min_length=64, max_length=64)
+    status: SubmissionStatus
+    model_name: str
+    ai_score: float = Field(..., ge=0, le=100)
+    ai_pass_threshold: float = Field(..., ge=0, le=100)
+    passed_ai_gate: bool
+    public_passed_count: int = Field(default=0, ge=0)
+    public_total_count: int = Field(default=0, ge=0)
+    rubric_scores: list[RubricItemScore] = Field(default_factory=list)
+    annotations: list[CodeAnnotation] = Field(default_factory=list)
+    guardrail_audit: GuardrailAudit = Field(default_factory=GuardrailAudit)
+    summary_markdown: str
+    short_circuited: bool = False
+    signature_gated: bool = False
+    is_degraded: bool = False
+    total_tokens: int = Field(default=0, ge=0)
+    latency_ms: int = Field(default=0, ge=0)
+    teacher_review: TeacherReviewSummaryDTO | None = None
+    created_at: datetime
+
+
+class StudentReviewReportDetailResponse(_ReviewReportDetailBase):
     """GET /api/v1/submissions/{id}/report 学生视角评审报告详情（与教师视角严格隔离）。"""
 
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
     viewer_role: Literal["student"] = "student"
-    report_id: UUID
-    submission_id: UUID
-    assignment_id: UUID
-    student_id: UUID
-    version_no: int = Field(..., ge=1)
-    filename: str
-    language: AssignmentLanguage
-    source_code: str
-    code_sha256: str = Field(..., min_length=64, max_length=64)
-    status: SubmissionStatus
-    model_name: str
-    ai_score: float = Field(..., ge=0, le=100)
-    ai_pass_threshold: float = Field(..., ge=0, le=100)
-    passed_ai_gate: bool
-    public_passed_count: int = Field(default=0, ge=0)
-    public_total_count: int = Field(default=0, ge=0)
     hidden_test_status: HiddenTestCoarseStatus = "not_evaluated"
-    rubric_scores: list[RubricItemScore] = Field(default_factory=list)
-    annotations: list[CodeAnnotation] = Field(default_factory=list)
     tool_evidence: StudentToolEvidenceDTO = Field(default_factory=StudentToolEvidenceDTO)
-    guardrail_audit: GuardrailAudit = Field(default_factory=GuardrailAudit)
-    summary_markdown: str
-    short_circuited: bool = False
-    signature_gated: bool = False
-    is_degraded: bool = False
-    total_tokens: int = Field(default=0, ge=0)
-    latency_ms: int = Field(default=0, ge=0)
-    teacher_review: TeacherReviewSummaryDTO | None = None
-    created_at: datetime
 
 
-class TeacherReviewReportDetailResponse(BaseModel):
+class TeacherReviewReportDetailResponse(_ReviewReportDetailBase):
     """GET /api/v1/submissions/{id}/report 教师视角完整核验报告详情（保留完整隐藏用例明细）。"""
 
-    model_config = ConfigDict(from_attributes=True)
-
     viewer_role: Literal["teacher"] = "teacher"
-    report_id: UUID
-    submission_id: UUID
-    assignment_id: UUID
-    student_id: UUID
-    version_no: int = Field(..., ge=1)
-    filename: str
-    language: AssignmentLanguage
-    source_code: str
-    code_sha256: str = Field(..., min_length=64, max_length=64)
-    status: SubmissionStatus
-    model_name: str
-    ai_score: float = Field(..., ge=0, le=100)
-    ai_pass_threshold: float = Field(..., ge=0, le=100)
-    passed_ai_gate: bool
     test_pass_rate: float = Field(..., ge=0.0, le=1.0)
-    public_passed_count: int = Field(default=0, ge=0)
-    public_total_count: int = Field(default=0, ge=0)
     hidden_passed_count: int = Field(default=0, ge=0)
     hidden_total_count: int = Field(default=0, ge=0)
-    rubric_scores: list[RubricItemScore] = Field(default_factory=list)
-    annotations: list[CodeAnnotation] = Field(default_factory=list)
     tool_evidence: ToolEvidenceBundle | dict[str, Any] = Field(default_factory=dict)
-    guardrail_audit: GuardrailAudit = Field(default_factory=GuardrailAudit)
-    summary_markdown: str
-    short_circuited: bool = False
-    signature_gated: bool = False
-    is_degraded: bool = False
-    total_tokens: int = Field(default=0, ge=0)
-    latency_ms: int = Field(default=0, ge=0)
-    teacher_review: TeacherReviewSummaryDTO | None = None
-    created_at: datetime
 
 
 ReviewReportDetailResponse = Annotated[

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -34,19 +34,20 @@ from app.schemas.profile import (
     ScoreTrendPointDTO,
     StudentClassSummaryDTO,
 )
+from app.services._common import (
+    compute_report_hidden_status,
+)
+from app.services._common import (
+    ensure_utc as _ensure_utc,
+)
 from app.services.assignment_service import (
     _fetch_assignment_aggregates,
     _fetch_student_latest_progress,
 )
-from review_engine.schemas import compute_hidden_test_status
 
 PublicProblemStatusFilter = Literal["all", "passed", "attempted", "unsubmitted"]
 PublicProblemSortBy = Literal["default", "pass_rate_desc", "participants_desc", "newest"]
 ProfileProblemScope = Literal["submitted", "passed", "unpassed", "all"]
-
-
-def _ensure_utc(dt: datetime) -> datetime:
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 def _format_entry_hint_text(language: str, entry_signature: dict[str, object] | None) -> str:
@@ -60,22 +61,7 @@ def _build_profile_submission_dto(sub: Submission) -> ProfileSubmissionItemDTO:
     rep = sub.review_report
     tr = sub.teacher_review
     asg = sub.assignment
-
-    hidden_status = None
-    if rep is not None:
-        raw_cases = asg.test_cases_config or []
-        config_hidden_total = sum(
-            1 for c in raw_cases if isinstance(c, dict) and not bool(c.get("is_public", True))
-        )
-        effective_hidden_total = max(int(rep.hidden_total_count or 0), config_hidden_total)
-        tests_evaluated = isinstance(rep.tool_evidence, dict) and isinstance(
-            rep.tool_evidence.get("tests"), dict
-        )
-        hidden_status = compute_hidden_test_status(
-            int(rep.hidden_passed_count or 0),
-            effective_hidden_total,
-            evaluated=tests_evaluated,
-        )
+    hidden_status = compute_report_hidden_status(rep, asg) if rep is not None else None
 
     return ProfileSubmissionItemDTO(
         id=sub.id,

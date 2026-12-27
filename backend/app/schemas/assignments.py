@@ -202,31 +202,5 @@ class AssignmentCreateRequest(BaseModel):
         return self
 
 
-class AssignmentUpdateRequest(BaseModel):
+class AssignmentUpdateRequest(AssignmentCreateRequest):
     """PUT /api/v1/teacher/assignments/{id} 教师更新作业配置请求体。"""
-
-    title: str = Field(..., min_length=1, max_length=128)
-    description_md: str = Field(..., min_length=1)
-    language: AssignmentLanguage = AssignmentLanguage.PYTHON
-    starter_code: str = Field(..., min_length=1)
-    reference_solution: str | None = None
-    entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
-    rubric_config: list[RubricDimensionSpec] = Field(..., min_length=1)
-    test_cases_config: list[SandboxTestCaseSpec] = Field(..., min_length=1)
-    ai_pass_threshold: float = Field(default=60.0, ge=0, le=100)
-    max_score: float = Field(default=100.0, gt=0, le=100)
-    policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
-    deadline: datetime | None = None
-    is_published: bool = True
-
-    @model_validator(mode="after")
-    def validate_update_payload(self) -> AssignmentUpdateRequest:
-        self.entry_signature = _validate_assignment_rules(
-            language=self.language,
-            entry_signature=self.entry_signature,
-            rubric_config=self.rubric_config,
-            test_cases_config=self.test_cases_config,
-            ai_pass_threshold=self.ai_pass_threshold,
-            max_score=self.max_score,
-        )
-        return self
