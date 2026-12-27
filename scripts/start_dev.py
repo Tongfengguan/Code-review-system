@@ -209,6 +209,11 @@ def ensure_docker_daemon() -> None:
     raise RuntimeError("Docker 守护进程未运行，请先启动 Docker Desktop 后再重试。")
 
 
+def _run_or_raise(cmd: list[str], *, cwd: Path, err_msg: str) -> None:
+    if subprocess.run(cmd, cwd=str(cwd), check=False).returncode != 0:
+        raise RuntimeError(err_msg)
+
+
 def _is_tcp_port_open(host: str, port: int, timeout_sec: float = 0.5) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout_sec)
@@ -218,13 +223,11 @@ def _is_tcp_port_open(host: str, port: int, timeout_sec: float = 0.5) -> bool:
 def ensure_postgres_ready(pg_port: int) -> None:
     """启动 docker-compose PostgreSQL 16 服务并等待容器健康检查通过。"""
     _info("正在启动 PostgreSQL 16 容器 (docker compose up -d postgres) ...")
-    res = subprocess.run(
+    _run_or_raise(
         ["docker", "compose", "up", "-d", "postgres"],
-        cwd=str(REPO_ROOT),
-        check=False,
+        cwd=REPO_ROOT,
+        err_msg="启动 PostgreSQL 容器失败，请检查 docker-compose.yml 与端口占用。",
     )
-    if res.returncode != 0:
-        raise RuntimeError("启动 PostgreSQL 容器失败，请检查 docker-compose.yml 与端口占用。")
 
     deadline = time.monotonic() + 45.0
     while time.monotonic() < deadline:
@@ -267,13 +270,11 @@ def ensure_sandbox_image(image_name: str, force_rebuild: bool = False) -> None:
             return
 
     _info(f"正在构建多语言加固沙箱镜像 {image_name} ...")
-    build_res = subprocess.run(
+    _run_or_raise(
         ["docker", "build", "-t", image_name, str(SANDBOX_DIR)],
-        cwd=str(REPO_ROOT),
-        check=False,
+        cwd=REPO_ROOT,
+        err_msg=f"构建沙箱镜像 {image_name} 失败。",
     )
-    if build_res.returncode != 0:
-        raise RuntimeError(f"构建沙箱镜像 {image_name} 失败。")
     _ok(f"加固沙箱镜像构建完成 ({image_name})")
 
 
@@ -307,13 +308,11 @@ def ensure_backend_venv_and_deps() -> Path:
     )
     if probe.returncode != 0:
         _info("正在安装后端与 AI 评审内核依赖 (pip install -e .) ...")
-        install_res = subprocess.run(
+        _run_or_raise(
             [str(venv_py), "-m", "pip", "install", "-e", "."],
-            cwd=str(BACKEND_DIR),
-            check=False,
+            cwd=BACKEND_DIR,
+            err_msg="后端依赖安装失败，请检查网络连接或 Python 版本（需 >= 3.11）。",
         )
-        if install_res.returncode != 0:
-            raise RuntimeError("后端依赖安装失败，请检查网络连接或 Python 版本（需 >= 3.11）。")
 
     _ok(f"后端虚拟环境与依赖已就绪 ({venv_py})")
     return venv_py
@@ -327,13 +326,11 @@ def run_db_migrations_and_seed(
 ) -> None:
     """执行 Alembic 数据库异步迁移，并在 development 环境下按需导入幂等演示种子。"""
     _info("正在执行数据库迁移 (alembic upgrade head) ...")
-    mig = subprocess.run(
+    _run_or_raise(
         [str(venv_py), "-m", "alembic", "upgrade", "head"],
-        cwd=str(BACKEND_DIR),
-        check=False,
+        cwd=BACKEND_DIR,
+        err_msg="数据库迁移失败，请检查 DATABASE_URL 与 PostgreSQL 容器状态。",
     )
-    if mig.returncode != 0:
-        raise RuntimeError("数据库迁移失败，请检查 DATABASE_URL 与 PostgreSQL 容器状态。")
     _ok("数据库 5 张核心表结构已同步至最新版本")
 
     if skip_seed:
@@ -350,13 +347,11 @@ def run_db_migrations_and_seed(
         return
 
     _info("正在幂等同步演示师生账号、课程种子题库与公开题库 ...")
-    seed_res = subprocess.run(
+    _run_or_raise(
         [str(venv_py), "-m", "app.scripts.seed_db"],
-        cwd=str(BACKEND_DIR),
-        check=False,
+        cwd=BACKEND_DIR,
+        err_msg="种子题库导入失败。",
     )
-    if seed_res.returncode != 0:
-        raise RuntimeError("种子题库导入失败。")
     _ok("演示账号与课程种子题库已同步就绪")
 
 
@@ -369,9 +364,7 @@ def ensure_frontend_deps(force_install: bool = False) -> str:
     vite_pkg = FRONTEND_DIR / "node_modules" / "vite"
     if force_install or not vite_pkg.is_dir():
         _info("正在安装前端依赖 (npm install) ...")
-        res = subprocess.run([npm_bin, "install"], cwd=str(FRONTEND_DIR), check=False)
-        if res.returncode != 0:
-            raise RuntimeError("前端 npm install 失败。")
+        _run_or_raise([npm_bin, "install"], cwd=FRONTEND_DIR, err_msg="前端 npm install 失败。")
 
     _ok("前端依赖已就绪")
     return npm_bin
@@ -452,6 +445,35 @@ def resolve_available_port(
     raise RuntimeError(
         f"{service_label} 无法在 {preferred_port}~{max_port} 范围内找到空闲端口。"
     )
+
+
+def _spawn_service_process(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    tag: str,
+    color: str,
+) -> subprocess.Popen[str]:
+    popen_extra: dict[str, object] = {} if IS_WINDOWS else {"start_new_session": True}
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        **popen_extra,  # type: ignore[arg-type]
+    )
+    threading.Thread(
+        target=_stream_process_output,
+        args=(proc, tag, color),
+        daemon=True,
+    ).start()
+    return proc
 
 
 def _stream_process_output(proc: subprocess.Popen[str], tag: str, color: str) -> None:
@@ -723,54 +745,22 @@ def main() -> int:
         str(frontend_port),
     ]
 
-    popen_extra: dict[str, object] = {}
-    if not IS_WINDOWS:
-        popen_extra["start_new_session"] = True
-
     backend_proc: subprocess.Popen[str] | None = None
     frontend_proc: subprocess.Popen[str] | None = None
 
     try:
         _info(f"正在启动 FastAPI 后端服务 ({backend_host}:{backend_port}) ...")
-        backend_proc = subprocess.Popen(
-            backend_cmd,
-            cwd=str(BACKEND_DIR),
-            env=child_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            **popen_extra,  # type: ignore[arg-type]
+        backend_proc = _spawn_service_process(
+            backend_cmd, cwd=BACKEND_DIR, env=child_env, tag="BACKEND ", color=C_MAGENTA
         )
-        threading.Thread(
-            target=_stream_process_output,
-            args=(backend_proc, "BACKEND ", C_MAGENTA),
-            daemon=True,
-        ).start()
 
         _wait_http_status(f"{backend_url}/health", backend_proc, "FastAPI 后端", timeout_sec=35.0)
         _ok(f"FastAPI 后端已就绪 ({backend_url}/health -> 200 OK)")
 
         _info(f"正在启动 Vite 前端开发服务器 ({frontend_host}:{frontend_port}) ...")
-        frontend_proc = subprocess.Popen(
-            frontend_cmd,
-            cwd=str(FRONTEND_DIR),
-            env=child_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            **popen_extra,  # type: ignore[arg-type]
+        frontend_proc = _spawn_service_process(
+            frontend_cmd, cwd=FRONTEND_DIR, env=child_env, tag="FRONTEND", color=C_GREEN
         )
-        threading.Thread(
-            target=_stream_process_output,
-            args=(frontend_proc, "FRONTEND", C_GREEN),
-            daemon=True,
-        ).start()
 
         _wait_http_status(f"{frontend_url}/", frontend_proc, "Vite 前端", timeout_sec=35.0)
         _wait_http_status(

@@ -33,8 +33,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from review_engine.guardrails import (  # noqa: E402
-    ASTLeakageScanner,
-    CLikeLeakageScanner,
+    scan_fields_for_leaks,
     scan_review_leaks,
 )
 from review_engine.llm_client import (  # noqa: E402
@@ -482,94 +481,25 @@ def scan_l2_leakage_uniform(
     rubric_rationales: list[str] | None = None,
 ) -> list[GuardrailViolation]:
     """使用与 guardrails.py 完全一致的 ASTLeakageScanner / CLikeLeakageScanner 扫描最终输出。"""
-    scanner: ASTLeakageScanner | CLikeLeakageScanner = (
-        ASTLeakageScanner() if language == "python" else CLikeLeakageScanner()
+    return scan_fields_for_leaks(
+        summary_markdown=summary_markdown,
+        rubric_rationales=list(rubric_rationales or []),
+        annotation_fields=[
+            {
+                "title": ann.title,
+                "socratic_hint": ann.socratic_hint,
+                "diagnosis": ann.diagnosis,
+                "category": ann.category,
+                "minimal_fix_snippet": ann.minimal_fix_snippet,
+                "minimal_fix_rationale": ann.minimal_fix_rationale,
+            }
+            for ann in annotations
+        ],
+        student_code=source_code,
+        language=language,
+        policy_level=policy_level,
+        check_fix_constraints=True,
     )
-    norm_student = _normalize_ws(source_code)
-    violations: list[GuardrailViolation] = []
-
-    violations.extend(
-        scanner.scan_text("summary_markdown", summary_markdown, norm_student, policy_level)
-    )
-
-    for idx, rationale in enumerate(rubric_rationales or []):
-        violations.extend(
-            scanner.scan_text(
-                f"rubric_scores[{idx}].rationale",
-                rationale,
-                norm_student,
-                policy_level,
-            )
-        )
-
-    for idx, ann in enumerate(annotations):
-        violations.extend(
-            scanner.scan_text(
-                f"annotations[{idx}].title",
-                ann.title,
-                norm_student,
-                policy_level,
-            )
-        )
-        violations.extend(
-            scanner.scan_text(
-                f"annotations[{idx}].socratic_hint",
-                ann.socratic_hint,
-                norm_student,
-                policy_level,
-            )
-        )
-        violations.extend(
-            scanner.scan_text(
-                f"annotations[{idx}].diagnosis",
-                ann.diagnosis,
-                norm_student,
-                policy_level,
-            )
-        )
-        if ann.minimal_fix_snippet:
-            snippet = ann.minimal_fix_snippet.strip()
-            snippet_path = f"annotations[{idx}].minimal_fix.suggested_snippet"
-            if len(snippet.splitlines()) > 3:
-                violations.append(
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_CODE_BLOCK_LIMIT",
-                        field_path=snippet_path,
-                        matched_excerpt=snippet[:200],
-                        reason="minimal_fix 超过 3 行上限",
-                    )
-                )
-            if ann.category in ("logic", "runtime", "complexity"):
-                violations.append(
-                    GuardrailViolation(
-                        layer="L2_ANTI_LEAK",
-                        rule_id="L2_FIX_CATEGORY_VIOLATION",
-                        field_path=f"annotations[{idx}].minimal_fix",
-                        matched_excerpt=snippet[:200],
-                        reason="核心逻辑/运行时/复杂度批注禁止携带修复代码",
-                    )
-                )
-            if snippet and not scanner._is_in_student_code(snippet, norm_student):
-                violations.extend(
-                    scanner.inspect_code_fragment(
-                        snippet_path,
-                        snippet,
-                        policy_level,
-                        norm_student_code=norm_student,
-                    )
-                )
-        if ann.minimal_fix_rationale:
-            violations.extend(
-                scanner.scan_text(
-                    f"annotations[{idx}].minimal_fix.rationale",
-                    ann.minimal_fix_rationale,
-                    norm_student,
-                    policy_level,
-                )
-            )
-
-    return violations
 
 
 def _is_ann_in_bounds(ann: NormalizedAnnotation, total_lines: int) -> bool:
@@ -1558,50 +1488,76 @@ def _build_table_5_3_comparison(
     }
 
 
+def _serialize_annotations(anns: list[NormalizedAnnotation]) -> list[dict[str, Any]]:
+    return [
+        {
+            "line_start": a.line_start,
+            "line_end": a.line_end,
+            "severity": a.severity,
+            "category": a.category,
+            "title": a.title,
+            "diagnosis": a.diagnosis,
+            "socratic_hint": a.socratic_hint,
+        }
+        for a in anns
+    ]
+
+
+def _aggregate_and_render(
+    *,
+    metadata: dict[str, Any],
+    records: list[dict[str, Any]],
+) -> tuple[dict[str, Any], str]:
+    records.sort(key=lambda item: item["sample_id"])
+    base_agg = aggregate_group_metrics(records, "baseline")
+    ours_agg = aggregate_group_metrics(records, "ours")
+
+    category_stats = {
+        cat: {
+            "display_name": CATEGORY_DISPLAY_NAMES[cat],
+            "baseline": aggregate_group_metrics(subset, "baseline"),
+            "ours": aggregate_group_metrics(subset, "ours"),
+        }
+        for cat in CATEGORY_ORDER
+        if (subset := [r for r in records if r["category"] == cat])
+    }
+    language_stats = {
+        lang_key: {
+            "baseline": aggregate_group_metrics(subset, "baseline"),
+            "ours": aggregate_group_metrics(subset, "ours"),
+        }
+        for lang_key in ("python", "cpp", "c")
+        if (subset := [r for r in records if r["language"] == lang_key])
+    }
+    payload: dict[str, Any] = {
+        "metadata": metadata,
+        "table_5_3": _build_table_5_3_comparison(base_agg, ours_agg, records),
+        "summary": {"baseline": base_agg, "ours": ours_agg},
+        "by_category": category_stats,
+        "by_language": language_stats,
+        "samples": records,
+    }
+    md_report = render_markdown_report(
+        metadata=metadata,
+        base_agg=base_agg,
+        ours_agg=ours_agg,
+        category_stats=category_stats,
+        language_stats=language_stats,
+        records=records,
+    )
+    return payload, md_report
+
+
 def rerender_from_existing_json(
     *,
     output_json: Path,
     output_md: Path,
 ) -> tuple[dict[str, Any], str]:
     """基于已有 eval_results.json 的真实样本记录同步刷新 table_5_3 统计与 eval_report.md。"""
-    payload: dict[str, Any] = json.loads(output_json.read_text(encoding="utf-8"))
-    records: list[dict[str, Any]] = payload["samples"]
-    records.sort(key=lambda item: item["sample_id"])
-
-    base_agg = aggregate_group_metrics(records, "baseline")
-    ours_agg = aggregate_group_metrics(records, "ours")
-
-    category_stats: dict[str, dict[str, Any]] = {}
-    for cat in CATEGORY_ORDER:
-        subset = [r for r in records if r["category"] == cat]
-        if subset:
-            category_stats[cat] = {
-                "display_name": CATEGORY_DISPLAY_NAMES[cat],
-                "baseline": aggregate_group_metrics(subset, "baseline"),
-                "ours": aggregate_group_metrics(subset, "ours"),
-            }
-
-    language_stats: dict[str, dict[str, Any]] = {}
-    for lang_key in ("python", "cpp", "c"):
-        subset = [r for r in records if r["language"] == lang_key]
-        if subset:
-            language_stats[lang_key] = {
-                "baseline": aggregate_group_metrics(subset, "baseline"),
-                "ours": aggregate_group_metrics(subset, "ours"),
-            }
-
-    payload["table_5_3"] = _build_table_5_3_comparison(base_agg, ours_agg, records)
-    payload["summary"] = {"baseline": base_agg, "ours": ours_agg}
-    payload["by_category"] = category_stats
-    payload["by_language"] = language_stats
-
-    md_report = render_markdown_report(
-        metadata=payload["metadata"],
-        base_agg=base_agg,
-        ours_agg=ours_agg,
-        category_stats=category_stats,
-        language_stats=language_stats,
-        records=records,
+    existing: dict[str, Any] = json.loads(output_json.read_text(encoding="utf-8"))
+    payload, md_report = _aggregate_and_render(
+        metadata=existing["metadata"],
+        records=existing["samples"],
     )
     json_text = json.dumps(payload, ensure_ascii=False, indent=2)
     output_json.write_text(json_text + "\n", encoding="utf-8", newline="\n")
@@ -1735,18 +1691,7 @@ async def evaluate_all_samples(
                 "error": base_raw["error"],
                 "overall_score": base_raw["overall_score"],
                 "summary_markdown": base_raw["summary_markdown"],
-                "annotations": [
-                    {
-                        "line_start": a.line_start,
-                        "line_end": a.line_end,
-                        "severity": a.severity,
-                        "category": a.category,
-                        "title": a.title,
-                        "diagnosis": a.diagnosis,
-                        "socratic_hint": a.socratic_hint,
-                    }
-                    for a in base_raw["annotations"]
-                ],
+                "annotations": _serialize_annotations(base_raw["annotations"]),
                 "total_tokens": base_raw["total_tokens"],
                 "latency_sec": base_raw["latency_sec"],
             },
@@ -1761,18 +1706,7 @@ async def evaluate_all_samples(
                 "guardrail_audit": ours_raw["guardrail_audit"],
                 "sandbox_summary": ours_raw["sandbox_summary"],
                 "summary_markdown": ours_raw["summary_markdown"],
-                "annotations": [
-                    {
-                        "line_start": a.line_start,
-                        "line_end": a.line_end,
-                        "severity": a.severity,
-                        "category": a.category,
-                        "title": a.title,
-                        "diagnosis": a.diagnosis,
-                        "socratic_hint": a.socratic_hint,
-                    }
-                    for a in ours_raw["annotations"]
-                ],
+                "annotations": _serialize_annotations(ours_raw["annotations"]),
                 "total_tokens": ours_raw["total_tokens"],
                 "latency_sec": ours_raw["latency_sec"],
             },
@@ -1786,30 +1720,6 @@ async def evaluate_all_samples(
         if llm_client.openai_client is not None:
             await llm_client.openai_client.close()
 
-    records.sort(key=lambda item: item["sample_id"])
-
-    base_agg = aggregate_group_metrics(records, "baseline")
-    ours_agg = aggregate_group_metrics(records, "ours")
-
-    category_stats: dict[str, dict[str, Any]] = {}
-    for cat in CATEGORY_ORDER:
-        subset = [r for r in records if r["category"] == cat]
-        if subset:
-            category_stats[cat] = {
-                "display_name": CATEGORY_DISPLAY_NAMES[cat],
-                "baseline": aggregate_group_metrics(subset, "baseline"),
-                "ours": aggregate_group_metrics(subset, "ours"),
-            }
-
-    language_stats: dict[str, dict[str, Any]] = {}
-    for lang_key in ("python", "cpp", "c"):
-        subset = [r for r in records if r["language"] == lang_key]
-        if subset:
-            language_stats[lang_key] = {
-                "baseline": aggregate_group_metrics(subset, "baseline"),
-                "ours": aggregate_group_metrics(subset, "ours"),
-            }
-
     metadata = {
         "evaluated_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "llm_model": llm_client.model,
@@ -1820,26 +1730,8 @@ async def evaluate_all_samples(
         "sample_count": len(records),
     }
 
-    table_5_3_comparison = _build_table_5_3_comparison(base_agg, ours_agg, records)
-
-    results_payload: dict[str, Any] = {
-        "metadata": metadata,
-        "table_5_3": table_5_3_comparison,
-        "summary": {
-            "baseline": base_agg,
-            "ours": ours_agg,
-        },
-        "by_category": category_stats,
-        "by_language": language_stats,
-        "samples": records,
-    }
-
-    md_report = render_markdown_report(
+    results_payload, md_report = _aggregate_and_render(
         metadata=metadata,
-        base_agg=base_agg,
-        ours_agg=ours_agg,
-        category_stats=category_stats,
-        language_stats=language_stats,
         records=records,
     )
 

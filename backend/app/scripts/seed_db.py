@@ -75,212 +75,6 @@ DEMO_USERS: tuple[dict[str, str | None], ...] = (
     },
 )
 
-DEFAULT_SEED_ASSIGNMENTS: tuple[dict[str, Any], ...] = (
-    {
-        "title": "合并重叠区间",
-        "description_md": (
-            "### 题目描述\n"
-            "给定一个由若干闭区间组成的二维整数列表 `intervals`，"
-            "其中 `intervals[i] = [start_i, end_i]`。"
-            "请合并所有重叠或端点相连的区间，并按区间左端点升序返回不重叠的区间列表。\n\n"
-            "### 示例\n"
-            "- 输入：`[[1, 3], [2, 6], [8, 10], [15, 18]]`\n"
-            "- 输出：`[[1, 6], [8, 10], [15, 18]]`"
-        ),
-        "language": "python",
-        "starter_code": (
-            "def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:\n"
-            "    # 请在此实现区间合并逻辑\n"
-            "    return []\n"
-        ),
-        "reference_solution": (
-            "def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:\n"
-            "    if not intervals:\n"
-            "        return []\n"
-            "    ordered = sorted(intervals, key=lambda x: (x[0], x[1]))\n"
-            "    merged = [ordered[0][:]]\n"
-            "    for start, end in ordered[1:]:\n"
-            "        if start <= merged[-1][1]:\n"
-            "            merged[-1][1] = max(merged[-1][1], end)\n"
-            "        else:\n"
-            "            merged.append([start, end])\n"
-            "    return merged\n"
-        ),
-        "entry_signature": {
-            "name": "merge_intervals",
-            "required_args": 1,
-            "total_args": 1,
-        },
-        "rubric_config": [
-            {
-                "item_id": "correctness",
-                "title": "核心功能正确性",
-                "max_score": 50.0,
-                "criteria": "常规重叠区间与乱序输入能够准确排序并合并",
-            },
-            {
-                "item_id": "boundary",
-                "title": "边界条件处理",
-                "max_score": 30.0,
-                "criteria": "空列表、单元素列表、端点恰好相接触与完全包含区间处理无误",
-            },
-            {
-                "item_id": "quality",
-                "title": "时间复杂度与代码规范",
-                "max_score": 20.0,
-                "criteria": "排序后单趟线性扫描 O(n log n)，命名清晰无冗余告警",
-            },
-        ],
-        "test_cases_config": [
-            {
-                "case_id": "TC1",
-                "name": "基础重叠区间",
-                "is_public": True,
-                "input": [[[1, 3], [2, 6], [8, 10], [15, 18]]],
-                "expected": [[1, 6], [8, 10], [15, 18]],
-                "description": "标准重叠区间合并",
-            },
-            {
-                "case_id": "TC2",
-                "name": "端点相接合并",
-                "is_public": True,
-                "input": [[[1, 4], [4, 5]]],
-                "expected": [[1, 5]],
-                "description": "相邻端点相等视为可合并",
-            },
-            {
-                "case_id": "TC3",
-                "name": "乱序与完全包含",
-                "is_public": False,
-                "input": [[[5, 10], [1, 12], [3, 7]]],
-                "expected": [[1, 12]],
-                "description": "隐藏边界：乱序且大区间完全包裹小区间",
-            },
-            {
-                "case_id": "TC4",
-                "name": "单区间边界",
-                "is_public": False,
-                "input": [[[0, 0]]],
-                "expected": [[0, 0]],
-                "description": "隐藏边界：零长度单点区间",
-            },
-        ],
-        "ai_pass_threshold": 60.0,
-        "max_score": 100.0,
-        "policy_level": "strict_socratic",
-        "deadline": DEFAULT_FUTURE_DEADLINE.isoformat(),
-        "is_published": True,
-    },
-    {
-        "title": "括号序列合法性判定",
-        "description_md": (
-            "### 题目描述\n"
-            "给定一行仅由 `'('`, `')'`, `'['`, `']'`, `'{'`, `'}'` 组成的非空字符串，"
-            "请编写 C++17 `main()` 程序从标准输入读取该字符串，"
-            "若括号顺序与类型完全匹配输出 `YES`，否则输出 `NO`。\n\n"
-            "### 输入输出样例\n"
-            "- 输入：`{[()]}`\n"
-            "- 输出：`YES`"
-        ),
-        "language": "cpp",
-        "starter_code": (
-            "#include <iostream>\n"
-            "#include <string>\n"
-            "using namespace std;\n\n"
-            "int main() {\n"
-            "    string s;\n"
-            "    if (!(cin >> s)) return 0;\n"
-            "    // 请在此使用栈结构完成括号匹配判定\n"
-            "    cout << \"NO\" << endl;\n"
-            "    return 0;\n"
-            "}\n"
-        ),
-        "reference_solution": (
-            "#include <iostream>\n"
-            "#include <string>\n"
-            "#include <vector>\n"
-            "using namespace std;\n\n"
-            "int main() {\n"
-            "    string s;\n"
-            "    if (!(cin >> s)) return 0;\n"
-            "    vector<char> st;\n"
-            "    for (char ch : s) {\n"
-            "        if (ch == '(' || ch == '[' || ch == '{') {\n"
-            "            st.push_back(ch);\n"
-            "        } else {\n"
-            "            if (st.empty()) { cout << \"NO\\n\"; return 0; }\n"
-            "            char top = st.back(); st.pop_back();\n"
-            "            if ((ch == ')' && top != '(') || (ch == ']' && top != '[') || "
-            "(ch == '}' && top != '{')) { cout << \"NO\\n\"; return 0; }\n"
-            "        }\n"
-            "    }\n"
-            "    cout << (st.empty() ? \"YES\\n\" : \"NO\\n\");\n"
-            "    return 0;\n"
-            "}\n"
-        ),
-        "entry_signature": {},
-        "rubric_config": [
-            {
-                "item_id": "correctness",
-                "title": "括号匹配核心逻辑",
-                "max_score": 50.0,
-                "criteria": "嵌套与并列多类括号能够正确入栈出栈匹配",
-            },
-            {
-                "item_id": "boundary",
-                "title": "栈空与剩余左括号边界",
-                "max_score": 30.0,
-                "criteria": "首字符为右括号时不越界崩溃，遍历结束后检查栈是否为空",
-            },
-            {
-                "item_id": "quality",
-                "title": "C++17 规范与内存安全",
-                "max_score": 20.0,
-                "criteria": "合理使用 STL 容器，无未初始化变量与编译警告",
-            },
-        ],
-        "test_cases_config": [
-            {
-                "case_id": "TC1",
-                "name": "多层嵌套合法序列",
-                "is_public": True,
-                "input": "{[()]}\n",
-                "expected": "YES",
-                "description": "三种括号合法嵌套",
-            },
-            {
-                "case_id": "TC2",
-                "name": "交叉错位序列",
-                "is_public": True,
-                "input": "([)]\n",
-                "expected": "NO",
-                "description": "括号交叉不匹配",
-            },
-            {
-                "case_id": "TC3",
-                "name": "右括号开头防栈下溢",
-                "is_public": False,
-                "input": ")))(((\n",
-                "expected": "NO",
-                "description": "隐藏边界：空栈遇右括号防段错误",
-            },
-            {
-                "case_id": "TC4",
-                "name": "多余未闭合左括号",
-                "is_public": False,
-                "input": "(()[]{}\n",
-                "expected": "NO",
-                "description": "隐藏边界：扫描结束栈非空",
-            },
-        ],
-        "ai_pass_threshold": 60.0,
-        "max_score": 100.0,
-        "policy_level": "strict_socratic",
-        "deadline": DEFAULT_FUTURE_DEADLINE.isoformat(),
-        "is_published": True,
-    },
-)
-
 
 class SeedAssignmentSpec(AssignmentCreateRequest):
     """种子作业规范模型（显式保留并校验 reference_solution 参考解等完整种子字段）。"""
@@ -415,16 +209,7 @@ def _load_seed_assignment_specs(
     )
 
     loaded_specs = _load_specs_from_json_file(target_path)
-    sources: list[str] = []
-    if loaded_specs:
-        sources.append(str(target_path))
-    else:
-        loaded_specs = [
-            spec
-            for raw in DEFAULT_SEED_ASSIGNMENTS
-            if (spec := _normalize_raw_assignment(raw)) is not None
-        ]
-        sources.append("builtin_fallback")
+    sources: list[str] = [str(target_path)] if loaded_specs else []
 
     if (
         assignments_json_path is None
@@ -519,42 +304,29 @@ async def seed_database(
         )
         existing_asg = res.scalar_one_or_none()
 
+        fields: dict[str, Any] = {
+            "teacher_id": teacher_user.id,
+            "description_md": spec.description_md,
+            "language": spec.language.value,
+            "starter_code": spec.starter_code,
+            "reference_solution": spec.reference_solution,
+            "entry_signature": entry_sig_json,
+            "rubric_config": rubric_json,
+            "test_cases_config": cases_json,
+            "ai_pass_threshold": spec.ai_pass_threshold,
+            "max_score": spec.max_score,
+            "policy_level": spec.policy_level.value,
+            "deadline": deadline_utc,
+            "is_published": spec.is_published,
+            "updated_at": now,
+        }
+
         if existing_asg is None:
-            new_asg = Assignment(
-                teacher_id=teacher_user.id,
-                title=spec.title,
-                description_md=spec.description_md,
-                language=spec.language.value,
-                starter_code=spec.starter_code,
-                reference_solution=spec.reference_solution,
-                entry_signature=entry_sig_json,
-                rubric_config=rubric_json,
-                test_cases_config=cases_json,
-                ai_pass_threshold=spec.ai_pass_threshold,
-                max_score=spec.max_score,
-                policy_level=spec.policy_level.value,
-                deadline=deadline_utc,
-                is_published=spec.is_published,
-                created_at=now,
-                updated_at=now,
-            )
-            session.add(new_asg)
+            session.add(Assignment(title=spec.title, created_at=now, **fields))
             assignments_created += 1
         elif overwrite_existing:
-            existing_asg.teacher_id = teacher_user.id
-            existing_asg.description_md = spec.description_md
-            existing_asg.language = spec.language.value
-            existing_asg.starter_code = spec.starter_code
-            existing_asg.reference_solution = spec.reference_solution
-            existing_asg.entry_signature = entry_sig_json
-            existing_asg.rubric_config = rubric_json
-            existing_asg.test_cases_config = cases_json
-            existing_asg.ai_pass_threshold = spec.ai_pass_threshold
-            existing_asg.max_score = spec.max_score
-            existing_asg.policy_level = spec.policy_level.value
-            existing_asg.deadline = deadline_utc
-            existing_asg.is_published = spec.is_published
-            existing_asg.updated_at = now
+            for key, value in fields.items():
+                setattr(existing_asg, key, value)
             assignments_updated += 1
         else:
             if (
