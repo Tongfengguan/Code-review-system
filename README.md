@@ -86,26 +86,28 @@ stateDiagram-v2
 
 ### 界面截图
 
-> 注：以下截图采集于初版蓝色主题联调阶段；当前版本已升级为「奶油雾紫」暖象牙主题，并新增公开题库、个人中心、KaTeX 公式渲染、工作台反馈面板收起及趣味贴纸互动弹窗等特性。
-
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/login.png" alt="登录页"><br><sub>登录页</sub></td>
+    <td align="center"><img src="docs/screenshots/login.png" alt="登录页"><br><sub>登录与教师注册页</sub></td>
     <td align="center"><img src="docs/screenshots/hall.png" alt="作业大厅"><br><sub>学生 · 作业大厅</sub></td>
   </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/leaderboard.png" alt="排行榜"><br><sub>学生 · 脱敏排行榜</sub></td>
-    <td align="center"><img src="docs/screenshots/workbench.png" alt="编码工作台"><br><sub>学生 · Monaco 编码工作台</sub></td>
+    <td align="center"><img src="docs/screenshots/public_problems.png" alt="公开题库"><br><sub>通用 · 公开题库</sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/review.png" alt="AI 初审结果" width="60%"><br><sub>学生 · AI 初审：行级批注、4 步流水线、Rubric 分项与沙箱测试结果</sub></td>
+    <td align="center"><img src="docs/screenshots/student_profile.png" alt="个人中心"><br><sub>学生 · 个人中心与得分走势</sub></td>
+    <td align="center"><img src="docs/screenshots/workbench.png" alt="编码工作台"><br><sub>学生 · Monaco 编码工作台（反馈栏收起态）</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/teacher_manage.png" alt="教师发题管理"><br><sub>教师 · 发题与管理</sub></td>
-    <td align="center"><img src="docs/screenshots/teacher_stats.png" alt="单题学情统计"><br><sub>教师 · 单题学情统计</sub></td>
+    <td colspan="2" align="center"><img src="docs/screenshots/review.png" alt="AI 初审结果" width="85%"><br><sub>学生 · AI 初审：4 步流水线、Rubric 分项、沙箱测试结果与行级苏格拉底批注</sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/teacher_review.png" alt="人工核验台" width="60%"><br><sub>教师 · 人工核验台</sub></td>
+    <td align="center"><img src="docs/screenshots/teacher_manage.png" alt="教师发题管理"><br><sub>教师 · 发题与管理（含批量导入学生）</sub></td>
+    <td align="center"><img src="docs/screenshots/teacher_stats.png" alt="单题学情统计"><br><sub>教师 · 单题学情统计与高频失败用例 Top 3</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/teacher_review.png" alt="人工核验台" width="85%"><br><sub>教师 · 人工核验台（代码审阅、自定义试运行与 AI 诊断辅助终审）</sub></td>
   </tr>
 </table>
 
