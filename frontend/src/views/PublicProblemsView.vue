@@ -224,15 +224,37 @@ onMounted(() => {
     </header>
 
     <main v-loading="loading" class="prob-main">
-      <!-- 顶部居中介绍与筛选卡片（对齐个人中心与 OJ 题库视觉） -->
+      <!-- 顶部简洁标题与筛选工具栏 -->
       <section class="intro-box">
-        <div class="intro-icon-tile">
-          <AppIcon name="file-code" :size="24" />
+        <div class="intro-head-row">
+          <div class="intro-head-l">
+            <div class="intro-icon-tile">
+              <AppIcon name="file-code" :size="20" />
+            </div>
+            <div>
+              <h1 class="intro-title">公开题目列表</h1>
+              <p class="intro-desc">
+                公开题库不设截止时间，长期开放用于日常编程训练；支持按语言、完成状态与通过率快速检索练习
+              </p>
+            </div>
+          </div>
+
+          <div class="stats-strip">
+            <div class="stat-pill">
+              <span class="st-label">总题数</span>
+              <strong class="st-val">{{ totalPublicCount }}</strong>
+            </div>
+            <div class="stat-pill">
+              <span class="st-label">Py / C·C++</span>
+              <strong class="st-val">{{ pythonCount }} / {{ clikeCount }}</strong>
+            </div>
+            <div v-if="!isTeacher" class="stat-pill stat-pass">
+              <AppIcon name="check" :size="13" />
+              <span class="st-label">已通过</span>
+              <strong class="st-val">{{ passedCount }} / {{ totalPublicCount }}</strong>
+            </div>
+          </div>
         </div>
-        <h1 class="intro-title">公开题目列表</h1>
-        <p class="intro-desc">
-          公开题库不设截止时间，长期开放用于日常编程训练；支持按语言、完成状态与通过率快速检索练习
-        </p>
 
         <div class="intro-filter-bar">
           <div class="search-input-wrap">
@@ -276,27 +298,8 @@ onMounted(() => {
             <AppIcon name="refresh" :size="13" />
             重置
           </button>
-        </div>
-      </section>
 
-      <!-- 题库概览统计条 -->
-      <section class="stats-strip">
-        <div class="stat-pill">
-          <span class="st-label">公开题目总数</span>
-          <strong class="st-val">{{ totalPublicCount }}</strong>
-        </div>
-        <div class="stat-pill">
-          <span class="st-label">Python / C·C++</span>
-          <strong class="st-val">{{ pythonCount }} / {{ clikeCount }}</strong>
-        </div>
-        <div v-if="!isTeacher" class="stat-pill stat-pass">
-          <AppIcon name="check" :size="13" />
-          <span class="st-label">我已通过</span>
-          <strong class="st-val">{{ passedCount }} / {{ totalPublicCount }}</strong>
-        </div>
-        <div class="stat-pill stat-right">
-          <span class="st-label">当前匹配</span>
-          <strong class="st-val">{{ filteredTotal }} 题</strong>
+          <span class="match-count-tag">匹配 <strong>{{ filteredTotal }}</strong> 题</span>
         </div>
       </section>
 
@@ -493,26 +496,27 @@ onMounted(() => {
 <style scoped>
 .problems-page {
   min-height: 100vh;
-  background: var(--bg);
+  background: transparent;
   display: flex;
   flex-direction: column;
 }
 
 /* ==================== 顶栏导航 ==================== */
 .prob-topbar {
-  height: 54px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  height: 56px;
+  background: var(--topbar-bg);
+  backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1.5px solid var(--border);
   position: sticky;
   top: 0;
   z-index: 30;
 }
 
 .prob-topbar-inner {
-  max-width: 1160px;
+  max-width: 1180px;
   height: 100%;
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -538,29 +542,30 @@ onMounted(() => {
 }
 
 .logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: var(--primary);
-  color: #ffffff;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #433e4e 0%, #2e2c34 100%);
+  color: #fffdf9;
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 2px 8px rgba(46, 44, 52, 0.24);
 }
 
 .brand-name {
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .main-nav {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .nav-item {
@@ -570,13 +575,13 @@ onMounted(() => {
   height: 34px;
   padding: 0 12px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: 13.4px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s, color 0.14s;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .nav-item:hover {
@@ -593,85 +598,100 @@ onMounted(() => {
 .tb-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .user-pill,
 .user-pill-btn {
-  font-size: 13px;
+  font-size: 12.8px;
   font-weight: 600;
-  color: var(--text-2);
-  padding: 5px 10px;
-  border-radius: 7px;
+  color: var(--text);
+  padding: 5px 11px;
+  border-radius: 999px;
 }
 
 .user-pill-btn {
-  border: 1px solid transparent;
-  background: transparent;
+  border: 1px solid var(--border);
+  background: var(--surface);
   cursor: pointer;
-  transition: background 0.14s, border-color 0.14s;
+  transition: background-color 0.14s, border-color 0.14s, box-shadow 0.14s;
 }
 
 .user-pill-btn:hover {
-  background: var(--subtle);
-  border-color: var(--border);
-  color: var(--text);
+  background: #f8fafc;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-xs);
 }
 
 /* ==================== 主体内容 ==================== */
 .prob-main {
   width: 100%;
-  max-width: 1160px;
+  max-width: 1180px;
   margin: 0 auto;
-  padding: 22px 20px 48px;
+  padding: 26px 24px 56px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
 .intro-box {
-  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-  border: 1px solid #dbeafe;
-  border-radius: 12px;
-  padding: 22px 24px;
-  text-align: center;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px 22px 18px;
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
+  gap: 16px;
+}
+
+.intro-head-row {
+  display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.intro-head-l {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
 }
 
 .intro-icon-tile {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  color: var(--primary);
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--blush-soft) 100%);
+  border: 1.5px solid var(--primary-border);
+  color: var(--primary-hover);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.08);
+  flex-shrink: 0;
 }
 
 .intro-title {
-  margin: 2px 0 0;
+  margin: 0 0 3px;
   font-size: 20px;
   font-weight: 700;
   color: var(--text);
+  letter-spacing: -0.02em;
 }
 
 .intro-desc {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.8px;
   color: var(--muted);
 }
 
 .intro-filter-bar {
-  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
-  justify-content: center;
   flex-wrap: wrap;
   gap: 8px;
   width: 100%;
@@ -681,11 +701,14 @@ onMounted(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex: 1;
+  min-width: 220px;
+  max-width: 340px;
 }
 
 .search-ico {
   position: absolute;
-  left: 10px;
+  left: 11px;
   color: var(--muted);
   pointer-events: none;
 }
@@ -695,25 +718,39 @@ onMounted(() => {
   height: 34px;
   padding: 0 10px;
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
-  background: #ffffff;
+  border-radius: 8px;
+  background: var(--subtle-2);
   color: var(--text);
   font-size: 13px;
+  transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 
 .f-search {
-  min-width: 240px;
-  padding-left: 30px;
+  width: 100%;
+  padding-left: 32px;
 }
 
 .f-select {
-  min-width: 142px;
+  min-width: 138px;
 }
 
 .f-select:focus,
 .f-input:focus {
   outline: none;
+  background: var(--surface);
   border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
+}
+
+.match-count-tag {
+  margin-left: auto;
+  font-size: 12.4px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.match-count-tag strong {
+  color: var(--text);
 }
 
 /* 概览条 */
@@ -721,29 +758,25 @@ onMounted(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
 }
 
 .stat-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 12px;
+  padding: 5px 11px;
   border-radius: 8px;
-  background: var(--surface);
+  background: #f8fafc;
   border: 1px solid var(--border);
-  font-size: 12.8px;
+  font-size: 12.4px;
   color: var(--text-2);
 }
 
 .stat-pill.stat-pass {
   background: var(--green-soft);
-  border-color: #bbf7d0;
+  border-color: var(--green-border);
   color: var(--green-text);
-}
-
-.stat-pill.stat-right {
-  margin-left: auto;
 }
 
 .st-val {
@@ -753,8 +786,9 @@ onMounted(() => {
 
 .err-banner {
   padding: 10px 14px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--red-soft);
+  border: 1px solid var(--red-border);
   color: var(--red-text);
   display: flex;
   align-items: center;
@@ -766,9 +800,10 @@ onMounted(() => {
 /* 题目表格 */
 .panel-card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
   overflow: hidden;
+  box-shadow: var(--shadow-card);
 }
 
 .table-wrap {
@@ -783,23 +818,24 @@ onMounted(() => {
 
 .data-table th,
 .data-table td {
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
-  font-size: 13.2px;
+  padding: 13px 15px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13.3px;
   text-align: left;
   white-space: nowrap;
 }
 
 .data-table th {
-  background: #f8fafc;
-  color: var(--text-2);
+  background: var(--subtle-2);
+  color: var(--muted);
   font-weight: 600;
-  font-size: 12.6px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
 }
 
 .prob-row {
   cursor: pointer;
-  transition: background 0.12s;
+  transition: background-color 0.12s ease;
 }
 
 .prob-row.is-readonly-row {
@@ -817,7 +853,7 @@ onMounted(() => {
 }
 
 .prob-row:hover {
-  background: #f8fafc;
+  background: #f8f4fc;
 }
 
 .data-table tbody tr:last-child td {
@@ -826,7 +862,7 @@ onMounted(() => {
 
 .empty-cell {
   text-align: center !important;
-  padding: 40px 16px !important;
+  padding: 46px 16px !important;
   color: var(--muted);
 }
 
@@ -840,17 +876,19 @@ onMounted(() => {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: 7px;
 }
 
 .status-ico.is-pass {
-  color: #16a34a;
-  background: #dcfce7;
+  color: #059669;
+  background: #ecfdf5;
+  border: 1px solid rgba(16, 185, 129, 0.22);
 }
 
 .status-ico.is-unpass {
-  color: #ea580c;
-  background: #ffedd5;
+  color: #d97706;
+  background: #fffbeb;
+  border: 1px solid rgba(245, 158, 11, 0.25);
 }
 
 .status-ico.is-none {
@@ -866,7 +904,8 @@ onMounted(() => {
 .prob-title-text {
   font-weight: 600;
   color: var(--text);
-  font-size: 13.8px;
+  font-size: 14px;
+  transition: color 0.12s ease;
 }
 
 .prob-row:hover .prob-title-text {
@@ -874,26 +913,31 @@ onMounted(() => {
 }
 
 .mini-badge {
-  font-size: 11.4px;
+  font-size: 11.2px;
   padding: 1px 7px;
 }
 
 .prob-sub-hint {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 11.8px;
   color: var(--muted);
+  font-family: var(--mono);
 }
 
 .threshold-pill {
-  font-size: 12.4px;
+  font-size: 12.2px;
+  font-weight: 600;
   color: var(--text-2);
+  background: var(--subtle);
+  padding: 2.5px 8px;
+  border-radius: 6px;
 }
 
 .ratio-cell {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 124px;
+  gap: 5px;
+  min-width: 128px;
 }
 
 .ratio-nums {
@@ -909,25 +953,27 @@ onMounted(() => {
   width: 100%;
   height: 5px;
   border-radius: 999px;
-  background: #e2e8f0;
+  background: var(--subtle);
   overflow: hidden;
 }
 
 .ratio-fill {
   height: 100%;
-  background: linear-gradient(90deg, #10b981, #0d9488);
+  background: linear-gradient(90deg, #6c618a, #3ea078);
   border-radius: 999px;
-  transition: width 0.2s ease;
+  transition: width 0.25s ease;
 }
 
 .dl-date {
-  font-size: 12.5px;
-  color: var(--text-2);
+  font-size: 12.8px;
+  font-weight: 500;
+  color: var(--text);
 }
 
 .dl-sub {
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
+  margin-top: 2px;
 }
 
 .dl-sub.urgent {
@@ -950,12 +996,12 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
-  border-top: 1px solid var(--border);
-  background: #fafbfc;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--subtle-2);
 }
 
 .pager-info {
-  font-size: 12.6px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 
@@ -975,7 +1021,7 @@ onMounted(() => {
     flex-wrap: wrap;
   }
 
-  .stat-pill.stat-right {
+  .match-count-tag {
     margin-left: 0;
   }
 }

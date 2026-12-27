@@ -1,72 +1,117 @@
 /**
- * EduCode 全局设计 Token 与 Element Plus 紧凑刷题平台主题覆写
- * 对齐原型预览：登录页.html / 学生端.html / 教师端.html
+ * EduCode 全局设计 Token 与 Element Plus 主题覆写
+ * 视觉主题：「幽灵斗篷 · 奶油雾紫」设定集主题（灵感源自 基础设定.jpeg）
+ * 主调：暖象牙画纸 (#F6F2EA) × 云朵纯白斗篷 (#FFFDF9) × 雾紫眼眸 (#6C618A) × 炭黑丝带 (#2E2C34) × 浅腮红 (#E89A92) × 星芒金 (#E5B443)
  */
 
 :root {
-  /* 原型基础色彩 Token */
-  --bg: #f4f6f9;
-  --surface: #ffffff;
-  --subtle: #f1f5f9;
-  --hover: #e2e8f0;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --text-2: #334155;
-  --muted: #64748b;
+  /* 基础中性色阶（暖象牙草图画纸 + 纯白云朵白卡片） */
+  --bg: #f6f2ea;
+  --bg-deep: #ede7dc;
+  --surface: #fffdf9;
+  --subtle: #f2ede4;
+  --subtle-2: #faf7f1;
+  --hover: #eae3d7;
+  --border: #e4ddd1;
+  --border-subtle: #efeae0;
+  --border-strong: #cfc6b8;
+  --ink-ribbon: #2e2c34;
 
-  /* 语义色 */
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --primary-soft: #eff6ff;
-  --green: #10b981;
-  --green-text: #047857;
-  --green-soft: #ecfdf5;
-  --amber: #f59e0b;
-  --amber-text: #b45309;
-  --amber-soft: #fffbeb;
-  --red: #ef4444;
-  --red-text: #b91c1c;
-  --red-soft: #fef2f2;
+  --text: #2b2832;
+  --text-1: #2b2832;
+  --text-2: #4e495a;
+  --text-3: #827b90;
+  --muted: #827b90;
 
-  /* IDE 代码工作区暗色主题 Token */
+  /* 语义色（雾紫主色 + 腮红珊瑚红 + 鼠尾草柔绿 + 星芒柔金） */
+  --primary: #6c618a;
+  --primary-hover: #584d74;
+  --primary-soft: #f3eff9;
+  --primary-border: #d9cfe9;
+  --blue-bg: #f3eff9;
+  --blue-text: #584d74;
+  --blue-border: #d9cfe9;
+
+  --blush: #e89a92;
+  --blush-soft: #fdf2f0;
+  --blush-border: #f4cfc9;
+
+  --gold: #e5b443;
+  --gold-soft: #fef9e7;
+  --gold-text: #946515;
+
+  --green: #3ea078;
+  --green-text: #226d4f;
+  --green-soft: #edf8f3;
+  --green-border: #bce4d2;
+
+  --amber: #e5a93b;
+  --amber-text: #9a6514;
+  --amber-soft: #fef8e8;
+  --amber-bg: #fef8e8;
+  --amber-border: #f5dc9b;
+
+  --red: #de5b50;
+  --red-text: #b53b32;
+  --red-soft: #fef1ef;
+  --red-bg: #fef1ef;
+  --red-border: #f7c7c2;
+
+  /* 层次阴影与毛玻璃（暖墨炭投影） */
+  --topbar-bg: rgba(255, 253, 249, 0.9);
+  --shadow-xs: 0 1px 2px rgba(43, 40, 50, 0.05);
+  --shadow-sm: 0 2px 5px rgba(43, 40, 50, 0.05), 0 1px 2px rgba(43, 40, 50, 0.03);
+  --shadow-card: 0 4px 14px -4px rgba(43, 40, 50, 0.07), 0 1px 3px rgba(43, 40, 50, 0.04);
+  --shadow-md: 0 10px 26px -8px rgba(43, 40, 50, 0.1), 0 2px 6px rgba(43, 40, 50, 0.04);
+  --shadow-lg: 0 22px 46px -14px rgba(43, 40, 50, 0.14), 0 4px 14px rgba(43, 40, 50, 0.05);
+  --shadow-primary: 0 3px 10px -2px rgba(108, 97, 138, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  --shadow-green: 0 3px 10px -2px rgba(34, 109, 79, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+
+  /* IDE 代码工作区暗色主题 Token（暖炭紫工具栏 + Monaco vs-dark 无缝融合） */
   --ed-bg: #1e1e1e;
-  --ed-bar: #252526;
-  --ed-gutter: #181818;
-  --ed-border: #333333;
-  --ed-text: #e5e7eb;
-  --ed-ln: #6e7681;
+  --ed-bar: #282630;
+  --ed-gutter: #19181e;
+  --ed-border: #3a3644;
+  --ed-text: #efebf5;
+  --ed-ln: #8c859c;
 
   /* 字体栈 */
-  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
-  --mono: "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace;
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, "Courier New", monospace;
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, "Courier New", monospace;
 
-  /* Element Plus CSS 变量覆写（紧凑干练刷题平台质感） */
-  --el-color-primary: #2563eb;
-  --el-color-primary-light-3: #3b82f6;
-  --el-color-primary-light-5: #60a5fa;
-  --el-color-primary-light-7: #93c5fd;
-  --el-color-primary-light-8: #bfdbfe;
-  --el-color-primary-light-9: #eff6ff;
-  --el-color-primary-dark-2: #1d4ed8;
+  /* 圆角体系（带一点柔和绘本卡片感） */
+  --radius-sm: 7px;
+  --radius-md: 11px;
+  --radius-lg: 15px;
+  --radius-xl: 20px;
 
-  --el-color-success: #047857;
-  --el-color-warning: #d97706;
-  --el-color-danger: #dc2626;
-  --el-color-info: #64748b;
+  /* Element Plus CSS 变量覆写 */
+  --el-color-primary: #6c618a;
+  --el-color-primary-light-3: #8378a1;
+  --el-color-primary-light-5: #a298bc;
+  --el-color-primary-light-7: #c4bdd7;
+  --el-color-primary-light-8: #d9cfe9;
+  --el-color-primary-light-9: #f3eff9;
+  --el-color-primary-dark-2: #584d74;
 
-  --el-bg-color: #ffffff;
-  --el-bg-color-page: #f4f6f9;
-  --el-text-color-primary: #0f172a;
-  --el-text-color-regular: #334155;
-  --el-text-color-secondary: #64748b;
-  --el-border-color: #cbd5e1;
-  --el-border-color-light: #e2e8f0;
-  --el-border-color-lighter: #f1f5f9;
-  --el-fill-color-light: #f8fafc;
+  --el-color-success: #226d4f;
+  --el-color-warning: #c8871c;
+  --el-color-danger: #c9463c;
+  --el-color-info: #827b90;
 
-  --el-border-radius-base: 6px;
-  --el-border-radius-small: 5px;
+  --el-bg-color: #fffdf9;
+  --el-bg-color-page: #f6f2ea;
+  --el-text-color-primary: #2b2832;
+  --el-text-color-regular: #4e495a;
+  --el-text-color-secondary: #827b90;
+  --el-border-color: #cfc6b8;
+  --el-border-color-light: #e4ddd1;
+  --el-border-color-lighter: #efeae0;
+  --el-fill-color-light: #faf7f1;
+
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 7px;
   --el-border-radius-round: 999px;
   --el-font-size-base: 13.5px;
   --el-component-size: 32px;
@@ -76,12 +121,12 @@
 
 /* 浅色编辑器容器切换支持 */
 .ed-theme-light {
-  --ed-bg: #ffffff;
-  --ed-bar: #f8fafc;
-  --ed-gutter: #f8fafc;
-  --ed-border: #e2e8f0;
-  --ed-text: #0f172a;
-  --ed-ln: #64748b;
+  --ed-bg: #fffdf9;
+  --ed-bar: #faf7f1;
+  --ed-gutter: #faf7f1;
+  --ed-border: #e4ddd1;
+  --ed-text: #2b2832;
+  --ed-ln: #827b90;
 }
 
 * {
@@ -95,12 +140,23 @@ body,
   padding: 0;
   width: 100%;
   min-height: 100vh;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(to right, rgba(108, 97, 138, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(108, 97, 138, 0.045) 1px, transparent 1px);
+  background-size: 36px 36px;
   color: var(--text);
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgba(108, 97, 138, 0.2);
+  color: var(--text);
 }
 
 button,
@@ -112,65 +168,93 @@ textarea {
 
 code {
   font-family: var(--mono);
-  font-size: 12.6px;
+  font-size: 12.4px;
   background: var(--subtle);
-  padding: 1px 5px;
-  border-radius: 4px;
-  color: #1e293b;
+  border: 1px solid rgba(43, 40, 50, 0.08);
+  padding: 1px 5.5px;
+  border-radius: 5px;
+  color: #3a3446;
+}
+
+/* 精致细腻的全局自定义滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(130, 123, 144, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(108, 97, 138, 0.48);
 }
 
 /* ============================================================================
-   通用高对比语义胶囊徽章（对齐原型 .badge）
+   通用高对比语义胶囊徽章（奶油雾紫设定集色阶）
    ============================================================================ */
 .ec-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 6px;
-  font-size: 12.2px;
+  gap: 4.5px;
+  padding: 2.5px 9px;
+  border-radius: 7px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.45;
   white-space: nowrap;
+  border: 1px solid transparent;
+  letter-spacing: -0.005em;
 }
 
 .ec-badge.b-green {
   background: var(--green-soft);
   color: var(--green-text);
+  border-color: var(--green-border);
 }
 
 .ec-badge.b-red {
   background: var(--red-soft);
   color: var(--red-text);
+  border-color: var(--red-border);
 }
 
 .ec-badge.b-amber {
   background: var(--amber-soft);
   color: var(--amber-text);
+  border-color: var(--amber-border);
 }
 
 .ec-badge.b-blue {
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--primary-hover);
+  border-color: var(--primary-border);
 }
 
 .ec-badge.b-gray {
   background: var(--subtle);
   color: var(--text-2);
+  border-color: var(--border);
   font-weight: 500;
 }
 
 .ec-mono {
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ============================================================================
-   紧凑操作按钮（32px 基准高度，对齐原型 .btn）
+   紧凑操作按钮（炭黑丝带与雾紫主调）
    ============================================================================ */
 .ec-btn {
   height: 32px;
   padding: 0 12px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
@@ -181,168 +265,252 @@ code {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: all 0.14s ease;
+  box-shadow: var(--shadow-xs);
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.08s ease;
   white-space: nowrap;
   user-select: none;
 }
 
 .ec-btn:hover:not(:disabled) {
-  background: var(--subtle);
+  background: var(--subtle-2);
+  border-color: #b4a9be;
+  color: var(--text);
+}
+
+.ec-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.ec-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.22);
 }
 
 .ec-btn-primary {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: linear-gradient(180deg, #786c99 0%, #655983 100%);
+  border-color: #54496f;
   color: #ffffff;
   font-weight: 600;
+  box-shadow: var(--shadow-primary);
 }
 
 .ec-btn-primary:hover:not(:disabled) {
-  background: var(--primary-hover);
-  border-color: var(--primary-hover);
+  background: linear-gradient(180deg, #6c618a 0%, #584d74 100%);
+  border-color: #463c5e;
+  color: #ffffff;
+  box-shadow: 0 5px 14px -3px rgba(88, 77, 116, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 .ec-btn-green {
-  background: var(--green-text);
-  border-color: var(--green-text);
+  background: linear-gradient(180deg, #3ea078 0%, #2c8260 100%);
+  border-color: #226d4f;
   color: #ffffff;
   font-weight: 600;
+  box-shadow: var(--shadow-green);
 }
 
 .ec-btn-green:hover:not(:disabled) {
-  background: #065f46;
-  border-color: #065f46;
+  background: linear-gradient(180deg, #338c68 0%, #246f52 100%);
+  border-color: #1c5b42;
+  color: #ffffff;
+  box-shadow: 0 5px 14px -3px rgba(34, 109, 79, 0.38);
 }
 
 .ec-btn-danger {
-  background: var(--red-text);
-  border-color: var(--red-text);
+  background: linear-gradient(180deg, #e05e53 0%, #c8463c 100%);
+  border-color: #ad3930;
   color: #ffffff;
   font-weight: 600;
+  box-shadow: 0 2px 8px -1px rgba(200, 70, 60, 0.3);
 }
 
 .ec-btn-danger:hover:not(:disabled) {
-  background: #991b1b;
-  border-color: #991b1b;
+  background: linear-gradient(180deg, #cd4a40 0%, #b53b32 100%);
+  border-color: #962f28;
+  color: #ffffff;
 }
 
 .ec-btn-ghost {
   border-color: transparent;
   background: transparent;
   color: var(--text-2);
+  box-shadow: none;
 }
 
 .ec-btn-ghost:hover:not(:disabled) {
   background: var(--subtle);
+  border-color: transparent;
   color: var(--text);
 }
 
 .ec-btn-sm {
-  height: 28px;
-  padding: 0 9px;
-  font-size: 12.2px;
-  border-radius: 6px;
+  height: 29px;
+  padding: 0 10px;
+  font-size: 12.3px;
+  border-radius: 7px;
 }
 
 .ec-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.48;
   cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* 流式处理呼吸脉冲动效（雾紫光环） */
+@keyframes ec-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(108, 97, 138, 0.42);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(108, 97, 138, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(108, 97, 138, 0);
+  }
+}
+
+.ec-pulse-active {
+  animation: ec-pulse-ring 1.6s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
 
 /* ============================================================================
-   Element Plus 组件紧凑化微调
+   Element Plus 组件精致化微调
    ============================================================================ */
 .el-button {
   font-weight: 500;
-  border-radius: 6px;
+  border-radius: 8px;
+}
+
+.el-overlay {
+  backdrop-filter: blur(4px);
+  background-color: rgba(43, 40, 50, 0.34);
 }
 
 .el-table {
-  --el-table-header-bg-color: #f8fafc;
-  --el-table-header-text-color: #64748b;
-  --el-table-row-hover-bg-color: #f8fbff;
-  --el-table-border-color: #f1f5f9;
+  --el-table-header-bg-color: #faf7f1;
+  --el-table-header-text-color: #827b90;
+  --el-table-row-hover-bg-color: #f7f3fb;
+  --el-table-border-color: #efeae0;
   font-size: 13.5px;
 }
 
 .el-table th.el-table__cell {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 12.3px;
   padding: 10px 0;
+}
+
+.el-drawer {
+  background: var(--surface) !important;
+  box-shadow: var(--shadow-lg) !important;
 }
 
 .el-drawer__header {
   margin-bottom: 0;
-  padding: 14px 20px;
+  padding: 15px 22px;
   border-bottom: 1px solid var(--border);
+  background: var(--subtle-2);
   color: var(--text);
   font-weight: 700;
+  font-size: 15.5px;
+  letter-spacing: -0.01em;
 }
 
 .el-drawer__body {
-  padding: 18px 20px;
+  padding: 18px 22px;
 }
 
 .el-dialog {
-  border-radius: 10px;
+  background: var(--surface);
+  border-radius: 16px;
   overflow: hidden;
   padding: 0;
+  box-shadow: var(--shadow-lg);
+  border: 1.5px solid var(--border);
 }
 
 .el-dialog__header {
-  padding: 13px 18px;
+  padding: 15px 20px;
   border-bottom: 1px solid var(--border);
   margin-right: 0;
+  background: var(--subtle-2);
+}
+
+.el-dialog__title {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
 }
 
 .el-dialog__body {
-  padding: 16px 18px;
+  padding: 18px 20px;
+}
+
+.el-select__wrapper {
+  border-radius: 8px !important;
+  background-color: var(--surface) !important;
+  box-shadow: 0 0 0 1px var(--border-strong) inset !important;
+}
+
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--primary) inset, 0 0 0 3px rgba(108, 97, 138, 0.16) !important;
+}
+
+.el-message {
+  border-radius: 11px !important;
+  box-shadow: var(--shadow-md) !important;
 }
 
 /* ============================================================================
    Monaco Editor 行级批注高亮与侧边栏标记样式
    ============================================================================ */
 .educode-line-error {
-  background-color: rgba(239, 68, 68, 0.18) !important;
+  background-color: rgba(222, 91, 80, 0.18) !important;
 }
 
 .educode-line-warning {
-  background-color: rgba(245, 158, 11, 0.16) !important;
+  background-color: rgba(229, 169, 59, 0.17) !important;
 }
 
 .educode-line-info,
 .educode-line-hint {
-  background-color: rgba(59, 130, 246, 0.14) !important;
+  background-color: rgba(131, 120, 161, 0.18) !important;
 }
 
 .educode-line-flash {
-  background-color: rgba(59, 130, 246, 0.36) !important;
+  background-color: rgba(131, 120, 161, 0.36) !important;
   transition: background-color 0.45s ease;
 }
 
 .educode-lines-bar-error {
-  border-left: 3px solid #ef4444 !important;
+  border-left: 3px solid #de5b50 !important;
   margin-left: 3px;
 }
 
 .educode-lines-bar-warning {
-  border-left: 3px solid #f59e0b !important;
+  border-left: 3px solid #e5a93b !important;
   margin-left: 3px;
 }
 
 .educode-lines-bar-info,
 .educode-lines-bar-hint {
-  border-left: 3px solid #3b82f6 !important;
+  border-left: 3px solid #8378a1 !important;
   margin-left: 3px;
 }
 
 /* ============================================================================
-   安全 Markdown 排版样式（题面描述 & AI 评审总结）
+   安全 Markdown + KaTeX 排版样式（题面描述 & AI 评审总结）
    ============================================================================ */
 .ec-markdown-prose {
-  font-size: 14px;
-  line-height: 1.72;
-  color: #1e293b;
+  font-size: 13.8px;
+  line-height: 1.76;
+  color: #363240;
   word-break: break-word;
 }
 
@@ -359,8 +527,9 @@ code {
 .ec-markdown-prose h3,
 .ec-markdown-prose h4 {
   color: var(--text);
-  margin: 14px 0 8px;
+  margin: 16px 0 8px;
   line-height: 1.4;
+  letter-spacing: -0.01em;
 }
 
 .ec-markdown-prose h1 {
@@ -368,12 +537,14 @@ code {
 }
 
 .ec-markdown-prose h2 {
-  font-size: 15.5px;
+  font-size: 15.2px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--border);
 }
 
 .ec-markdown-prose h3,
 .ec-markdown-prose h4 {
-  font-size: 14.2px;
+  font-size: 14px;
 }
 
 .ec-markdown-prose p {
@@ -391,30 +562,32 @@ code {
 }
 
 .ec-markdown-prose pre {
-  background: #1e293b;
-  color: #f8fafc;
-  padding: 10px 13px;
-  border-radius: 7px;
+  background: #23212a;
+  color: #efebf5;
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   overflow-x: auto;
   font-family: var(--mono);
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 12.4px;
+  line-height: 1.62;
   margin: 10px 0;
 }
 
 .ec-markdown-prose pre code {
   background: transparent;
+  border: none;
   color: inherit;
   padding: 0;
 }
 
 .ec-markdown-prose blockquote {
   margin: 10px 0;
-  padding: 6px 12px;
+  padding: 8px 13px;
   border-left: 3px solid var(--primary);
   background: var(--primary-soft);
   color: var(--text-2);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 8px 8px 0;
 }
 
 .ec-markdown-prose table {
@@ -422,16 +595,37 @@ code {
   border-collapse: collapse;
   margin: 10px 0;
   font-size: 13px;
+  border-radius: 8px;
+  overflow: hidden;
 }
 
 .ec-markdown-prose th,
 .ec-markdown-prose td {
   border: 1px solid var(--border);
-  padding: 6px 10px;
+  padding: 7px 11px;
   text-align: left;
 }
 
 .ec-markdown-prose th {
-  background: #f8fafc;
+  background: var(--subtle-2);
   font-weight: 600;
+  color: var(--text-2);
+}
+
+/* KaTeX 数学公式在题面与 AI 总结中的排版微调 */
+.ec-markdown-prose .katex {
+  font-size: 1.04em;
+  color: var(--text);
+}
+
+.ec-markdown-prose .ec-katex-display {
+  margin: 12px 0;
+  padding: 6px 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.ec-markdown-prose .ec-katex-display > .katex-display {
+  margin: 0;
 }

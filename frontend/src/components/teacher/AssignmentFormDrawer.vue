@@ -245,7 +245,7 @@ function applyToolbarAction(action: ToolbarAction): void {
     }
     case "formula": {
       const body = selected || "O(n \\log n)";
-      replacement = `\`${body}\``;
+      replacement = `$${body}$`;
       cursorOffset = replacement.length;
       break;
     }
@@ -1612,16 +1612,16 @@ async function handleSave(): Promise<void> {
 .drawer-shell {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 76px);
-  margin: -18px -20px;
+  height: calc(100vh - 78px);
+  margin: -18px -22px;
 }
 
 .drawer-steps {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
-  padding: 10px 20px;
-  background: #f8fafc;
+  padding: 11px 22px;
+  background: #fafbfd;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -1630,12 +1630,17 @@ async function handleSave(): Promise<void> {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-2);
-  height: 33px;
-  border-radius: 7px;
+  height: 35px;
+  border-radius: 8px;
   font-size: 12.6px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s;
+  transition: all 0.15s ease;
+}
+
+.dstep:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 .dstep.active {
@@ -1643,18 +1648,19 @@ async function handleSave(): Promise<void> {
   background: var(--primary-soft);
   color: var(--primary);
   font-weight: 600;
+  box-shadow: var(--shadow-xs);
 }
 
 .drawer-scroll-body {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 20px;
+  padding: 20px 22px;
 }
 
 .step-pane {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 16px;
 }
 
 .fg {
@@ -1664,7 +1670,7 @@ async function handleSave(): Promise<void> {
 }
 
 .fg > label {
-  font-size: 13.2px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
   display: flex;
@@ -1679,7 +1685,7 @@ async function handleSave(): Promise<void> {
 
 .field-hint {
   font-weight: 400;
-  font-size: 12px;
+  font-size: 11.8px;
   color: var(--muted);
 }
 
@@ -1694,10 +1700,11 @@ async function handleSave(): Promise<void> {
 .fg textarea {
   padding: 8px 11px;
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 13.2px;
   color: var(--text);
   background: var(--surface);
+  transition: border-color 0.14s, box-shadow 0.14s;
 }
 
 .fg input:focus,
@@ -1705,7 +1712,7 @@ async function handleSave(): Promise<void> {
 .fg textarea:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .grid2 {
@@ -1737,12 +1744,12 @@ async function handleSave(): Promise<void> {
   align-items: center;
   gap: 6px;
   height: 36px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 1px dashed var(--border-strong);
-  border-radius: 7px;
-  background: #f8fafc;
+  border-radius: 8px;
+  background: #fafbfd;
   color: var(--text-2);
-  font-size: 12.4px;
+  font-size: 12.2px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -1757,7 +1764,7 @@ async function handleSave(): Promise<void> {
 }
 
 .sec-label {
-  font-size: 13.5px;
+  font-size: 13.2px;
   font-weight: 600;
   color: var(--text);
   display: flex;
@@ -1776,7 +1783,7 @@ async function handleSave(): Promise<void> {
   width: 3px;
   height: 14px;
   border-radius: 2px;
-  background: #10b981;
+  background: var(--primary);
   flex-shrink: 0;
 }
 
@@ -1797,7 +1804,7 @@ async function handleSave(): Promise<void> {
   display: flex;
   align-items: stretch;
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface);
   overflow: hidden;
   height: 36px;
@@ -1806,7 +1813,7 @@ async function handleSave(): Promise<void> {
 
 .unit-input-box:focus-within {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .unit-num-inp {
@@ -1841,7 +1848,7 @@ async function handleSave(): Promise<void> {
   flex-direction: column;
   width: 24px;
   border-left: 1px solid var(--border);
-  background: #f8fafc;
+  background: #fafbfd;
 }
 
 .step-btn {
@@ -1854,7 +1861,7 @@ async function handleSave(): Promise<void> {
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: background 0.12s, color 0.12s;
+  transition: background-color 0.12s, color 0.12s;
 }
 
 .step-btn + .step-btn {
@@ -1862,7 +1869,7 @@ async function handleSave(): Promise<void> {
 }
 
 .step-btn:hover {
-  background: #eef2f7;
+  background: var(--subtle);
   color: var(--text);
 }
 
@@ -1871,7 +1878,7 @@ async function handleSave(): Promise<void> {
   align-items: center;
   justify-content: center;
   padding: 0 14px;
-  background: #f5f7fa;
+  background: #fafbfd;
   border-left: 1px solid var(--border);
   font-size: 13px;
   font-weight: 500;
@@ -1881,7 +1888,7 @@ async function handleSave(): Promise<void> {
 
 .rich-editor-shell {
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: 9px;
   background: var(--surface);
   overflow: hidden;
   transition: border-color 0.14s, box-shadow 0.14s;
@@ -1889,7 +1896,7 @@ async function handleSave(): Promise<void> {
 
 .rich-editor-shell:focus-within {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .rich-toolbar {
@@ -1898,7 +1905,7 @@ async function handleSave(): Promise<void> {
   flex-wrap: wrap;
   gap: 2px;
   padding: 6px 10px;
-  background: #f3f4f6;
+  background: #f6f8fb;
   border-bottom: 1px solid var(--border);
 }
 
@@ -1911,36 +1918,36 @@ async function handleSave(): Promise<void> {
   min-width: 28px;
   padding: 0 6px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
-  color: #4b5563;
-  font-size: 12.5px;
+  color: var(--text-2);
+  font-size: 12.4px;
   cursor: pointer;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
 }
 
 .tb-btn:hover {
-  background: #e5e7eb;
-  color: #111827;
+  background: var(--hover);
+  color: var(--text);
 }
 
 .tb-code-btn {
-  background: #ffffff;
-  border-color: #d1d5db;
+  background: var(--surface);
+  border-color: var(--border-strong);
   padding: 0 8px;
-  color: #374151;
+  color: var(--text-2);
   font-weight: 500;
 }
 
 .tb-code-btn:hover {
-  background: #f9fafb;
-  border-color: #9ca3af;
+  background: #f8fafc;
+  border-color: #94a3b8;
 }
 
 .tb-sep {
   width: 1px;
   height: 14px;
-  background: #d1d5db;
+  background: var(--border-strong);
   margin: 0 4px;
 }
 
@@ -1981,7 +1988,7 @@ async function handleSave(): Promise<void> {
   max-height: 360px;
   overflow-y: auto;
   padding: 14px 16px;
-  background: #ffffff;
+  background: var(--surface);
 }
 
 .io-desc-grid {
@@ -2010,25 +2017,25 @@ async function handleSave(): Promise<void> {
   overflow-y: auto;
   padding: 12px 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #f8fafc;
+  border-radius: 9px;
+  background: #fafbfd;
 }
 
 .mode-banner {
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 11px 13px;
+  border-radius: 10px;
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
 .py-banner {
-  background: var(--primary-soft);
-  border: 1px solid #bfdbfe;
-  color: #1e3a8a;
+  background: linear-gradient(180deg, var(--subtle-2) 0%, var(--primary-soft) 100%);
+  border: 1px solid var(--primary-border);
+  color: var(--primary-hover);
 }
 
 .clike-banner {
-  background: #f8fafc;
+  background: #fafbfd;
   border: 1px solid var(--border);
   color: var(--text-2);
 }
@@ -2036,9 +2043,10 @@ async function handleSave(): Promise<void> {
 .code-textarea {
   font-family: var(--mono);
   font-size: 12.6px;
-  line-height: 1.55;
-  background: #0f172a !important;
-  color: #f8fafc !important;
+  line-height: 1.58;
+  background: var(--ed-bg) !important;
+  color: var(--ed-text) !important;
+  border-color: var(--ed-border) !important;
 }
 
 .cases-editor-list,
@@ -2050,17 +2058,17 @@ async function handleSave(): Promise<void> {
 
 .case-edit-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #f8fafc;
+  border-radius: 10px;
+  padding: 11px 13px;
+  background: #fafbfd;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .case-edit-card.hidden {
-  background: #f5f9ff;
-  border-color: #dbeafe;
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
 }
 
 .cec-top {
@@ -2092,7 +2100,7 @@ async function handleSave(): Promise<void> {
 .pub-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   font-size: 12px;
   color: var(--text-2);
   cursor: pointer;
@@ -2110,7 +2118,7 @@ async function handleSave(): Promise<void> {
 .io-textarea {
   font-family: var(--mono);
   font-size: 12.2px !important;
-  line-height: 1.45;
+  line-height: 1.48;
   resize: vertical;
 }
 
@@ -2118,13 +2126,14 @@ async function handleSave(): Promise<void> {
   display: flex;
   gap: 8px;
   margin-top: 2px;
+  flex-wrap: wrap;
 }
 
 .rubric-edit-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #f8fafc;
+  border-radius: 10px;
+  padding: 11px 13px;
+  background: #fafbfd;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -2157,14 +2166,15 @@ async function handleSave(): Promise<void> {
 }
 
 .criteria-inp {
-  height: 31px;
+  height: 32px;
   font-size: 12.5px !important;
 }
 
 .drawer-footer {
-  padding: 12px 20px;
+  padding: 13px 22px;
   border-top: 1px solid var(--border);
-  background: var(--surface);
+  background: #fafbfd;
+  box-shadow: 0 -4px 12px -4px rgba(15, 23, 42, 0.05);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2197,10 +2207,10 @@ async function handleSave(): Promise<void> {
 
 .zip-import-bar {
   margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 9px 12px;
+  border-radius: 8px;
   border: 1px dashed var(--border-strong);
-  background: #f8fafc;
+  background: #fafbfd;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2208,9 +2218,9 @@ async function handleSave(): Promise<void> {
 
 .zip-warn-box {
   margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--amber-bg);
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--amber-soft);
   border: 1px solid var(--amber-border);
   color: var(--amber-text);
   font-size: 12px;

@@ -34,6 +34,7 @@ import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBrid
 import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
 import SolutionForumDrawer from "@/components/SolutionForumDrawer.vue";
 import VersionDiffModal from "@/components/VersionDiffModal.vue";
+import MascotFeedbackPopup, { type MascotPopupKind } from "@/components/MascotFeedbackPopup.vue";
 import AppIcon, { type AppIconName } from "@/components/AppIcon.vue";
 import {
   defaultFilenameForLanguage,
@@ -79,6 +80,7 @@ const editorTheme = ref<"vs-dark" | "vs">("vs-dark");
 const editorFontSize = ref<number>(13.5);
 const draftSavedHint = ref<string>("草稿实时自动保存");
 const leftProblemCollapsed = ref<boolean>(false);
+const rightFeedbackCollapsed = ref<boolean>(true);
 
 // 当前查看模式：'draft' 编辑当前草稿 | string 回看指定历史 submissionId 快照
 const viewingSubmissionId = ref<string | null>(null);
@@ -121,6 +123,39 @@ const diffTargetId = ref<string | null>(null);
 const leaderboardOpen = ref<boolean>(false);
 const solutionDrawerOpen = ref<boolean>(false);
 const leftPaneTab = ref<"problem" | "std">("problem");
+
+// 趣味互动贴纸弹窗（通过弹出 点赞.png，未通过弹出 达咩拒绝.png）
+const mascotPopup = ref<{
+  visible: boolean;
+  kind: MascotPopupKind;
+  title: string;
+  subtitle: string;
+  scoreBadge: string;
+}>({
+  visible: false,
+  kind: "pass",
+  title: "",
+  subtitle: "",
+  scoreBadge: "",
+});
+
+function triggerMascotPopup(
+  kind: MascotPopupKind,
+  title: string,
+  subtitle: string,
+  scoreBadge = ""
+): void {
+  mascotPopup.value.visible = false;
+  void nextTick(() => {
+    mascotPopup.value = {
+      visible: true,
+      kind,
+      title,
+      subtitle,
+      scoreBadge,
+    };
+  });
+}
 
 watch(assignmentId, () => {
   leftPaneTab.value = "problem";
@@ -479,6 +514,8 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
   loadingPage.value = true;
   pageError.value = "";
   viewingSubmissionId.value = null;
+  rightFeedbackCollapsed.value = true;
+  mascotPopup.value.visible = false;
   resetFeedbackState();
 
   try {
@@ -594,6 +631,7 @@ async function handleDryRun(): Promise<void> {
   }
 
   isDryRunning.value = true;
+  rightFeedbackCollapsed.value = false;
   try {
     const res = await dryRunAssignmentApi(assignment.value.id, {
       filename: currentFilename.value,
@@ -639,10 +677,36 @@ async function handleDryRun(): Promise<void> {
 
     if (res.short_circuited || res.signature_gated) {
       ElMessage.warning("静态检查检出语法或入口签名问题（0 AI 消耗）");
-    } else if (res.sandbox_result?.ok && res.sandbox_result.passed_count === res.sandbox_result.total_count) {
-      ElMessage.success(`公开用例全部通过 (${res.sandbox_result.passed_count}/${res.sandbox_result.total_count})，0 AI 消耗`);
+      triggerMascotPopup(
+        "reject",
+        "达咩！语法或签名有误",
+        "先修复右侧标出的语法或入口签名问题再试一次吧~",
+        "0 AI 拦截"
+      );
+    } else if (
+      res.sandbox_result?.ok &&
+      res.sandbox_result.passed_count === res.sandbox_result.total_count &&
+      res.sandbox_result.total_count > 0
+    ) {
+      ElMessage.success(
+        `公开用例全部通过 (${res.sandbox_result.passed_count}/${res.sandbox_result.total_count})，0 AI 消耗`
+      );
+      triggerMascotPopup(
+        "pass",
+        "公开用例全部通过！",
+        "太棒啦！快点击顶部提交 AI 初审冲刺高分吧~",
+        `${res.sandbox_result.passed_count}/${res.sandbox_result.total_count} 通过`
+      );
     } else {
       ElMessage.info("公开用例试运行完成，请查看右侧输出明细");
+      triggerMascotPopup(
+        "reject",
+        "达咩！公开用例还没全过",
+        "看看右侧预期与实际输出差异，修好再来挑战~",
+        res.sandbox_result
+          ? `${res.sandbox_result.passed_count}/${res.sandbox_result.total_count} 通过`
+          : "未通过"
+      );
     }
   } catch (err: unknown) {
     ElMessage.error(
@@ -662,7 +726,8 @@ async function handleSubmitStreamReview(): Promise<void> {
     return;
   }
 
-  // 初始化流式状态
+  // 初始化流式状态并自动展开右侧测评与反馈面板
+  rightFeedbackCollapsed.value = false;
   isStreaming.value = true;
   feedbackMode.value = "review";
   dryRunResult.value = null;
@@ -768,10 +833,28 @@ async function handleSubmitStreamReview(): Promise<void> {
 
           if (ev.payload.passed_ai_gate) {
             ElMessage.success(`AI 初审达标（${ev.payload.overall_score} 分），已自动流转至教师终审队列`);
+            triggerMascotPopup(
+              "pass",
+              "AI 初审过关啦！",
+              "成绩达标，已自动流转至任课教师终审队列~",
+              `${ev.payload.overall_score} 分`
+            );
           } else if (ev.payload.short_circuited || ev.payload.signature_gated) {
             ElMessage.warning("命中语法或签名门控，0 Token 秒级返回诊断");
+            triggerMascotPopup(
+              "reject",
+              "达咩！静态门控未通过",
+              "先修复右侧语法或入口函数签名问题再提交哦~",
+              "0 Token 秒退"
+            );
           } else {
             ElMessage.info("AI 初审完成，请根据行级启发引导修改后重新提交");
+            triggerMascotPopup(
+              "reject",
+              "达咩！这次还没过关",
+              "参考右侧 AI 的启发提示改改代码，马上就能过~",
+              `${ev.payload.overall_score} 分`
+            );
           }
         },
         onError: (ev) => {
@@ -785,6 +868,11 @@ async function handleSubmitStreamReview(): Promise<void> {
             };
           }
           ElMessage.error(`评审中断：${ev.payload.message}`);
+          triggerMascotPopup(
+            "reject",
+            "达咩！评审过程意外中断",
+            ev.payload.message || "请检查代码或稍后重新提交~"
+          );
         },
       },
       abortController.signal
@@ -858,6 +946,7 @@ function handleAnnotationCardClick(ann: CodeAnnotation): void {
 // 切换回看任意历史版本源码与评审报告
 async function handleInspectHistoryVersion(item: SubmissionHistoryItemResponse): Promise<void> {
   if (isStreaming.value || !assignment.value) return;
+  rightFeedbackCollapsed.value = false;
   loadingReport.value = true;
   try {
     const report = await getStudentSubmissionReportApi(item.id);
@@ -1073,6 +1162,20 @@ onBeforeUnmount(() => {
           <AppIcon name="trophy" :size="13" />
           排行榜
         </button>
+        <button
+          type="button"
+          class="ec-btn ec-btn-ghost ec-btn-sm"
+          @click="rightFeedbackCollapsed = !rightFeedbackCollapsed"
+        >
+          <template v-if="rightFeedbackCollapsed">
+            <AppIcon name="chevron-left" :size="13" />
+            展开反馈
+          </template>
+          <template v-else>
+            收起反馈
+            <AppIcon name="chevron-right" :size="13" />
+          </template>
+        </button>
       </div>
     </header>
 
@@ -1087,8 +1190,16 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- 主工作区：左题面 + 中暗色 IDE 编辑器 + 右反馈与批注面板 -->
-    <main v-loading="loadingPage" class="wb-main" :class="{ 'collapsed-left': leftProblemCollapsed }">
+    <!-- 主工作区：左题面 + 中暗色 IDE 编辑器 + 右反馈与批注面板（右侧默认收起，仅运行测试/提交初审或手动展开时显示） -->
+    <main
+      v-loading="loadingPage"
+      class="wb-main"
+      :class="{
+        'collapsed-left': leftProblemCollapsed && !rightFeedbackCollapsed,
+        'collapsed-right': !leftProblemCollapsed && rightFeedbackCollapsed,
+        'collapsed-both': leftProblemCollapsed && rightFeedbackCollapsed,
+      }"
+    >
       <!-- 左栏：题目说明、入口规格、公开示例与 Rubric 评分维度 -->
       <section v-show="!leftProblemCollapsed" class="pane-problem">
         <template v-if="assignment">
@@ -1344,12 +1455,13 @@ onBeforeUnmount(() => {
       </section>
 
       <!-- 右栏：4 步流水线进度条 + 人机协同横幅 + 测试结果 + 行级批注 + AI 总结 + 历史版本列表 -->
-      <section v-loading="loadingReport" class="pane-feedback">
+      <section v-show="!rightFeedbackCollapsed" v-loading="loadingReport" class="pane-feedback">
         <!-- 1. 4 步轻量流水线进度条 -->
         <div class="pipeline-box">
           <div class="pipe-header">
             <span class="pipe-title">4 步确定性评审流水线</span>
-            <div class="pipe-badges">
+            <div class="pipe-header-r">
+              <div class="pipe-badges">
               <span
                 v-if="activeShortCircuited || activeSignatureGated || feedbackMode === 'dry_run'"
                 class="ec-badge b-green"
@@ -1387,6 +1499,16 @@ onBeforeUnmount(() => {
                 <AppIcon name="settings" :size="12" />
                 确定性降级模式
               </span>
+              </div>
+              <button
+                type="button"
+                class="pipe-collapse-btn"
+                title="收起 AI 测评与反馈面板"
+                @click="rightFeedbackCollapsed = true"
+              >
+                <AppIcon name="chevron-right" :size="13" />
+                收起
+              </button>
             </div>
           </div>
 
@@ -1862,6 +1984,16 @@ onBeforeUnmount(() => {
       :language="assignment.language"
       :default-code="editorCode"
     />
+
+    <!-- 题目通过 / 未通过趣味贴纸互动弹窗 -->
+    <MascotFeedbackPopup
+      :visible="mascotPopup.visible"
+      :kind="mascotPopup.kind"
+      :title="mascotPopup.title"
+      :subtitle="mascotPopup.subtitle"
+      :score-badge="mascotPopup.scoreBadge"
+      @close="mascotPopup.visible = false"
+    />
   </div>
 </template>
 
@@ -1870,20 +2002,26 @@ onBeforeUnmount(() => {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: #e8ecf1;
+  background-color: var(--bg-deep);
+  background-image:
+    linear-gradient(to right, rgba(108, 97, 138, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(108, 97, 138, 0.045) 1px, transparent 1px);
+  background-size: 32px 32px;
   overflow: hidden;
 }
 
 .wb-topbar {
-  height: 48px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  padding: 0 12px;
+  height: 50px;
+  background: var(--topbar-bg);
+  backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1.5px solid var(--border);
+  padding: 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-shrink: 0;
+  z-index: 20;
 }
 
 .wb-top-l {
@@ -1894,24 +2032,27 @@ onBeforeUnmount(() => {
 }
 
 .prob-switcher {
-  width: 220px;
+  width: 228px;
 }
 
 .nav-arrow {
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--border);
+  width: 29px;
+  height: 29px;
+  border: 1px solid var(--border-strong);
   background: var(--surface);
-  border-radius: 6px;
+  border-radius: 7px;
   cursor: pointer;
   color: var(--text-2);
   display: grid;
   place-items: center;
   font-size: 13px;
+  box-shadow: var(--shadow-xs);
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
 }
 
 .nav-arrow:hover:not(:disabled) {
   background: var(--subtle);
+  border-color: #94a3b8;
   color: var(--text);
 }
 
@@ -1928,8 +2069,8 @@ onBeforeUnmount(() => {
 
 .kbd-hint {
   font-family: var(--mono);
-  font-size: 11px;
-  opacity: 0.8;
+  font-size: 10.8px;
+  opacity: 0.78;
   padding: 1px 5px;
   border-radius: 4px;
   background: rgba(15, 23, 42, 0.06);
@@ -1938,23 +2079,24 @@ onBeforeUnmount(() => {
 .wb-top-r {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-size: 12.8px;
 }
 
 .draft-tip {
-  font-size: 12px;
+  font-size: 11.8px;
   color: var(--muted);
   white-space: nowrap;
+  padding-right: 4px;
 }
 
 .wb-error-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 16px;
+  padding: 9px 16px;
   background: var(--red-soft);
-  border-bottom: 1px solid #fecaca;
+  border-bottom: 1px solid var(--red-border);
   color: var(--red-text);
   font-size: 13px;
 }
@@ -1962,37 +2104,48 @@ onBeforeUnmount(() => {
 .wb-main {
   flex: 1;
   min-height: 0;
-  padding: 8px;
+  padding: 10px;
   display: grid;
   grid-template-columns: minmax(290px, 29%) minmax(360px, 39%) minmax(330px, 32%);
-  gap: 8px;
+  gap: 10px;
 }
 
 .wb-main.collapsed-left {
   grid-template-columns: minmax(420px, 56%) minmax(360px, 44%);
 }
 
+.wb-main.collapsed-right {
+  grid-template-columns: minmax(340px, 38%) minmax(460px, 62%);
+}
+
+.wb-main.collapsed-both {
+  grid-template-columns: 1fr;
+}
+
 /* 左栏：题面 */
 .pane-problem {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 16px 18px 28px;
+  border: 1.5px solid var(--border);
+  border-radius: 13px;
+  padding: 18px 18px 28px;
   overflow-y: auto;
   min-height: 0;
+  box-shadow: var(--shadow-sm);
 }
 
 .prob-pane-head {
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 14px;
 }
 
 .prob-pane-head h2 {
-  margin: 0 0 8px;
+  margin: 0 0 9px;
   font-size: 17.5px;
   font-weight: 700;
   color: var(--text);
+  letter-spacing: -0.015em;
+  line-height: 1.35;
 }
 
 .prob-tags {
@@ -2013,13 +2166,13 @@ onBeforeUnmount(() => {
 }
 
 .mode-spec-card {
-  background: #f8fafc;
-  border: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--subtle-2) 0%, var(--primary-soft) 100%);
+  border: 1px solid var(--primary-border);
   border-left: 3px solid var(--primary);
-  border-radius: 8px;
-  padding: 10px 12px;
+  border-radius: 9px;
+  padding: 10px 13px;
   margin-bottom: 14px;
-  font-size: 12.8px;
+  font-size: 12.6px;
 }
 
 .ms-title {
@@ -2030,29 +2183,29 @@ onBeforeUnmount(() => {
 
 .ms-body {
   color: var(--text-2);
-  line-height: 1.6;
+  line-height: 1.62;
 }
 
 .sec-heading {
-  font-size: 13.2px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--text);
-  margin: 16px 0 8px;
+  margin: 18px 0 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
 .sec-sub-note {
-  font-size: 11.8px;
+  font-size: 11.6px;
   font-weight: 500;
   color: var(--muted);
 }
 
 .example-card {
-  background: #f8fafc;
+  background: var(--subtle-2);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 9px;
   padding: 10px 12px;
   margin-bottom: 9px;
 }
@@ -2061,21 +2214,22 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12.5px;
+  font-size: 12.4px;
   font-weight: 600;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
+  color: var(--text);
 }
 
 .muted-id {
-  font-size: 11.5px;
+  font-size: 11.4px;
   color: var(--muted);
   font-weight: 400;
 }
 
 .example-io {
   font-family: var(--mono);
-  font-size: 12.3px;
-  line-height: 1.6;
+  font-size: 12.2px;
+  line-height: 1.65;
   color: #1e293b;
   word-break: break-all;
 }
@@ -2088,9 +2242,9 @@ onBeforeUnmount(() => {
 
 .example-desc {
   font-family: var(--sans);
-  font-size: 12.2px;
+  font-size: 12px;
   color: var(--text-2);
-  margin-top: 3px;
+  margin-top: 4px;
 }
 
 .rubric-spec-list {
@@ -2101,9 +2255,9 @@ onBeforeUnmount(() => {
 
 .rubric-spec-item {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 11px;
-  background: #fcfdff;
+  border-radius: 9px;
+  padding: 9px 12px;
+  background: var(--subtle-2);
 }
 
 .rs-top {
@@ -2115,25 +2269,26 @@ onBeforeUnmount(() => {
 }
 
 .rs-desc {
-  font-size: 12.2px;
+  font-size: 12px;
   color: var(--text-2);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 /* 中栏：暗色代码编辑器 */
 .pane-editor {
   background: var(--ed-bg);
   border: 1px solid var(--ed-border);
-  border-radius: 10px;
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.18);
 }
 
 .editor-toolbar {
-  height: 38px;
-  padding: 0 12px;
+  height: 40px;
+  padding: 0 13px;
   background: var(--ed-bar);
   border-bottom: 1px solid var(--ed-border);
   display: flex;
@@ -2141,7 +2296,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   color: var(--ed-text);
-  font-size: 12.5px;
+  font-size: 12.4px;
   flex-shrink: 0;
 }
 
@@ -2156,18 +2311,18 @@ onBeforeUnmount(() => {
 .lang-tag {
   font-family: var(--mono);
   font-weight: 700;
-  color: #60a5fa;
+  color: #c4b5e8;
   white-space: nowrap;
 }
 
 .file-tag {
   font-family: var(--mono);
-  opacity: 0.9;
+  opacity: 0.92;
   white-space: nowrap;
 }
 
 .mode-mini {
-  font-size: 11.5px;
+  font-size: 11.4px;
   color: var(--ed-ln);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2183,19 +2338,23 @@ onBeforeUnmount(() => {
 
 .ed-tool-btn {
   border: 1px solid transparent;
-  background: transparent;
+  background: rgba(148, 163, 184, 0.08);
   color: var(--ed-text);
-  opacity: 0.82;
+  opacity: 0.86;
   height: 26px;
-  padding: 0 8px;
-  border-radius: 5px;
-  font-size: 12px;
+  padding: 0 8.5px;
+  border-radius: 6px;
+  font-size: 11.8px;
   cursor: pointer;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color 0.14s, opacity 0.14s;
 }
 
 .ed-tool-btn:hover:not(:disabled) {
-  background: rgba(128, 128, 128, 0.18);
+  background: rgba(148, 163, 184, 0.22);
   opacity: 1;
 }
 
@@ -2205,8 +2364,8 @@ onBeforeUnmount(() => {
 }
 
 .lock-banner {
-  padding: 6px 12px;
-  font-size: 12.3px;
+  padding: 7px 13px;
+  font-size: 12.2px;
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -2218,19 +2377,19 @@ onBeforeUnmount(() => {
 .lock-banner.lb-correct {
   background: var(--green-soft);
   color: var(--green-text);
-  border-bottom: 1px solid #a7f3d0;
+  border-bottom: 1px solid var(--green-border);
 }
 
 .lock-banner.lb-expired {
   background: var(--red-soft);
   color: var(--red-text);
-  border-bottom: 1px solid #fecaca;
+  border-bottom: 1px solid var(--red-border);
 }
 
 .lock-banner.lb-snapshot {
   background: var(--amber-soft);
   color: var(--amber-text);
-  border-bottom: 1px solid #fde68a;
+  border-bottom: 1px solid var(--amber-border);
 }
 
 .monaco-viewport {
@@ -2247,17 +2406,18 @@ onBeforeUnmount(() => {
 /* 右栏：反馈面板 */
 .pane-feedback {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  border-radius: 13px;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  box-shadow: var(--shadow-sm);
 }
 
 .pipeline-box {
-  padding: 11px 14px;
-  background: #f8fafc;
+  padding: 12px 14px;
+  background: var(--subtle-2);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -2267,20 +2427,50 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-bottom: 8px;
+  margin-bottom: 9px;
   flex-wrap: wrap;
 }
 
 .pipe-title {
-  font-size: 12.5px;
+  font-size: 12.6px;
   font-weight: 700;
   color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.pipe-header-r {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .pipe-badges {
   display: flex;
   gap: 5px;
   flex-wrap: wrap;
+}
+
+.pipe-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.pipe-collapse-btn:hover {
+  background: var(--subtle);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 .pipe-steps-grid {
@@ -2293,12 +2483,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 7px;
-  border-radius: 6px;
+  padding: 5.5px 7px;
+  border-radius: 7px;
   background: var(--surface);
   border: 1px solid var(--border);
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
+  transition: all 0.2s ease;
 }
 
 .pstep .ps-dot {
@@ -2323,10 +2514,12 @@ onBeforeUnmount(() => {
 .pstep.ps-active .ps-dot {
   background: var(--primary);
   color: #ffffff;
+  animation: ec-pulse-ring 1.6s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
 
 .pstep.ps-done {
-  border-color: #a7f3d0;
+  border-color: rgba(16, 185, 129, 0.32);
+  background: #fbfffe;
   color: var(--text);
 }
 
@@ -2336,7 +2529,8 @@ onBeforeUnmount(() => {
 }
 
 .pstep.ps-error {
-  border-color: #fecaca;
+  border-color: var(--red-border);
+  background: #fffafa;
   color: var(--red-text);
 }
 
@@ -2346,7 +2540,7 @@ onBeforeUnmount(() => {
 }
 
 .pstep.ps-skipped {
-  opacity: 0.58;
+  opacity: 0.55;
 }
 
 .ps-lbl {
@@ -2356,9 +2550,10 @@ onBeforeUnmount(() => {
 }
 
 .pipe-msg {
-  margin-top: 7px;
+  margin-top: 8px;
   font-size: 12px;
   color: var(--primary);
+  font-weight: 500;
 }
 
 .feedback-scroll {
@@ -2371,37 +2566,38 @@ onBeforeUnmount(() => {
 }
 
 .empty-feedback {
-  padding: 28px 14px;
+  padding: 34px 18px;
   text-align: center;
-  background: #f8fafc;
+  background: #fafbfd;
   border: 1px dashed var(--border-strong);
-  border-radius: 9px;
+  border-radius: 11px;
   color: var(--muted);
   font-size: 13px;
+  line-height: 1.65;
 }
 
 .ef-title {
   font-size: 14.5px;
   font-weight: 700;
-  color: var(--text-2);
+  color: var(--text);
   margin-bottom: 6px;
 }
 
 .teacher-review-card {
-  padding: 11px 13px;
-  border-radius: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
   font-size: 13px;
 }
 
 .teacher-review-card.returned {
   background: #fffdf5;
-  border: 1px solid #fde68a;
+  border: 1px solid var(--amber-border);
   border-left: 4px solid var(--amber);
 }
 
 .teacher-review-card.correct {
   background: #f4fdf8;
-  border: 1px solid #a7f3d0;
+  border: 1px solid var(--green-border);
   border-left: 4px solid var(--green);
 }
 
@@ -2417,42 +2613,42 @@ onBeforeUnmount(() => {
 
 .tr-head span {
   color: var(--muted);
-  font-size: 11.8px;
+  font-size: 11.6px;
 }
 
 .tr-comment {
   color: var(--text);
-  line-height: 1.6;
+  line-height: 1.62;
   white-space: pre-wrap;
 }
 
 .verdict-banner {
-  padding: 12px 14px;
-  border-radius: 9px;
+  padding: 13px 15px;
+  border-radius: 11px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .verdict-banner.v-red {
-  background: var(--red-soft);
-  border: 1px solid #fecaca;
+  background: linear-gradient(135deg, #fef2f2 0%, #fff7f7 100%);
+  border: 1px solid var(--red-border);
 }
 
 .verdict-banner.v-green {
-  background: var(--green-soft);
-  border: 1px solid #a7f3d0;
+  background: linear-gradient(135deg, #ecfdf5 0%, #f4fdf9 100%);
+  border: 1px solid var(--green-border);
 }
 
 .verdict-banner.v-blue {
-  background: var(--primary-soft);
-  border: 1px solid #bfdbfe;
+  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--subtle-2) 100%);
+  border: 1px solid var(--primary-border);
 }
 
 .verdict-banner.v-amber {
-  background: var(--amber-soft);
-  border: 1px solid #fde68a;
+  background: linear-gradient(135deg, #fffbeb 0%, #fffdf4 100%);
+  border: 1px solid var(--amber-border);
 }
 
 .verdict-title {
@@ -2488,14 +2684,15 @@ onBeforeUnmount(() => {
 }
 
 .verdict-score .num {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
 .verdict-score .lbl {
-  font-size: 11.5px;
+  font-size: 11.4px;
   color: var(--text-2);
   margin-top: 3px;
 }
@@ -2503,41 +2700,46 @@ onBeforeUnmount(() => {
 .rubric-score-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: 7px;
+  gap: 8px;
 }
 
 .rc-box {
-  background: #f8fafc;
+  background: #fafbfd;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 7px 9px;
+  border-radius: 9px;
+  padding: 8px 10px;
   text-align: center;
+  transition: border-color 0.14s ease;
+}
+
+.rc-box:hover {
+  border-color: var(--border-strong);
 }
 
 .rc-name {
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
-  margin-bottom: 2px;
+  margin-bottom: 3px;
 }
 
 .rc-val {
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
 .rc-max {
-  font-size: 11.8px;
+  font-size: 11.6px;
   font-weight: 400;
   color: var(--muted);
 }
 
 .sig-err-box {
-  padding: 9px 12px;
-  border-radius: 7px;
+  padding: 10px 12px;
+  border-radius: 9px;
   background: var(--red-soft);
-  border: 1px solid #fecaca;
+  border: 1px solid var(--red-border);
   color: var(--red-text);
   font-size: 12.5px;
 }
@@ -2552,22 +2754,22 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13px;
+  font-size: 12.8px;
   font-weight: 700;
   color: var(--text);
 }
 
 .fb-sec-meta {
-  font-size: 11.8px;
+  font-size: 11.6px;
   font-weight: 500;
   color: var(--muted);
 }
 
 .stderr-box {
-  background: #1e293b;
+  background: #181c24;
   color: #fecaca;
-  padding: 9px 11px;
-  border-radius: 7px;
+  padding: 10px 12px;
+  border-radius: 9px;
   font-size: 12px;
 }
 
@@ -2586,31 +2788,32 @@ onBeforeUnmount(() => {
 
 .case-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px 11px;
+  border-radius: 9px;
+  padding: 10px 12px;
   background: var(--surface);
-  font-size: 12.5px;
+  font-size: 12.4px;
 }
 
 .case-card.failed {
-  border-color: #fecaca;
-  background: #fffafa;
+  border-color: var(--red-border);
+  background: #fffbfb;
 }
 
 .cc-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 }
 
 .cc-io {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.8px;
   background: #f8fafc;
-  padding: 6px 9px;
-  border-radius: 6px;
-  line-height: 1.55;
+  border: 1px solid var(--border-subtle);
+  padding: 7px 10px;
+  border-radius: 7px;
+  line-height: 1.58;
   word-break: break-all;
 }
 
@@ -2626,7 +2829,7 @@ onBeforeUnmount(() => {
 
 .cc-err {
   color: var(--red-text);
-  margin-top: 3px;
+  margin-top: 4px;
 }
 
 .hidden-case-row {
@@ -2635,10 +2838,10 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 11px;
-  background: #f8fafc;
+  background: #fafbfd;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  font-size: 12.3px;
+  border-radius: 8px;
+  font-size: 12.2px;
 }
 
 .hc-left {
@@ -2652,7 +2855,7 @@ onBeforeUnmount(() => {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--muted);
-  background: var(--hover);
+  background: var(--subtle);
   padding: 1px 6px;
   border-radius: 4px;
 }
@@ -2663,22 +2866,25 @@ onBeforeUnmount(() => {
 }
 
 .hidden-summary-strip {
-  padding: 8px 11px;
-  background: #f8fafc;
+  padding: 9px 12px;
+  background: #fafbfd;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  font-size: 12.5px;
+  border-radius: 8px;
+  font-size: 12.4px;
   color: var(--text-2);
 }
 
 .ann-card {
   border: 1px solid var(--border);
-  border-left: 4px solid var(--primary);
-  border-radius: 8px;
+  border-left: 3.5px solid var(--primary);
+  border-radius: 10px;
   padding: 11px 13px;
   background: var(--surface);
   cursor: pointer;
-  transition: all 0.14s;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.12s ease;
 }
 
 .ann-card.sev-error {
@@ -2691,7 +2897,8 @@ onBeforeUnmount(() => {
 
 .ann-card:hover {
   border-color: var(--primary);
-  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08);
+  box-shadow: 0 4px 12px -2px rgba(108, 97, 138, 0.16);
+  transform: translateY(-1px);
 }
 
 .ann-head {
@@ -2700,7 +2907,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
-  font-size: 13.2px;
+  font-size: 13px;
 }
 
 .ann-title-group {
@@ -2711,10 +2918,11 @@ onBeforeUnmount(() => {
 }
 
 .jump-pill {
-  font-size: 11.5px;
+  font-size: 11.4px;
   font-weight: 600;
   color: var(--primary);
   background: var(--primary-soft);
+  border: 1px solid rgba(37, 99, 235, 0.16);
   padding: 2px 8px;
   border-radius: 99px;
   white-space: nowrap;
@@ -2722,31 +2930,32 @@ onBeforeUnmount(() => {
 }
 
 .ann-diag {
-  font-size: 12.8px;
+  font-size: 12.6px;
   color: var(--text-2);
-  line-height: 1.58;
+  line-height: 1.6;
   margin-bottom: 7px;
 }
 
 .ann-hint {
-  font-size: 12.6px;
-  color: #1e3a8a;
-  background: #eff6ff;
-  padding: 8px 10px;
-  border-radius: 6px;
-  line-height: 1.58;
+  font-size: 12.5px;
+  color: #493f63;
+  background: linear-gradient(180deg, #faf7fd 0%, #f3eff9 100%);
+  border: 1px solid var(--primary-border);
+  padding: 8px 11px;
+  border-radius: 8px;
+  line-height: 1.6;
 }
 
 .ann-fix {
   margin-top: 7px;
   background: #f8fafc;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 7px 9px;
+  border-radius: 7px;
+  padding: 8px 10px;
 }
 
 .fix-lbl {
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
   margin-bottom: 4px;
 }
@@ -2760,46 +2969,46 @@ onBeforeUnmount(() => {
 }
 
 .summary-prose-card {
-  padding: 11px 13px;
-  background: #f8fafc;
+  padding: 12px 14px;
+  background: #fafbfd;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 13.2px;
+  border-radius: 10px;
+  font-size: 13px;
 }
 
 .hist-empty {
-  padding: 16px;
+  padding: 18px;
   text-align: center;
   color: var(--muted);
-  font-size: 12.5px;
-  background: #f8fafc;
-  border-radius: 7px;
+  font-size: 12.4px;
+  background: #fafbfd;
+  border-radius: 8px;
 }
 
 .hist-table-wrap {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
 }
 
 .hist-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 12.4px;
 }
 
 .hist-table th {
   text-align: left;
-  padding: 8px 9px;
-  background: #f8fafc;
+  padding: 8px 10px;
+  background: #fafbfd;
   color: var(--muted);
   font-weight: 600;
   border-bottom: 1px solid var(--border);
 }
 
 .hist-table td {
-  padding: 8px 9px;
-  border-bottom: 1px solid #f1f5f9;
+  padding: 8.5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .hist-table tr:last-child td {
@@ -2820,7 +3029,7 @@ onBeforeUnmount(() => {
 
 .muted-time {
   color: var(--muted);
-  font-size: 11.8px;
+  font-size: 11.6px;
 }
 
 .link-primary {
@@ -2829,39 +3038,47 @@ onBeforeUnmount(() => {
 }
 
 .left-pane-tabs {
-  margin-top: 10px;
-  display: flex;
-  gap: 6px;
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
+  margin-top: 12px;
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--subtle);
+  border: 1px solid var(--border-subtle);
 }
 
 .lp-tab {
-  border: 1px solid var(--border);
-  background: #f8fafc;
+  border: none;
+  background: transparent;
   color: var(--text-2);
-  border-radius: 6px;
-  padding: 5px 10px;
-  font-size: 12.5px;
-  font-weight: 600;
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 12.4px;
+  font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  transition: all 0.14s ease;
+}
+
+.lp-tab:hover {
+  color: var(--text);
 }
 
 .lp-tab.active {
-  background: var(--primary-soft);
-  border-color: var(--primary);
+  background: var(--surface);
   color: var(--primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
 }
 
 .std-state-card {
   margin-top: 16px;
-  padding: 22px 16px;
-  border-radius: 8px;
+  padding: 26px 18px;
+  border-radius: 11px;
   border: 1px dashed var(--border-strong);
-  background: #f8fafc;
+  background: #fafbfd;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -2873,21 +3090,21 @@ onBeforeUnmount(() => {
 
 .std-state-card p {
   margin: 0;
-  color: var(--text-3);
-  line-height: 1.55;
+  color: var(--muted);
+  line-height: 1.6;
 }
 
 .std-code-wrap {
   margin-top: 12px;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
-  border: 1px solid #2d2d2d;
-  background: #1e1e1e;
+  border: 1px solid var(--ed-border);
+  background: var(--ed-bg);
 }
 
 .std-code-head {
-  padding: 7px 12px;
-  background: #252526;
+  padding: 8px 12px;
+  background: var(--ed-bar);
   color: #cbd5e1;
   font-size: 12px;
   display: flex;
@@ -2896,26 +3113,27 @@ onBeforeUnmount(() => {
 }
 
 .std-copy-btn {
-  border: 1px solid #475569;
+  border: 1px solid rgba(148, 163, 184, 0.35);
   background: transparent;
   color: #e2e8f0;
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 11.5px;
+  border-radius: 5px;
+  padding: 2px 9px;
+  font-size: 11.4px;
   cursor: pointer;
+  transition: background-color 0.14s;
 }
 
 .std-copy-btn:hover {
-  background: #334155;
+  background: rgba(148, 163, 184, 0.2);
 }
 
 .std-code-pre {
   margin: 0;
-  padding: 12px;
+  padding: 13px;
   color: #e5e7eb;
-  font-family: var(--font-mono);
+  font-family: var(--mono);
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
   overflow-x: auto;
 }
 
@@ -2925,7 +3143,9 @@ onBeforeUnmount(() => {
     overflow: visible;
   }
   .wb-main,
-  .wb-main.collapsed-left {
+  .wb-main.collapsed-left,
+  .wb-main.collapsed-right,
+  .wb-main.collapsed-both {
     grid-template-columns: 1fr;
   }
   .pane-editor {

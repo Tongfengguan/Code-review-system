@@ -294,10 +294,11 @@ onBeforeUnmount(() => {
 
 .diff-ver-tag {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--primary);
   background: var(--primary-soft);
-  padding: 2px 8px;
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  padding: 2px 9px;
   border-radius: 99px;
   font-weight: 600;
 }
@@ -309,20 +310,20 @@ onBeforeUnmount(() => {
 }
 
 .sel-lbl {
-  font-size: 12.5px;
+  font-size: 12.4px;
   color: var(--text-2);
 }
 
 .diff-modal-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
 .diff-col-captions {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  font-size: 12.2px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   padding: 0 4px;
@@ -330,9 +331,9 @@ onBeforeUnmount(() => {
 
 .diff-error-box {
   padding: 12px 14px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--red-soft);
-  border: 1px solid #fecaca;
+  border: 1px solid var(--red-border);
   color: var(--red-text);
   font-size: 13px;
 }
@@ -340,7 +341,7 @@ onBeforeUnmount(() => {
 .diff-editor-stage {
   height: 62vh;
   min-height: 360px;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--ed-border);
   background: var(--ed-bg);

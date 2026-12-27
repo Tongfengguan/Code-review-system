@@ -7,6 +7,7 @@ import { ApiHttpError } from "@/api/http";
 import AssignmentFormDrawer from "@/components/teacher/AssignmentFormDrawer.vue";
 import SolutionForumDrawer from "@/components/SolutionForumDrawer.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
+import AppIcon from "@/components/AppIcon.vue";
 import {
   formatEntryModeHint,
   formatLanguageLabel,
@@ -165,12 +166,15 @@ onMounted(() => {
           </button>
         </div>
 
-        <input
-          v-model="searchKeyword"
-          class="search-inp"
-          type="text"
-          placeholder="搜索题目名称或语言 (Python / C / C++)..."
-        />
+        <div class="search-wrap">
+          <AppIcon name="search" :size="14" class="search-ico" />
+          <input
+            v-model="searchKeyword"
+            class="search-inp"
+            type="text"
+            placeholder="搜索题目名称或语言 (Python / C / C++)..."
+          />
+        </div>
       </div>
 
       <div v-if="errorMsg" class="err-banner">
@@ -330,7 +334,7 @@ onMounted(() => {
 <style scoped>
 .manage-page {
   min-height: 100vh;
-  background: var(--bg);
+  background: transparent;
 }
 
 .page-wrap {
@@ -341,29 +345,31 @@ onMounted(() => {
 
 .page-top {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
   flex-wrap: wrap;
 }
 
 .page-top h1 {
-  margin: 0 0 4px;
-  font-size: 21px;
+  margin: 0 0 6px;
+  font-size: 23px;
   font-weight: 700;
   color: var(--text);
+  letter-spacing: -0.02em;
 }
 
 .page-subtitle {
   margin: 0;
-  font-size: 13px;
+  font-size: 13.2px;
   color: var(--muted);
 }
 
 .create-btn {
   height: 36px;
   padding: 0 16px;
+  border-radius: 9px;
 }
 
 .toolbar-row {
@@ -376,50 +382,71 @@ onMounted(() => {
 }
 
 .pills {
-  display: flex;
-  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-xs);
   flex-wrap: wrap;
 }
 
 .pill {
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: none;
+  background: transparent;
   color: var(--text-2);
-  padding: 6px 14px;
-  border-radius: 999px;
-  font-size: 13px;
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12.8px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s;
+  transition: all 0.14s ease;
 }
 
 .pill:hover {
-  border-color: var(--border-strong);
+  background: var(--subtle);
   color: var(--text);
 }
 
 .pill.active {
-  background: var(--text);
-  border-color: var(--text);
-  color: #ffffff;
+  background: var(--ink-ribbon);
+  color: #fffdf9;
   font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+.search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.search-ico {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+  pointer-events: none;
 }
 
 .search-inp {
-  height: 34px;
-  width: 264px;
-  padding: 0 12px;
+  height: 36px;
+  width: 280px;
+  padding: 0 13px 0 33px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 9px;
   background: var(--surface);
   font-size: 13px;
   color: var(--text);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .search-inp:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
 }
 
 .err-banner {
@@ -428,41 +455,41 @@ onMounted(() => {
   justify-content: space-between;
   padding: 11px 15px;
   margin-bottom: 14px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--red-soft);
-  border: 1px solid #fecaca;
+  border: 1px solid var(--red-border);
   color: var(--red-text);
   font-size: 13px;
 }
 
 .card-table {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
   overflow-x: auto;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  box-shadow: var(--shadow-card);
 }
 
 .clean-tbl {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.8px;
+  font-size: 13.6px;
 }
 
 .clean-tbl th {
   text-align: left;
-  padding: 12px 15px;
-  font-size: 12.3px;
+  padding: 12px 16px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
-  background: #f8fafc;
+  background: var(--subtle-2);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
 .clean-tbl td {
-  padding: 13px 15px;
-  border-bottom: 1px solid #f1f5f9;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
 }
 
@@ -470,16 +497,21 @@ onMounted(() => {
   border-bottom: none;
 }
 
+.clean-tbl tbody tr {
+  transition: background-color 0.12s ease;
+}
+
 .clean-tbl tbody tr:hover {
-  background: #f8fbff;
+  background: #f8f4fc;
 }
 
 .tlink {
   font-weight: 600;
-  font-size: 14.3px;
+  font-size: 14.2px;
   color: var(--text);
   cursor: pointer;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
+  transition: color 0.12s ease;
 }
 
 .tlink:hover {
@@ -487,7 +519,7 @@ onMounted(() => {
 }
 
 .spec-sub {
-  font-size: 12px;
+  font-size: 11.8px;
   color: var(--muted);
   font-family: var(--mono);
 }
@@ -502,19 +534,19 @@ onMounted(() => {
 }
 
 .policy-sub {
-  font-size: 11.6px;
+  font-size: 11.4px;
   color: var(--muted);
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .pending-jump-btn {
-  border: none;
   cursor: pointer;
-  transition: transform 0.12s;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 
 .pending-jump-btn:hover {
-  transform: translateX(1px);
+  transform: translateX(1.5px);
+  box-shadow: var(--shadow-xs);
 }
 
 .zero-muted {
@@ -523,11 +555,12 @@ onMounted(() => {
 
 .dl-main {
   font-size: 13px;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
 .dl-sub {
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
   margin-top: 2px;
 }
@@ -549,7 +582,7 @@ onMounted(() => {
 
 .empty-td {
   text-align: center;
-  padding: 44px 16px !important;
+  padding: 48px 16px !important;
   color: var(--muted);
 }
 </style>

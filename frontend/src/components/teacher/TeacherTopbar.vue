@@ -123,9 +123,10 @@ onMounted(() => {
 
 <style scoped>
 .teacher-topbar {
-  height: 54px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  height: 56px;
+  background: var(--topbar-bg);
+  backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1.5px solid var(--border);
   padding: 0 24px;
   display: flex;
   align-items: center;
@@ -138,7 +139,7 @@ onMounted(() => {
 .top-left {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 22px;
 }
 
 .brand {
@@ -148,41 +149,43 @@ onMounted(() => {
   font-weight: 700;
   font-size: 15.5px;
   color: var(--text);
+  letter-spacing: -0.015em;
   cursor: pointer;
   user-select: none;
 }
 
 .logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: #0f172a;
-  color: #ffffff;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #433e4e 0%, #2e2c34 100%);
+  color: #fffdf9;
   font-size: 12.5px;
   font-weight: 700;
   display: grid;
   place-items: center;
+  box-shadow: 0 2px 8px rgba(46, 44, 52, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .nav-tabs {
   display: flex;
-  gap: 6px;
+  gap: 4px;
 }
 
 .nav-btn {
   border: none;
   background: transparent;
   color: var(--text-2);
-  height: 36px;
-  padding: 0 14px;
+  height: 35px;
+  padding: 0 13px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 13.6px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .nav-btn:hover {
@@ -197,13 +200,13 @@ onMounted(() => {
 }
 
 .cnt-badge {
-  background: var(--primary);
+  background: linear-gradient(180deg, #786c99 0%, #655983 100%);
   color: #ffffff;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
-  padding: 0 7px;
+  padding: 0 6.5px;
   border-radius: 999px;
-  line-height: 19px;
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -215,17 +218,23 @@ onMounted(() => {
 .top-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 13.5px;
+  gap: 8px;
+  font-size: 13px;
   color: var(--text-2);
 }
 
 .teacher-chip {
   color: var(--text);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.6px;
 }
 
 .teacher-id {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.8px;
+  font-family: var(--mono);
 }
 </style>

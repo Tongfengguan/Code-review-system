@@ -665,9 +665,9 @@ onMounted(async () => {
 }
 
 .review-layout {
-  height: calc(100vh - 54px);
+  height: calc(100vh - 56px);
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: 312px 1fr;
   background: var(--surface);
 }
 
@@ -676,67 +676,78 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: #f8fafc;
+  background: #f8fafd;
 }
 
 .list-filter {
-  padding: 11px 12px;
+  padding: 12px 13px;
   border-bottom: 1px solid var(--border);
+  background: var(--surface);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
 .list-select,
 .list-search {
   width: 100%;
-  height: 32px;
+  height: 33px;
   padding: 0 10px;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: 8px;
   font-size: 12.8px;
-  background: var(--surface);
+  background: #fafbfd;
   color: var(--text);
+  transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 
 .list-select:focus,
 .list-search:focus {
   outline: none;
+  background: var(--surface);
   border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .status-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  background: var(--hover);
+  background: var(--subtle);
+  border: 1px solid var(--border-subtle);
   padding: 3px;
-  border-radius: 7px;
-  gap: 2px;
+  border-radius: 9px;
+  gap: 3px;
 }
 
 .ltab {
   border: none;
   background: transparent;
-  padding: 5px 4px;
-  border-radius: 5px;
-  font-size: 12.3px;
-  color: var(--text-2);
+  padding: 5.5px 4px;
+  border-radius: 6.5px;
+  font-size: 12.2px;
+  font-weight: 500;
+  color: var(--muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
+  transition: all 0.14s ease;
+}
+
+.ltab:hover {
+  color: var(--text);
 }
 
 .ltab.active {
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
+  box-shadow: var(--shadow-xs);
 }
 
 .ltab-cnt {
-  font-size: 11px;
+  font-size: 10.8px;
   background: var(--primary-soft);
   color: var(--primary);
   padding: 0 5px;
@@ -752,42 +763,52 @@ onMounted(async () => {
 }
 
 .sort-btn {
-  height: 32px;
+  height: 33px;
   padding: 0 9px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
-  border-radius: 6px;
+  border-radius: 8px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-2);
   cursor: pointer;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
 }
 
 .sort-btn:hover {
   background: var(--subtle);
+  border-color: #94a3b8;
   color: var(--text);
 }
 
 .superseded-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
   font-size: 11.4px;
   color: var(--muted);
-  background: #f1f5f9;
-  padding: 5px 8px;
-  border-radius: 6px;
-  line-height: 1.45;
+  background: #f4f7fb;
+  border: 1px solid var(--border-subtle);
+  padding: 6px 9px;
+  border-radius: 7px;
+  line-height: 1.48;
 }
 
 .superseded-hint code {
-  font-size: 11px;
-  padding: 0 3px;
+  font-size: 10.8px;
+  padding: 0 4px;
 }
 
 .queue-err-box {
   margin: 8px 10px 0;
-  padding: 8px 10px;
-  border-radius: 7px;
+  padding: 9px 11px;
+  border-radius: 8px;
   background: var(--red-soft);
-  border: 1px solid #fecaca;
+  border: 1px solid var(--red-border);
   color: var(--red-text);
   font-size: 12.2px;
   display: flex;
@@ -799,34 +820,44 @@ onMounted(async () => {
 .stu-items {
   flex: 1;
   overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .empty-queue-box {
-  padding: 40px 14px;
+  padding: 44px 16px;
   text-align: center;
   color: var(--muted);
   font-size: 13px;
 }
 
 .stu-item {
-  padding: 11px 13px;
-  border-bottom: 1px solid var(--border);
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
   cursor: pointer;
   background: var(--surface);
-  transition: background 0.12s;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .stu-item:hover {
-  background: #f8fbff;
+  border-color: #cbd5e1;
+  background: #fcfdff;
+  box-shadow: var(--shadow-xs);
 }
 
 .stu-item.active {
-  background: var(--primary-soft);
-  border-left: 4px solid var(--primary);
-  padding-left: 9px;
+  background: #f5f9ff;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.2), var(--shadow-xs);
 }
 
 .si-top {
@@ -841,30 +872,30 @@ onMounted(async () => {
   align-items: center;
   gap: 5px;
   font-weight: 600;
-  font-size: 13.6px;
+  font-size: 13.5px;
   color: var(--text);
   min-width: 0;
 }
 
 .si-no {
   font-weight: 400;
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
   font-family: var(--mono);
 }
 
 .ver-chip {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 10.8px;
   font-weight: 700;
   color: var(--primary);
   background: rgba(37, 99, 235, 0.1);
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: 5px;
 }
 
 .ai-score-tag {
-  font-size: 12.6px;
+  font-size: 12.4px;
   font-weight: 700;
   color: var(--primary);
   font-variant-numeric: tabular-nums;
@@ -879,7 +910,7 @@ onMounted(async () => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12.2px;
+  font-size: 12px;
   color: var(--text-2);
   gap: 6px;
 }
@@ -898,7 +929,7 @@ onMounted(async () => {
 }
 
 .si-pass.all {
-  font-weight: 500;
+  font-weight: 600;
   color: var(--green-text);
 }
 
@@ -907,7 +938,7 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .si-flags {
@@ -918,16 +949,16 @@ onMounted(async () => {
 }
 
 .lang-mini {
-  font-size: 11px;
-  color: var(--muted);
+  font-size: 10.8px;
+  color: var(--text-2);
   background: var(--subtle);
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
 }
 
 .flag-mini {
-  font-size: 10.8px;
-  padding: 1px 5px;
+  font-size: 10.6px;
+  padding: 1px 5.5px;
   border-radius: 4px;
   font-weight: 600;
 }
@@ -943,13 +974,13 @@ onMounted(async () => {
 }
 
 .si-time {
-  font-size: 11.4px;
+  font-size: 11.2px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
 .queue-pagination {
-  padding: 8px 10px;
+  padding: 9px 10px;
   border-top: 1px solid var(--border);
   background: var(--surface);
   display: flex;

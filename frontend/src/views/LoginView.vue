@@ -6,6 +6,7 @@ import type { UserRole } from "@/types/api";
 import { ApiHttpError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
 import AppIcon from "@/components/AppIcon.vue";
+import mascotPassImg from "@/assets/mascot/mascot-pass.png";
 
 const router = useRouter();
 const route = useRoute();
@@ -208,7 +209,9 @@ async function handleLoginSubmit(): Promise<void> {
   <div class="login-page-wrap">
     <main class="login-card">
       <div class="brand">
-        <div class="logo">&lt;/&gt;</div>
+        <div class="mascot-crest">
+          <img :src="mascotPassImg" alt="EduCode 幽灵小助手" class="mascot-crest-img" />
+        </div>
         <h1>EduCode 代码作业平台</h1>
         <p>《数据结构与程序设计实践》课程系统</p>
       </div>
@@ -452,24 +455,30 @@ async function handleLoginSubmit(): Promise<void> {
 <style scoped>
 .login-page-wrap {
   min-height: 100vh;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(at 14% 16%, rgba(108, 97, 138, 0.14) 0px, transparent 48%),
+    radial-gradient(at 86% 84%, rgba(232, 154, 146, 0.16) 0px, transparent 48%),
+    linear-gradient(to right, rgba(108, 97, 138, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(108, 97, 138, 0.05) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 28px 20px;
 }
 
 .login-card {
-  width: 404px;
+  width: 420px;
   max-width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 36px 34px 30px;
-  box-shadow:
-    0 10px 30px -10px rgba(15, 23, 42, 0.08),
-    0 2px 8px rgba(15, 23, 42, 0.03);
+  background: rgba(255, 253, 249, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1.5px solid var(--border);
+  border-top: 3.5px solid var(--ink-ribbon);
+  border-radius: var(--radius-xl);
+  padding: 32px 34px 28px;
+  box-shadow: var(--shadow-lg);
 }
 
 .brand {
@@ -477,44 +486,53 @@ async function handleLoginSubmit(): Promise<void> {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  margin-bottom: 26px;
+  margin-bottom: 22px;
 }
 
-.logo {
-  width: 44px;
-  height: 44px;
-  border-radius: 11px;
-  background: var(--primary);
-  color: #ffffff;
-  font-family: var(--mono);
-  font-size: 17px;
-  font-weight: 700;
+.mascot-crest {
+  width: 78px;
+  height: 78px;
+  border-radius: 22px;
+  background: linear-gradient(145deg, #ffffff 0%, #f3eff9 100%);
+  border: 2px solid var(--ink-ribbon);
+  padding: 4px;
   display: grid;
   place-items: center;
   margin-bottom: 12px;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+  box-shadow:
+    0 8px 20px -6px rgba(43, 40, 50, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.mascot-crest-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .brand h1 {
   margin: 0 0 5px;
-  font-size: 20px;
+  font-size: 21px;
   font-weight: 700;
   color: var(--text);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 
 .brand p {
   margin: 0;
-  font-size: 13.5px;
-  color: #475569;
+  font-size: 13.2px;
+  color: var(--muted);
 }
 
 .role-switch {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  gap: 4px;
   background: var(--subtle);
+  border: 1px solid var(--border);
   padding: 4px;
-  border-radius: 10px;
+  border-radius: 11px;
   margin-bottom: 20px;
 }
 
@@ -522,12 +540,12 @@ async function handleLoginSubmit(): Promise<void> {
   border: none;
   background: transparent;
   height: 36px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 13.5px;
   font-weight: 500;
-  color: #475569;
+  color: var(--muted);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all 0.18s ease;
 }
 
 .role-btn:hover {
@@ -536,39 +554,43 @@ async function handleLoginSubmit(): Promise<void> {
 
 .role-btn.active {
   background: var(--surface);
-  color: var(--primary);
+  color: var(--primary-hover);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 2px 6px rgba(43, 40, 50, 0.08), 0 0 0 1px rgba(43, 40, 50, 0.05);
 }
 
 .alert-msg {
   font-size: 13px;
-  padding: 9px 12px;
-  border-radius: 8px;
+  padding: 10px 13px;
+  border-radius: 9px;
   margin-bottom: 16px;
+  line-height: 1.45;
 }
 
 .alert-msg.err {
   background: var(--red-soft);
-  color: #dc2626;
-  border: 1px solid #fecaca;
+  color: var(--red-text);
+  border: 1px solid var(--red-border);
 }
 
 .field {
-  margin-bottom: 16px;
+  margin-bottom: 15px;
 }
 
 .field label {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text);
-  margin-bottom: 7px;
+  color: var(--text-2);
+  margin-bottom: 6px;
 }
 
 .caps-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   font-weight: 500;
   color: var(--amber-text);
@@ -583,33 +605,42 @@ async function handleLoginSubmit(): Promise<void> {
 .input-box input {
   width: 100%;
   height: 42px;
-  padding: 0 52px 0 13px;
+  padding: 0 54px 0 13px;
   border: 1px solid var(--border-strong);
-  border-radius: 9px;
+  border-radius: 10px;
   font-size: 14px;
   color: var(--text);
-  background: var(--surface);
+  background: var(--subtle-2);
   transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.input-box input:hover {
+  border-color: #b4a9be;
+  background: var(--surface);
 }
 
 .input-box input:focus {
   outline: none;
+  background: var(--surface);
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  box-shadow: 0 0 0 3.5px rgba(108, 97, 138, 0.16);
 }
 
 .input-action {
   position: absolute;
-  right: 8px;
+  right: 7px;
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
-  padding: 4px 7px;
-  border-radius: 5px;
+  font-size: 12.2px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 6px;
   cursor: pointer;
+  transition: background-color 0.14s, color 0.14s;
 }
 
 .input-action:hover {
@@ -621,9 +652,9 @@ async function handleLoginSubmit(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 2px 0 18px;
-  font-size: 13px;
-  color: #475569;
+  margin: 4px 0 18px;
+  font-size: 12.8px;
+  color: var(--text-2);
 }
 
 .remember-lbl {
@@ -642,27 +673,32 @@ async function handleLoginSubmit(): Promise<void> {
 }
 
 .forgot-hint {
-  font-size: 12.5px;
+  font-size: 12.2px;
   color: var(--muted);
 }
 
 .submit-btn {
   width: 100%;
-  height: 42px;
-  border: none;
-  border-radius: 9px;
-  background: var(--primary);
-  color: #ffffff;
+  height: 43px;
+  border: 1.5px solid var(--ink-ribbon);
+  border-radius: 11px;
+  background: linear-gradient(180deg, #433e4e 0%, #2e2c34 100%);
+  color: #fffdf9;
   font-size: 14.5px;
   font-weight: 600;
+  letter-spacing: 0.015em;
   cursor: pointer;
+  box-shadow: 0 5px 14px -4px rgba(46, 44, 52, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14);
   transition:
-    background 0.15s,
-    transform 0.06s;
+    background 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.08s ease;
 }
 
 .submit-btn:hover:not(:disabled) {
-  background: var(--primary-hover);
+  background: linear-gradient(180deg, #6c618a 0%, #584d74 100%);
+  border-color: #4b4166;
+  box-shadow: 0 7px 18px -4px rgba(88, 77, 116, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 .submit-btn:active:not(:disabled) {
@@ -675,15 +711,16 @@ async function handleLoginSubmit(): Promise<void> {
 }
 
 .demo-section {
-  margin-top: 24px;
+  margin-top: 22px;
   padding-top: 18px;
-  border-top: 1px solid var(--border);
+  border-top: 1px dashed var(--border);
 }
 
 .demo-caption {
   font-size: 12px;
   color: var(--muted);
   margin-bottom: 10px;
+  text-align: center;
 }
 
 .demo-cards {
@@ -695,17 +732,28 @@ async function handleLoginSubmit(): Promise<void> {
 .demo-card {
   text-align: left;
   border: 1px solid var(--border);
-  background: #f8fafc;
-  border-radius: 9px;
-  padding: 9px 11px;
+  background: var(--subtle-2);
+  border-radius: 11px;
+  padding: 10px 12px;
   cursor: pointer;
-  transition: all 0.14s;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.12s ease;
 }
 
-.demo-card:hover,
+.demo-card:hover {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-xs);
+}
+
 .demo-card.selected {
   border-color: var(--primary);
   background: var(--primary-soft);
+  box-shadow: 0 0 0 1px rgba(108, 97, 138, 0.22);
 }
 
 .dc-title {
@@ -716,33 +764,35 @@ async function handleLoginSubmit(): Promise<void> {
 }
 
 .dc-sub {
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
   font-family: var(--mono);
 }
 
 .foot-note {
-  margin-top: 20px;
-  font-size: 12.5px;
+  margin-top: 22px;
+  font-size: 12.4px;
   color: var(--muted);
+  letter-spacing: 0.01em;
 }
 
 .register-btn {
   margin-top: 10px;
   width: 100%;
-  height: 38px;
-  border-radius: 8px;
-  border: 1px solid var(--primary);
+  height: 39px;
+  border-radius: 10px;
+  border: 1px solid var(--primary-border);
   background: var(--primary-soft);
-  color: var(--primary);
-  font-size: 13.5px;
+  color: var(--primary-hover);
+  font-size: 13.3px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .register-btn:hover {
   background: var(--primary);
+  border-color: var(--primary);
   color: #ffffff;
 }
 
@@ -753,7 +803,9 @@ async function handleLoginSubmit(): Promise<void> {
 }
 
 .reg-actions {
-  margin-top: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   justify-content: flex-end;
   gap: 8px;

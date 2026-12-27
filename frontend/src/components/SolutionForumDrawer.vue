@@ -374,17 +374,17 @@ async function handleCopyCode(code: string): Promise<void> {
 
 <style scoped>
 .sol-shell {
-  padding: 14px 20px 24px;
+  padding: 4px 2px 24px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 15px;
   min-height: 260px;
 }
 
 .sol-error-bar {
   padding: 10px 14px;
-  border-radius: 8px;
-  background: var(--red-bg);
+  border-radius: 10px;
+  background: var(--red-soft);
   border: 1px solid var(--red-border);
   color: var(--red-text);
   display: flex;
@@ -395,11 +395,11 @@ async function handleCopyCode(code: string): Promise<void> {
 }
 
 .sol-locked-card {
-  margin-top: 32px;
-  padding: 28px 20px;
-  border-radius: 10px;
+  margin-top: 28px;
+  padding: 32px 22px;
+  border-radius: 14px;
   border: 1px dashed var(--border-strong);
-  background: #f8fafc;
+  background: #fafbfd;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -408,11 +408,12 @@ async function handleCopyCode(code: string): Promise<void> {
 }
 
 .locked-icon-wrap {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: var(--blue-bg);
-  color: var(--blue-text);
+  width: 50px;
+  height: 50px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--blush-soft) 100%);
+  border: 1.5px solid var(--primary-border);
+  color: var(--primary-hover);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -420,16 +421,16 @@ async function handleCopyCode(code: string): Promise<void> {
 
 .sol-locked-card h3 {
   margin: 0;
-  font-size: 16px;
-  color: var(--text-1);
+  font-size: 16.5px;
+  color: var(--text);
 }
 
 .sol-locked-card p {
   margin: 0;
   font-size: 13px;
-  color: var(--text-2);
+  color: var(--muted);
   max-width: 420px;
-  line-height: 1.6;
+  line-height: 1.65;
 }
 
 .sol-toolbar {
@@ -437,8 +438,8 @@ async function handleCopyCode(code: string): Promise<void> {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .sol-meta {
@@ -460,10 +461,10 @@ async function handleCopyCode(code: string): Promise<void> {
 }
 
 .sol-editor-card {
-  border: 1px solid var(--blue-border);
-  background: #f8fafc;
-  border-radius: 8px;
-  padding: 14px;
+  border: 1px solid var(--primary-border);
+  background: var(--subtle-2);
+  border-radius: 12px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -474,6 +475,7 @@ async function handleCopyCode(code: string): Promise<void> {
   align-items: center;
   justify-content: space-between;
   font-size: 14px;
+  color: var(--text);
 }
 
 .fg {
@@ -495,33 +497,36 @@ async function handleCopyCode(code: string): Promise<void> {
 .fg textarea {
   width: 100%;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  padding: 8px 10px;
+  border-radius: 8px;
+  padding: 8px 11px;
   font-size: 13px;
-  background: #fff;
-  color: var(--text-1);
+  background: var(--surface);
+  color: var(--text);
   outline: none;
+  transition: border-color 0.14s, box-shadow 0.14s;
 }
 
 .fg input:focus,
 .fg textarea:focus {
   border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .code-inp {
-  font-family: var(--font-mono);
-  font-size: 12.5px !important;
-  line-height: 1.5;
-  background: #1e1e1e !important;
-  color: #e5e7eb !important;
+  font-family: var(--mono);
+  font-size: 12.4px !important;
+  line-height: 1.55;
+  background: var(--ed-bg) !important;
+  color: var(--ed-text) !important;
+  border-color: var(--ed-border) !important;
 }
 
 .md-preview {
   min-height: 110px;
-  padding: 10px 12px;
-  border-radius: 6px;
+  padding: 11px 13px;
+  border-radius: 8px;
   border: 1px solid var(--border);
-  background: #fff;
+  background: var(--surface);
 }
 
 .editor-foot {
@@ -530,12 +535,13 @@ async function handleCopyCode(code: string): Promise<void> {
 }
 
 .sol-empty {
-  padding: 36px 16px;
+  padding: 40px 18px;
   text-align: center;
-  color: var(--text-3);
-  font-size: 13px;
-  border: 1px dashed var(--border);
-  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13.2px;
+  border: 1px dashed var(--border-strong);
+  background: #fafbfd;
+  border-radius: 12px;
 }
 
 .sol-list {
@@ -546,12 +552,13 @@ async function handleCopyCode(code: string): Promise<void> {
 
 .sol-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 14px;
-  background: #fff;
+  border-radius: 12px;
+  padding: 15px 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
 }
 
 .sol-title-row {
@@ -563,8 +570,9 @@ async function handleCopyCode(code: string): Promise<void> {
 
 .sol-title-row h4 {
   margin: 0;
-  font-size: 15px;
-  color: var(--text-1);
+  font-size: 15.2px;
+  color: var(--text);
+  letter-spacing: -0.01em;
 }
 
 .sol-card-ops {
@@ -579,12 +587,12 @@ async function handleCopyCode(code: string): Promise<void> {
 }
 
 .sol-author-row {
-  margin-top: 4px;
+  margin-top: 5px;
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: var(--text-3);
+  color: var(--muted);
 }
 
 .author-name {
@@ -593,47 +601,48 @@ async function handleCopyCode(code: string): Promise<void> {
 }
 
 .sol-md {
-  font-size: 13px;
+  font-size: 13.2px;
 }
 
 .sol-code-box {
-  border-radius: 6px;
+  border-radius: 9px;
   overflow: hidden;
-  border: 1px solid #2d2d2d;
-  background: #1e1e1e;
+  border: 1px solid var(--ed-border);
+  background: var(--ed-bg);
 }
 
 .sol-code-bar {
-  padding: 6px 10px;
-  background: #252526;
+  padding: 7px 11px;
+  background: var(--ed-bar);
   color: #cbd5e1;
-  font-size: 11.5px;
+  font-size: 11.6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
 .copy-btn {
-  border: 1px solid #475569;
+  border: 1px solid rgba(148, 163, 184, 0.35);
   background: transparent;
   color: #e2e8f0;
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 11.5px;
+  border-radius: 5px;
+  padding: 2px 9px;
+  font-size: 11.4px;
   cursor: pointer;
+  transition: background-color 0.14s;
 }
 
 .copy-btn:hover {
-  background: #334155;
+  background: rgba(148, 163, 184, 0.2);
 }
 
 .sol-pre {
   margin: 0;
-  padding: 10px 12px;
-  color: #e5e7eb;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.55;
+  padding: 11px 13px;
+  color: var(--ed-text);
+  font-family: var(--mono);
+  font-size: 12.4px;
+  line-height: 1.58;
   overflow-x: auto;
   max-height: 360px;
 }

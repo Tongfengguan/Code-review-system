@@ -259,17 +259,17 @@ async function handleBatchImport(): Promise<void> {
 .imp-shell {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 13px;
 }
 
 .imp-tip-banner {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--primary-soft);
-  border: 1px solid rgba(37, 99, 235, 0.2);
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--subtle-2) 0%, var(--primary-soft) 100%);
+  border: 1px solid var(--primary-border);
   color: var(--text);
   font-size: 12.6px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
 .imp-toolbar {
@@ -305,25 +305,27 @@ async function handleBatchImport(): Promise<void> {
 .imp-textarea {
   width: 100%;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  padding: 9px 11px;
+  border-radius: 9px;
+  padding: 10px 12px;
   font-size: 12.8px;
-  line-height: 1.55;
+  line-height: 1.58;
   color: var(--text);
-  background: #f8fafc;
+  background: #fafbfd;
   resize: vertical;
   outline: none;
+  transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 
 .imp-textarea:focus {
   border-color: var(--primary);
-  background: #fff;
+  background: var(--surface);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .imp-err-box {
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--red-bg);
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--red-soft);
   border: 1px solid var(--red-border);
   color: var(--red-text);
   font-size: 12.5px;
@@ -331,12 +333,12 @@ async function handleBatchImport(): Promise<void> {
 
 .imp-result-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #f8fafc;
+  border-radius: 10px;
+  padding: 11px 13px;
+  background: #fafbfd;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   font-size: 12.3px;
 }
 
@@ -348,7 +350,7 @@ async function handleBatchImport(): Promise<void> {
 }
 
 .res-line {
-  line-height: 1.5;
+  line-height: 1.52;
   word-break: break-all;
 }
 
@@ -369,6 +371,8 @@ async function handleBatchImport(): Promise<void> {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
 }
 </style>

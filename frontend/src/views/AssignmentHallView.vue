@@ -8,6 +8,7 @@ import { ApiHttpError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
 import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
 import AppIcon from "@/components/AppIcon.vue";
+import mascotPassImg from "@/assets/mascot/mascot-pass.png";
 import {
   formatEntryModeHint,
   formatLanguageLabel,
@@ -143,64 +144,75 @@ onMounted(() => {
 <template>
   <div class="hall-page">
     <header class="hall-topbar">
-      <div class="brand">
-        <div class="logo">&lt;/&gt;</div>
-        <span>EduCode 代码作业平台</span>
-        <span class="course-tag">数据结构与程序设计实践</span>
-      </div>
+      <div class="hall-topbar-inner">
+        <div class="tb-left">
+          <div class="brand">
+            <div class="logo">&lt;/&gt;</div>
+            <span>EduCode</span>
+            <span class="course-tag">数据结构与程序设计实践</span>
+          </div>
 
-      <div class="top-right">
-        <button
-          v-if="authStore.user"
-          type="button"
-          class="user-chip user-chip-btn"
-          title="进入个人中心"
-          @click="goProfile('info')"
-        >
-          <AppIcon name="user" :size="13" />
-          <span>{{ authStore.user.display_name }}</span>
-          <span v-if="authStore.user.student_no || authStore.user.username" class="user-no">
-            （{{ authStore.user.student_no || authStore.user.username }}）
-          </span>
-        </button>
-        <button
-          type="button"
-          class="ec-btn ec-btn-sm"
-          @click="goPublicProblems"
-        >
-          公开题库
-        </button>
-        <button
-          type="button"
-          class="ec-btn ec-btn-sm"
-          @click="goProfile('info')"
-        >
-          个人中心
-        </button>
-        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchAssignments">
-          刷新
-        </button>
-        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="handleLogout">
-          退出登录
-        </button>
+          <nav class="main-nav" aria-label="学生端主导航">
+            <button type="button" class="nav-item active">
+              <AppIcon name="book-open" :size="14" />
+              <span>课程作业</span>
+            </button>
+            <button type="button" class="nav-item" @click="goPublicProblems">
+              <AppIcon name="file-code" :size="14" />
+              <span>公开题库</span>
+            </button>
+            <button type="button" class="nav-item" @click="goProfile('info')">
+              <AppIcon name="user" :size="14" />
+              <span>个人中心</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="top-right">
+          <button
+            v-if="authStore.user"
+            type="button"
+            class="user-chip user-chip-btn"
+            title="进入个人中心"
+            @click="goProfile('info')"
+          >
+            <span class="user-avatar-dot">{{ (authStore.user.display_name || "U").slice(0, 1) }}</span>
+            <span>{{ authStore.user.display_name }}</span>
+            <span v-if="authStore.user.student_no || authStore.user.username" class="user-no">
+              {{ authStore.user.student_no || authStore.user.username }}
+            </span>
+          </button>
+          <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchAssignments">
+            <AppIcon name="refresh" :size="13" />
+            刷新
+          </button>
+          <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="handleLogout">
+            退出
+          </button>
+        </div>
       </div>
     </header>
 
     <main class="hall-main">
       <div class="hall-header">
-        <div>
-          <h1>本学期课程作业</h1>
-          <p class="hall-subtitle">
-            在线编写并自测公开用例（0 AI 消耗），提交 AI 初审达门槛分后自动流转任课教师核定终审分
-          </p>
+        <div class="hall-header-l">
+          <div class="hall-mascot-badge">
+            <img :src="mascotPassImg" alt="小助手" class="hall-mascot-img" />
+          </div>
+          <div>
+            <h1>本学期课程作业</h1>
+            <p class="hall-subtitle">
+              在线编写并自测公开用例（0 AI 消耗），提交 AI 初审达门槛分后自动流转任课教师核定终审分
+            </p>
+          </div>
         </div>
 
         <div class="progress-pill">
-          <span>
-            完成进度
+          <div class="prog-meta">
+            <span class="prog-label">完成进度</span>
             <strong class="prog-num">{{ passedCount }} / {{ publishedAssignments.length }}</strong>
-            题
-          </span>
+            <span class="prog-pct">{{ completionPercentage }}%</span>
+          </div>
           <div class="prog-bar">
             <div class="prog-fill" :style="{ width: `${completionPercentage}%` }"></div>
           </div>
@@ -221,12 +233,15 @@ onMounted(() => {
           </button>
         </div>
 
-        <input
-          v-model="searchKeyword"
-          class="search-inp"
-          type="text"
-          placeholder="搜索题目名称或语言 (Python / C / C++)..."
-        />
+        <div class="search-wrap">
+          <AppIcon name="search" :size="14" class="search-ico" />
+          <input
+            v-model="searchKeyword"
+            class="search-inp"
+            type="text"
+            placeholder="搜索题目名称或语言 (Python / C / C++)..."
+          />
+        </div>
       </div>
 
       <div v-if="errorMsg" class="hall-error-banner">
@@ -371,56 +386,108 @@ onMounted(() => {
 <style scoped>
 .hall-page {
   min-height: 100vh;
-  background: var(--bg);
+  background: transparent;
 }
 
 .hall-topbar {
-  height: 54px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  padding: 0 28px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  height: 56px;
+  background: var(--topbar-bg);
+  backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1.5px solid var(--border);
   position: sticky;
   top: 0;
   z-index: 30;
 }
 
+.hall-topbar-inner {
+  max-width: 1180px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.tb-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-weight: 700;
   font-size: 15.5px;
   color: var(--text);
+  letter-spacing: -0.015em;
 }
 
 .logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: var(--primary);
-  color: #ffffff;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #433e4e 0%, #2e2c34 100%);
+  color: #fffdf9;
   font-family: var(--mono);
   font-size: 12px;
+  font-weight: 700;
   display: grid;
   place-items: center;
+  box-shadow: 0 2px 8px rgba(46, 44, 52, 0.24);
 }
 
 .course-tag {
   font-weight: 500;
-  color: var(--text-2);
-  font-size: 13px;
+  color: var(--muted);
+  font-size: 12.6px;
   padding-left: 10px;
   border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.main-nav {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13.4px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nav-item:hover {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.nav-item.active {
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+  font-weight: 600;
 }
 
 .top-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
+  gap: 6px;
+  font-size: 13.2px;
   color: var(--text-2);
 }
 
@@ -432,27 +499,44 @@ onMounted(() => {
 .user-chip-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
+  gap: 7px;
+  padding: 4px 10px 4px 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
   cursor: pointer;
-  transition: background 0.14s, border-color 0.14s;
+  font-size: 12.8px;
+  transition: background-color 0.14s, border-color 0.14s, box-shadow 0.14s;
 }
 
 .user-chip-btn:hover {
-  background: var(--subtle);
-  border-color: var(--border);
+  background: var(--subtle-2);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-xs);
+}
+
+.user-avatar-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #6c618a 0%, #8e82ad 100%);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .user-no {
-  font-weight: 400;
-  color: var(--text-2);
+  font-weight: 500;
+  font-family: var(--mono);
+  font-size: 11.8px;
+  color: var(--muted);
 }
 
 .hall-main {
-  max-width: 1160px;
+  max-width: 1180px;
   margin: 0 auto;
   padding: 28px 24px 64px;
 }
@@ -461,44 +545,95 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
+  gap: 18px;
+  margin-bottom: 22px;
   flex-wrap: wrap;
 }
 
+.hall-header-l {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.hall-mascot-badge {
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #ffffff 0%, var(--primary-soft) 100%);
+  border: 1.5px solid var(--ink-ribbon);
+  padding: 3px;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+}
+
+.hall-mascot-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
 .hall-header h1 {
-  margin: 0 0 4px;
-  font-size: 21px;
+  margin: 0 0 5px;
+  font-size: 23px;
   font-weight: 700;
   color: var(--text);
+  letter-spacing: -0.02em;
 }
 
 .hall-subtitle {
   margin: 0;
-  font-size: 13px;
+  font-size: 13.2px;
   color: var(--muted);
 }
 
 .progress-pill {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 13.5px;
-  color: var(--text-2);
+  flex-direction: column;
+  gap: 7px;
+  min-width: 228px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  padding: 8px 16px;
-  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  padding: 11px 16px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-xs);
+}
+
+.prog-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.6px;
+  color: var(--text-2);
+}
+
+.prog-label {
+  color: var(--muted);
+  font-weight: 500;
 }
 
 .prog-num {
   color: var(--text);
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+
+.prog-pct {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--green-text);
+  background: var(--green-soft);
+  padding: 1px 6px;
+  border-radius: 99px;
 }
 
 .prog-bar {
-  width: 96px;
-  height: 7px;
+  width: 100%;
+  height: 6px;
   background: var(--subtle);
   border-radius: 999px;
   overflow: hidden;
@@ -506,9 +641,9 @@ onMounted(() => {
 
 .prog-fill {
   height: 100%;
-  background: var(--green);
+  background: linear-gradient(90deg, #6c618a 0%, #3ea078 100%);
   border-radius: 999px;
-  transition: width 0.3s ease;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .hall-toolbar {
@@ -521,50 +656,71 @@ onMounted(() => {
 }
 
 .filter-pills {
-  display: flex;
-  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  box-shadow: var(--shadow-xs);
   flex-wrap: wrap;
 }
 
 .fpill {
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: none;
+  background: transparent;
   color: var(--text-2);
-  padding: 6px 14px;
-  border-radius: 999px;
-  font-size: 13px;
+  padding: 5px 12px;
+  border-radius: 7.5px;
+  font-size: 12.8px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s;
+  transition: all 0.14s ease;
 }
 
 .fpill:hover {
-  border-color: var(--border-strong);
+  background: var(--subtle);
   color: var(--text);
 }
 
 .fpill.active {
-  background: var(--text);
-  border-color: var(--text);
-  color: #ffffff;
+  background: var(--ink-ribbon);
+  color: #fffdf9;
   font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+.search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.search-ico {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+  pointer-events: none;
 }
 
 .search-inp {
-  height: 34px;
-  width: 268px;
-  padding: 0 13px;
+  height: 36px;
+  width: 280px;
+  padding: 0 13px 0 33px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--surface);
   font-size: 13px;
   color: var(--text);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .search-inp:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
 }
 
 .hall-error-banner {
@@ -573,41 +729,42 @@ onMounted(() => {
   justify-content: space-between;
   padding: 11px 15px;
   margin-bottom: 14px;
-  border-radius: 9px;
+  border-radius: 11px;
   background: var(--red-soft);
-  border: 1px solid #fecaca;
+  border: 1px solid var(--red-border);
   color: var(--red-text);
   font-size: 13px;
 }
 
 .prob-table-card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
   overflow-x: auto;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  box-shadow: var(--shadow-card);
 }
 
 .prob-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.8px;
+  font-size: 13.6px;
 }
 
 .prob-table th {
   text-align: left;
-  padding: 12px 15px;
-  font-size: 12.3px;
+  padding: 12px 16px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   border-bottom: 1px solid var(--border);
-  background: #f8fafc;
+  background: var(--subtle-2);
   white-space: nowrap;
+  letter-spacing: 0.01em;
 }
 
 .prob-table td {
-  padding: 13px 15px;
-  border-bottom: 1px solid #f1f5f9;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
 }
 
@@ -617,37 +774,39 @@ onMounted(() => {
 
 .prob-table tbody tr {
   cursor: pointer;
-  transition: background 0.12s;
+  transition: background-color 0.12s ease;
 }
 
 .prob-table tbody tr:hover {
-  background: #f8fbff;
+  background: #f8f4fc;
 }
 
 .prob-title {
   font-weight: 600;
   color: var(--text);
-  font-size: 14.3px;
-  margin-bottom: 2px;
+  font-size: 14.2px;
+  margin-bottom: 3px;
+  transition: color 0.12s ease;
 }
 
 .prob-table tbody tr:hover .prob-title {
-  color: var(--primary);
+  color: var(--primary-hover);
 }
 
 .prob-meta-sub {
-  font-size: 12px;
+  font-size: 11.8px;
   color: var(--muted);
   font-family: var(--mono);
 }
 
 .threshold-tag {
-  font-size: 12.5px;
+  font-size: 12.2px;
   font-weight: 600;
   color: var(--text-2);
   background: var(--subtle);
-  padding: 2px 8px;
-  border-radius: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.05);
+  padding: 2.5px 8px;
+  border-radius: 6px;
 }
 
 .num-cell {
@@ -662,6 +821,7 @@ onMounted(() => {
 .ai-score-text {
   color: var(--text-2);
   font-size: 13px;
+  font-weight: 500;
 }
 
 .muted-dash {
@@ -669,19 +829,20 @@ onMounted(() => {
 }
 
 .pass-stat {
-  font-size: 13px;
+  font-size: 12.8px;
   color: var(--text-2);
 }
 
 .dl-date {
   display: block;
   font-size: 13px;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
 .dl-sub {
   display: block;
-  font-size: 11.8px;
+  font-size: 11.6px;
   color: var(--muted);
   margin-top: 2px;
 }
@@ -703,8 +864,21 @@ onMounted(() => {
 
 .empty-td {
   text-align: center;
-  padding: 44px 16px !important;
+  padding: 48px 16px !important;
   color: var(--muted);
   cursor: default;
+}
+
+@media (max-width: 900px) {
+  .course-tag {
+    display: none;
+  }
+  .hall-topbar {
+    height: auto;
+    padding: 8px 0;
+  }
+  .hall-topbar-inner {
+    flex-wrap: wrap;
+  }
 }
 </style>
