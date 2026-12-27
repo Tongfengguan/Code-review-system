@@ -31,12 +31,18 @@
 - [x] `dry-run`（0 LLM、仅跑公开用例、不落库）与两段短事务 POST-SSE（前置限流防 200 后无法返 429、流式期 0 DB 连接、15s 心跳、`SELECT ... FOR UPDATE` 置 `superseded` 并 `flush()`、3 分钟 UTC 僵尸态巡检）+ `FN-01`~`FN-08` 全通（离线 `11 passed` + POST-SSE 真实 DeepSeek `live_llm` 端到端通过）
 
 ### Wave 3：API 级全链路回归终验与 20 份轻量对比评测收口（对应 Phase 5~6）— **【已完成】**
-- [x] **API 级全链路闭环回归与前端静态/构建校验**：`tests/test_e2e_business.py`（基于 FastAPI ASGI + PostgreSQL 16 + 加固沙箱的 **API 级业务大闭环**，`FN-01`~`FN-08`、`SEC-01`~`SEC-06`）、SSE/报告护栏审计脱敏加固、Monaco 异步挂载防竞态与队列 URL 状态同步修复；当前全仓架构对齐为 **6 张物理表**（5 张核心评审业务表 + 1 张 `solution_posts` 题解社区扩展表，对应 Alembic `0001`~`0003` 迁移）、**25 个 `/api/v1` 接口**（15 个核心业务闭环接口 + 10 个公开题库/个人中心/题解社区/ZIP 导题/教师自定义运行扩展接口）与 **8 个前端路由视图页面**。自动化验收覆盖边界明确为“后端离线单测 + FastAPI HTTP/SSE API 级端到端集成测试 + `SEC-01~06` 容器安全实测 + 前端 `vue-tsc`/构建校验”（未引入 Playwright 真实浏览器 DOM 自动化）
+- [x] **API 级全链路闭环回归与前端静态/构建校验**：`tests/test_e2e_business.py`（基于 FastAPI ASGI + PostgreSQL 16 + 加固沙箱的 **API 级业务大闭环**，`FN-01`~`FN-08`、`SEC-01`~`SEC-06`）、SSE/报告护栏审计脱敏加固、Monaco 异步挂载防竞态与队列 URL 状态同步修复；当前全仓架构对齐为 **6 张物理表**（5 张核心评审业务表 + 1 张 `solution_posts` 题解社区扩展表，对应 Alembic `0001`~`0004` 迁移，含 `users.phone`、`assignments.reference_solution` 与可空 `deadline`）、**27 个 `/api/v1` 接口**（15 个核心业务闭环接口 + 12 个教师注册/学生批量导入/公开题库/个人中心/题解社区/ZIP 导题/教师自定义运行扩展接口）与 **8 个前端路由视图页面**。自动化验收覆盖边界明确为“后端离线单测 + FastAPI HTTP/SSE API 级端到端集成测试 + `SEC-01~06` 容器安全实测 + 前端 `vue-tsc`/构建校验”（未引入 Playwright 真实浏览器 DOM 自动化）
 - [x] **20 份样本轻量对比评测与后续安全/门控加固**：产出并对齐 `scripts/run_lightweight_eval.py`、`scripts/eval_report.md`、`scripts/eval_results.json`（最新实测 `2026-12-25T08:09:31Z`，单次运行 `n = 1`），明确“纯 AI 建议分把关（基线 80% / 本系统 70%）vs 确定性全量测试 + AI 复合门控 `evaluate_ai_gate`（100% 阻断残缺代码）”的职责边界以及 L2 护栏与离线评测共享同一套本地扫描器的方法学前提；并完成 `ISS-01`~`ISS-09` 架构、安全与业务缺陷集中修复（沙箱 `DockerException` 降级 `infra_error`、动态 Nonce 哨兵防伪造、C/C++ 单次编译多容器只读复用、`tx2` 僵尸回收竞态保护、L2 全字段覆盖与误杀收敛、多教师公开题库 `403` 前端防护、建题抽屉只读规格与 `seed_db` 幂等保护、草稿用户隔离与 `code_sha256` 0-Token 缓存复用、ZIP 真实解压防炸弹限额）
 
 ---
 
 ## 历史运行记录
+
+### 2026-12-27（第六轮 · 教师注册/学生批量导入、公开训练题库、并发与沙箱深层加固及全仓文档统一）
+- **完成内容**：
+  - **教师注册、学生批量导入与公开训练题库（`6281a4d`）**：新增 Alembic 迁移 `0004_add_user_phone.py`（`users.phone` + 部分唯一索引 `uq_users_phone_not_null`）、`POST /api/v1/auth/register/teacher` 与 `POST /api/v1/teacher/students/import` 接口（全仓升级至 **27 个 `/api/v1` 接口**），前端落地教师注册页签与 `StudentImportDialog.vue` 批量导入弹窗；新增 `datasets/public_problems.json`（5 道 C++ 无截止公开训练题）接入 `seed_db.py` 幂等加载；另增可选脚本 `backend/app/scripts/seed_demo_class.py` 支撑 50 人班级学情与榜单演示。
+  - **流式信号量零泄漏、组级行锁防竞态、Python 子进程 Nonce 隔离与 L1 上限校验（`18148f6`）**：修复流式接口在异常或建流前中断时的并发信号量泄漏；在 `tx1`、`tx2` 与教师终审 `submit_teacher_review_decision` 统一按 `(assignment_id, student_id)` 升序 `(version_no, id)` 加组级 `SELECT ... FOR UPDATE` 行锁，消除 Read Committed 并发竞态与死锁；移除 `sandbox_runner` 非空 Nonce 下的旧哨兵回退分支，并在 `sandbox/exec_runner.py` 中对 Python 学生代码采用独立隔离子进程运行（阻断窥探父进程 Nonce 与 `os._exit(0)` 伪造哨兵帧）；在 `review_engine/schemas.py` 补充 `L1_SCORE_OOB`（分项得分、声明满分与总分上限越界校验）。
+  - **项目与全套文档口径统一**：以当前代码为唯一真相，同步更新双处 `GEMINI.md`、`README.md`、`PROGRESS.md`、详细设计文档（`.md` 与 `.html`）、`phase_0.md`~`phase_6.md` 开发指导文档及 `学习文档`（`.md` 与 `.html`）。
 
 ### 2026-12-26（第五轮 · `ISS-01` ~ `ISS-09` 架构、安全、业务缺陷集中修复与全仓口径同步）
 - **完成内容**：

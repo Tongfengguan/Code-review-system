@@ -42,12 +42,12 @@ EduCode 面向《程序设计基础》《数据结构与算法》等高校实践
 ## ✨ 核心特性
 
 - 🧪 **4 步确定性评审流水线**：0 Token 静态取证短路 → 加固沙箱跑测 → 首尾截断 + 单轮结构化生成 → L1/L2 护栏校验。不做多轮自主探测，行为可复现、成本可控。
-- 🛡️ **防答案泄露双层护栏**：L1 校验结构 / 行号 / 总分 / 证据锚定；L2 使用 `ASTLeakageScanner` / `CLikeLeakageScanner` 做通用 AST / 词法检测。违规时先定向重试，再用安全模板兜底，上游异常则确定性降级。
-- 📡 **先护栏后推流的 POST-SSE**：所有 `annotation` 与 `summary_chunk` 事件都在护栏校验完成后才下发，不会把未经检查的模型文本透传给学生；流式期间不占用数据库连接，并带 15s 心跳。
-- 📦 **加固 Docker 沙箱**：无网络、只读根文件系统、非特权用户、丢弃全部 capabilities、PID / 内存 / CPU 硬限额，并有挂钟超时强杀与孤儿容器巡检。
+- 🛡️ **防答案泄露双层护栏**：L1 校验结构 / 行号 / 分项与总分上限（`L1_SCORE_OOB`）/ 总分一致性 / 证据锚定；L2 使用 `ASTLeakageScanner` / `CLikeLeakageScanner` 覆盖 `summary_markdown`、批注标题与引导语及 `rubric_scores.rationale` 做通用 AST / 词法检测。违规时先定向重试，再用安全模板兜底，上游异常则确定性降级。
+- 📡 **先护栏后推流的 POST-SSE**：所有 `annotation` 与 `summary_chunk` 事件都在护栏校验完成后才下发，不会把未经检查的模型文本透传给学生；流式期间不占用数据库连接并带 15s 心跳，支持同代码 `code_sha256` 历史有效报告 0-Token 秒级缓存复用。
+- 📦 **加固 Docker 沙箱**：无网络、只读根文件系统、非特权用户、丢弃全部 capabilities、PID / 内存 / CPU 硬限额、挂钟超时强杀与孤儿容器巡检；每次执行注入动态随机 `sentinel_nonce` 哨兵（Python 隔离子进程运行防 `os._exit(0)` 伪造，C/C++ 单次编译多容器只读复用 `/runner_bin/app_bin:ro`），并将 `DockerException` 脱敏收口为 `infra_error`。
 - 🙈 **隐藏用例多级脱敏与单用例隔离**：每条用例运行在独立一次性容器中，仅挂载剥离 `expected` 后的单条纯输入 `case.json`（断言在宿主机内存完成）；落库证据屏蔽为 `[HIDDEN_CASE_REDACTED]`，学生端接口与 AI Prompt 仅暴露粗粒度隐藏状态 `hidden_test_status`（零隐藏 `case_id` 与精确计数外泄），归属教师核验端按题库动态回填隐藏输入与期望。
-- 👩‍🏫 **师生双端闭环**：学生端含作业大厅、Monaco 工作台、试运行（0 LLM）、版本对比与排行榜；教师端含题目管理、终审队列与单题学情统计。
-- 🔁 **并发与状态一致性**：`submissions` 上 3 个部分唯一索引，配合两段短事务和 `SELECT ... FOR UPDATE`，防止重复入队、双击并发与旧提交残留；3 分钟僵尸态自动回收。
+- 👩‍🏫 **师生双端闭环**：学生端含作业大厅、公开题库、个人中心、Monaco 工作台、试运行（0 LLM）、版本对比、截止后参考解与题解区、排行榜；教师端含教师注册、学生批量导入、题目管理（含 `.zip` 导题）、终审队列（含自定义输入试运行）与单题学情统计。
+- 🔁 **并发与状态一致性**：`submissions` 上 3 个部分唯一索引，配合两段短事务和跨 `tx1`/`tx2`/教师终审统一的组级 `SELECT ... FOR UPDATE` 行锁，防止重复入队、双击并发、Read Committed 竞态与旧提交残留；3 分钟僵尸态自动回收。
 
 ## 🔄 业务闭环与状态机
 
@@ -74,14 +74,14 @@ stateDiagram-v2
 
 | 角色 | 页面 | 功能 |
 | --- | --- | --- |
-| 通用 | **登录页** `LoginView` | 学生 / 教师登录并按角色分流 |
+| 通用 | **登录与教师注册页** `LoginView` | 学生 / 教师登录并按角色分流；支持教师凭教师号与手机号注册新账号 |
 | 通用 | **公开题库** `PublicProblemsView` | 长期开放训练题检索、语言 / 完成度筛选排序（教师端区分本人发布题目与跨教师只读保护） |
 | 学生 | **作业大厅** `AssignmentHallView` | 题目卡片（截止时间、AI 门槛、通过人数 / 参与人数、本人状态徽章）+ 脱敏 Top 10 排行榜 |
 | 学生 | **个人中心** `StudentProfileView` | 个人信息、做题完成度统计、得分走势、我的题目与全局历史提交检索 |
 | 学生 | **编码与 AI 初审工作台** `StudentWorkbenchView` | Monaco 编辑器（Python / C / C++）、试运行公开用例、POST-SSE 提交、4 步进度条、行级批注与 Hover 引导、Rubric 分项、历史版本 Diff、截止后参考解与题解区 |
-| 教师 | **发题与管理** `TeacherAssignmentManageView` | 抽屉式发题表单：语言、Markdown 题面、`starter_code`、参考答案 `reference_solution`、入口签名、Rubric、公开 / 隐藏用例（含 `.zip` 批量导入）、`ai_pass_threshold`、`deadline` |
+| 教师 | **发题与管理** `TeacherAssignmentManageView` | 抽屉式发题表单（语言、结构化 Markdown 题面、`starter_code`、参考答案 `reference_solution`、入口签名、Rubric、公开 / 隐藏用例与 `.zip` 批量导入、`ai_pass_threshold`、可选 `deadline`）+ **一键批量导入学生账号弹窗** |
 | 教师 | **单题学情统计** `TeacherAssignmentStatsView` | 提交率、终审正确率、AI 过关率、均分 / 人均提交、状态分布、**高频失败用例 Top 3**、学生明细 |
-| 教师 | **人工核验台** `TeacherReviewQueueView` | 待审队列 + 同屏查看源码 / 沙箱结果 / AI 批注、教师自定义输入试运行，一键填入 AI 建议分，判定 `correct` 或 `returned` |
+| 教师 | **人工核验台** `TeacherReviewQueueView` | 待审队列 + 同屏查看源码 / 沙箱结果 / AI 批注、可折叠教师自定义输入试运行面板，一键填入 AI 建议分，判定 `correct` 或 `returned` |
 
 ### 界面截图
 
@@ -148,15 +148,15 @@ flowchart LR
 ```text
 Code review system/
 ├── backend/
-│   ├── app/              # FastAPI 网关：api(25 接口) / core / models(6 表) / schemas / services / scripts
+│   ├── app/              # FastAPI 网关：api(27 个 /api/v1 接口) / core / models(6 表) / schemas / services / scripts(seed_db, seed_demo_class)
 │   ├── review_engine/    # 独立 AI 评审内核：static_analyzer / sandbox_runner / truncator /
 │   │                     #   llm_client / guardrails / pipeline
-│   └── alembic/          # 异步迁移（0001 ~ 0003）
-├── sandbox/              # Dockerfile + 容器内双语言执行器 exec_runner.py
+│   └── alembic/          # 异步迁移（0001 ~ 0004）
+├── sandbox/              # Dockerfile + 容器内双语言执行器 exec_runner.py（含 Nonce 哨兵与 Python 子进程隔离）
 ├── frontend/             # Vue 3 + Pinia + Element Plus + Monaco（师生双端 8 个路由视图页面）
-├── datasets/             # seed_assignments.json（题库）/ eval_20_samples.jsonl（对比评测样本）
-├── scripts/              # 一键启动编排 (start_dev.py)、离线验证与评测脚本
-├── tests/                # 功能 FN-01~08 / 安全 SEC-01~06 / 单元测试
+├── datasets/             # seed_assignments.json（4 道课程题）/ public_problems.json（5 道 C++ 公开训练题）/ eval_20_samples.jsonl（20 份对比评测样本）
+├── scripts/              # 一键启动编排 (start_dev.py)、离线验证与评测脚本及报告
+├── tests/                # 功能 FN-01~08 / 安全 SEC-01~06 / 扩展接口与 ISS 回归单元测试
 ├── start.ps1             # Windows PowerShell 一键启动入口
 ├── start.bat             # Windows 资源管理器双击一键启动入口
 ├── docker-compose.yml    # PostgreSQL 16
@@ -246,9 +246,9 @@ npm run dev
 
 浏览器打开 <http://127.0.0.1:5173>。Vite 已将 `/api` 代理到 `http://127.0.0.1:8000`，并且不缓冲 SSE。
 
-### 演示账号
+### 演示账号与班级种子数据
 
-种子脚本会创建 1 名教师（`T2018042`）和 3 名学生（`2023300057` / `2023300058` / `2023300059`），默认密码均为 `123456`。**仅用于本地演示，请勿在公开部署中使用。**
+`python -m app.scripts.seed_db` 会幂等创建 1 名教师（`T2018042`）、3 名学生（`2023300057` / `2023300058` / `2023300059`，默认密码均为 `123456`），以及 4 道课程作业（`datasets/seed_assignments.json`）与 5 道 C++ 无截止公开训练题（`datasets/public_problems.json`）。若答辩演示需要更饱满的 50 人班级学情与排行榜数据，还可在 `backend/` 目录下额外执行 `python -m app.scripts.seed_demo_class`（仅限 `APP_ENV=development`）。**演示账号与默认密码仅用于本地开发与答辩演示，请勿在公开部署中使用。**
 
 ## ⚙️ 配置说明
 
@@ -273,7 +273,7 @@ npm run dev
 
 ## 🔌 API 概览
 
-接口前缀为 `/api/v1`，共 **25 个 `/api/v1` 接口**（**15 个核心业务闭环接口** + **10 个公开题库 / 个人中心 / 题解社区 / ZIP 导题 / 教师自定义运行扩展接口**），通过 JWT Bearer 鉴权并校验 `student` / `teacher` 角色与教师作业归属：
+接口前缀为 `/api/v1`，共 **27 个 `/api/v1` 接口**（**15 个核心业务闭环接口** + **12 个教师注册 / 学生批量导入 / 公开题库 / 个人中心 / 题解社区 / ZIP 导题 / 教师自定义运行扩展接口**，另含 `/health` 探针），通过 JWT Bearer 鉴权并校验 `student` / `teacher` 角色与教师作业归属：
 
 ### 1. 15 个核心业务闭环接口
 
@@ -295,10 +295,12 @@ npm run dev
 | 终审 | `GET /teacher/reviews/queue` | 教师（仅归属作业） | 待审队列（自动过滤 `superseded`） |
 | 终审 | `POST /teacher/reviews/{submission_id}` | 归属教师 | 判定 `correct` / `returned`，非 `pending_teacher` 返回 `409` |
 
-### 2. 10 个教学协同与训练扩展接口
+### 2. 12 个账号管理、教学协同与训练扩展接口
 
 | 分组 | 方法与路径 | 角色 | 说明 |
 | --- | --- | --- | --- |
+| 教师注册 | `POST /auth/register/teacher` | 公开 | 教师凭教师号与手机号注册账号并直接签发 JWT（`201`） |
+| 学生导入 | `POST /teacher/students/import` | 教师 | 一键批量导入学生账号（账号与初始密码均自动设为学号） |
 | 公开题库 | `GET /problems/public` | 登录用户 | 公开训练题分页检索、语言 / 完成状态筛选与排序 |
 | 个人中心 | `GET /profile/overview` | 学生 | 学生个人画像、做题统计、班级汇总、得分趋势与近期提交 |
 | 个人中心 | `GET /profile/problems` | 学生 | 按已提交 / 已通过 / 未通过 / 全部维度检索个人题目 |
@@ -312,7 +314,7 @@ npm run dev
 
 ### 数据模型
 
-严格维持 **6 张物理表**（**5 张核心评审业务表** `users`、`assignments`、`submissions`、`review_reports`、`teacher_reviews` + **1 张题解社区扩展表** `solution_posts`，对应 Alembic `0001`~`0003` 异步迁移）。`submissions` 带 3 个部分唯一索引（`uq_sub_one_correct_per_stu` / `uq_sub_one_pending_per_stu` / `uq_sub_one_reviewing_per_stu`），在数据库层面兜底并发竞态。
+严格维持 **6 张物理表**（**5 张核心评审业务表** `users`、`assignments`、`submissions`、`review_reports`、`teacher_reviews` + **1 张题解社区扩展表** `solution_posts`，对应 Alembic `0001`~`0004` 异步迁移；其中 `users` 带可空 `phone` 及部分唯一索引 `uq_users_phone_not_null`，`assignments` 带可空 `reference_solution` 与可空 `deadline`）。`submissions` 带 3 个部分唯一索引（`uq_sub_one_correct_per_stu` / `uq_sub_one_pending_per_stu` / `uq_sub_one_reviewing_per_stu`），在数据库层面兜底并发竞态。
 
 服务启动后可访问 `http://127.0.0.1:8000/docs` 查看完整的 OpenAPI 文档。
 
@@ -417,7 +419,7 @@ docker ps -a -f label=educode.sandbox=true
 
 | 目录 | 内容 |
 | --- | --- |
-| `设计文档/` | 系统详细设计文档：需求 `REQ-01`~`REQ-08`、四层架构、核心 Schema、沙箱安全模型、6 张物理表（5 核心表 + `solution_posts` 扩展表）、状态机、25 个接口清单（15 核心 + 10 扩展）与测试方案 |
+| `设计文档/` | 系统详细设计文档：需求 `REQ-01`~`REQ-08`、四层架构、核心 Schema、沙箱安全模型、6 张物理表（5 核心表 + `solution_posts` 扩展表，Alembic `0001`~`0004`）、状态机、27 个 `/api/v1` 接口清单（15 核心 + 12 扩展）与测试方案 |
 | `项目开发指导文档/` | `phase_0.md` ~ `phase_6.md` 分阶段开发指导 |
 | `原型预览/` | 登录页 / 学生端 / 教师端 HTML 原型 |
 | `学习文档/` | 工程学习路线与参考资料 |
