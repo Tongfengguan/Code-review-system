@@ -47,7 +47,8 @@ EduCode 面向《程序设计基础》《数据结构与算法》等高校实践
 - 📦 **加固 Docker 沙箱**：无网络、只读根文件系统、非特权用户、丢弃全部 capabilities、PID / 内存 / CPU 硬限额、挂钟超时强杀与孤儿容器巡检；每次执行注入动态随机 `sentinel_nonce` 哨兵（Python 隔离子进程运行防 `os._exit(0)` 伪造，C/C++ 单次编译多容器只读复用 `/runner_bin/app_bin:ro`），并将 `DockerException` 脱敏收口为 `infra_error`。
 - 🙈 **隐藏用例多级脱敏与单用例隔离**：每条用例运行在独立一次性容器中，仅挂载剥离 `expected` 后的单条纯输入 `case.json`（断言在宿主机内存完成）；落库证据屏蔽为 `[HIDDEN_CASE_REDACTED]`，学生端接口与 AI Prompt 仅暴露粗粒度隐藏状态 `hidden_test_status`（零隐藏 `case_id` 与精确计数外泄），归属教师核验端按题库动态回填隐藏输入与期望。
 - 👩‍🏫 **师生双端闭环**：学生端含作业大厅、公开题库、个人中心、Monaco 工作台、试运行（0 LLM）、版本对比、截止后参考解与题解区、排行榜；教师端含教师注册、学生批量导入、题目管理（含 `.zip` 导题）、终审队列（含自定义输入试运行）与单题学情统计。
-- 🔁 **并发与状态一致性**：`submissions` 上 3 个部分唯一索引，配合两段短事务和跨 `tx1`/`tx2`/教师终审统一的组级 `SELECT ... FOR UPDATE` 行锁，防止重复入队、双击并发、Read Committed 竞态与旧提交残留；3 分钟僵尸态自动回收。
+- 🎨 **现代化交互体验**：全站采用「奶油雾紫」暖象牙主题，集成 `markdown-it` + **KaTeX 数学公式渲染** + `DOMPurify` 安全净化；编码工作台支持题面栏与 AI 反馈栏双侧独立收起展开，并在试运行与 AI 初审节点提供**趣味贴纸互动弹窗（`MascotFeedbackPopup`）**。
+- 🔁 **并发与状态一致性**：`submissions` 上 3 个部分唯一索引，配合流式信号量零泄漏控制、两段短事务和跨 `tx1`/`tx2`/教师终审统一的组级 `SELECT ... FOR UPDATE` 行锁，防止重复入队、双击并发、Read Committed 竞态与旧提交残留；3 分钟僵尸态自动回收。
 
 ## 🔄 业务闭环与状态机
 
@@ -70,7 +71,7 @@ stateDiagram-v2
 
 ## 🖥️ 页面一览
 
-界面风格对齐 `原型预览/` 下的 HTML 原型（紧凑刷题平台风格，主色 `#2563eb`，暗色编辑器栏），师生双端共包含 **8 个路由视图页面**：
+界面在紧凑刷题平台骨架基础上升级为**「奶油雾紫」暖象牙主题**（暖象牙画纸 `#F6F2EA` × 云朵白卡片 `#FFFDF9` × 雾紫主色 `#6C618A` × 暖炭紫暗色编辑器栏 `#282630`），内置 **KaTeX 数学公式渲染**与**趣味贴纸反馈弹窗**，师生双端共包含 **8 个路由视图页面**：
 
 | 角色 | 页面 | 功能 |
 | --- | --- | --- |
@@ -78,12 +79,14 @@ stateDiagram-v2
 | 通用 | **公开题库** `PublicProblemsView` | 长期开放训练题检索、语言 / 完成度筛选排序（教师端区分本人发布题目与跨教师只读保护） |
 | 学生 | **作业大厅** `AssignmentHallView` | 题目卡片（截止时间、AI 门槛、通过人数 / 参与人数、本人状态徽章）+ 脱敏 Top 10 排行榜 |
 | 学生 | **个人中心** `StudentProfileView` | 个人信息、做题完成度统计、得分走势、我的题目与全局历史提交检索 |
-| 学生 | **编码与 AI 初审工作台** `StudentWorkbenchView` | Monaco 编辑器（Python / C / C++）、试运行公开用例、POST-SSE 提交、4 步进度条、行级批注与 Hover 引导、Rubric 分项、历史版本 Diff、截止后参考解与题解区 |
+| 学生 | **编码与 AI 初审工作台** `StudentWorkbenchView` | Monaco 编辑器（Python / C / C++）、题面 / AI 反馈面板双侧独立收起展开、KaTeX 公式渲染、试运行公开用例、POST-SSE 提交、4 步进度条、行级批注与 Hover 引导、Rubric 分项、趣味贴纸互动反馈弹窗、历史版本 Diff、截止后参考解与题解区 |
 | 教师 | **发题与管理** `TeacherAssignmentManageView` | 抽屉式发题表单（语言、结构化 Markdown 题面、`starter_code`、参考答案 `reference_solution`、入口签名、Rubric、公开 / 隐藏用例与 `.zip` 批量导入、`ai_pass_threshold`、可选 `deadline`）+ **一键批量导入学生账号弹窗** |
 | 教师 | **单题学情统计** `TeacherAssignmentStatsView` | 提交率、终审正确率、AI 过关率、均分 / 人均提交、状态分布、**高频失败用例 Top 3**、学生明细 |
 | 教师 | **人工核验台** `TeacherReviewQueueView` | 待审队列 + 同屏查看源码 / 沙箱结果 / AI 批注、可折叠教师自定义输入试运行面板，一键填入 AI 建议分，判定 `correct` 或 `returned` |
 
 ### 界面截图
+
+> 注：以下截图采集于初版蓝色主题联调阶段；当前版本已升级为「奶油雾紫」暖象牙主题，并新增公开题库、个人中心、KaTeX 公式渲染、工作台反馈面板收起及趣味贴纸互动弹窗等特性。
 
 <table>
   <tr>
@@ -153,7 +156,7 @@ Code review system/
 │   │                     #   llm_client / guardrails / pipeline
 │   └── alembic/          # 异步迁移（0001 ~ 0004）
 ├── sandbox/              # Dockerfile + 容器内双语言执行器 exec_runner.py（含 Nonce 哨兵与 Python 子进程隔离）
-├── frontend/             # Vue 3 + Pinia + Element Plus + Monaco（师生双端 8 个路由视图页面）
+├── frontend/             # Vue 3 + Pinia + Element Plus + Monaco + KaTeX（奶油雾紫主题、8 个路由视图与趣味贴纸反馈）
 ├── datasets/             # seed_assignments.json（4 道课程题）/ public_problems.json（5 道 C++ 公开训练题）/ eval_20_samples.jsonl（20 份对比评测样本）
 ├── scripts/              # 一键启动编排 (start_dev.py)、离线验证与评测脚本及报告
 ├── tests/                # 功能 FN-01~08 / 安全 SEC-01~06 / 扩展接口与 ISS 回归单元测试
@@ -172,7 +175,7 @@ Code review system/
 | 后端 | Python 3.11+, FastAPI, asyncio, Pydantic v2, SQLAlchemy 2.0 Async, asyncpg, Alembic, PyJWT, pwdlib (argon2/bcrypt) |
 | 评审内核 | docker-py, openai（`AsyncOpenAI`，DeepSeek 兼容接口）, ruff |
 | 数据库 | PostgreSQL 16（5 张核心评审业务表 + 1 张 `solution_posts` 题解社区扩展表，共 6 张物理表） |
-| 前端 | Vue 3, TypeScript, Pinia, Vue Router, Vite, Element Plus, Monaco Editor, markdown-it, DOMPurify |
+| 前端 | Vue 3, TypeScript, Pinia, Vue Router, Vite, Element Plus, Monaco Editor, markdown-it, KaTeX, DOMPurify |
 | 沙箱 | `python:3.11-alpine` + gcc / g++ / musl-dev，非特权用户 `1000:1000` |
 
 ## 🚀 快速开始
@@ -192,11 +195,15 @@ Code review system/
 首次运行前建议先复制 `.env.example` 为 `.env` 并填入 `LLM_API_KEY`（若未创建 `.env`，启动脚本也会自动从模板生成）。随后在仓库根目录任选一种方式启动：
 
 ```powershell
-# PowerShell 一键启动（自动检查/唤醒 Docker、拉起 PostgreSQL 16、按需构建沙箱镜像、安装依赖、执行迁移与题库种子、并发启动前后端并打开浏览器）
+# PowerShell 一键启动（自动检查/唤醒 Docker、拉起 PostgreSQL 16、按需构建沙箱镜像、安装依赖、执行迁移与题库种子、支持端口冲突自动避让并打开浏览器）
 .\start.ps1
 
 # 答辩演示稳定模式（关闭后端热重载，跳过重复种子写入）
 .\start.ps1 --no-reload --no-seed
+
+# 强制重建沙箱镜像 / 全链路启动冒烟自检
+.\start.ps1 --rebuild-sandbox
+.\start.ps1 --smoke-test
 
 # 停止后台 PostgreSQL 容器
 .\start.ps1 --down
@@ -248,7 +255,7 @@ npm run dev
 
 ### 演示账号与班级种子数据
 
-`python -m app.scripts.seed_db` 会幂等创建 1 名教师（`T2018042`）、3 名学生（`2023300057` / `2023300058` / `2023300059`，默认密码均为 `123456`），以及 4 道课程作业（`datasets/seed_assignments.json`）与 5 道 C++ 无截止公开训练题（`datasets/public_problems.json`）。若答辩演示需要更饱满的 50 人班级学情与排行榜数据，还可在 `backend/` 目录下额外执行 `python -m app.scripts.seed_demo_class`（仅限 `APP_ENV=development`）。**演示账号与默认密码仅用于本地开发与答辩演示，请勿在公开部署中使用。**
+`python -m app.scripts.seed_db` 会幂等创建 1 名教师（`T2018042`）、3 名学生（`2023300057` / `2023300058` / `2023300059`，默认密码均为 `123456`），以及 4 道课程作业（`datasets/seed_assignments.json`）与 5 道 C++ 无截止公开训练题（`datasets/public_problems.json`）。若答辩演示需要更饱满的 50 人班级学情与排行榜数据，还可在 `backend/` 目录下额外执行 `python -m app.scripts.seed_demo_class`（仅限 `APP_ENV=development`），幂等补充 47 名学生账号（`2023300001`~`2023300047`，密码 `123456`）及多版本提交、典型错误报告、教师终审记录与示范题解。**演示账号与默认密码仅用于本地开发与答辩演示，请勿在公开部署中使用。**
 
 ## ⚙️ 配置说明
 
@@ -393,9 +400,9 @@ docker ps -a -f label=educode.sandbox=true
 - **密钥隔离**：`LLM_API_KEY`、`JWT_SECRET`、`DATABASE_URL` 只存在于宿主机后端进程，不会传入任何容器。
 - **容器加固**：`network_mode=none`、`cap_drop=ALL`、`no-new-privileges`、`read_only`、`user=1000:1000`、`pids_limit=64`、`mem_limit=256m`、`nano_cpus=0.5`，`/tmp` 使用 `noexec` 的 tmpfs。
 - **异步资源管理**：所有 `docker-py` 调用都经 `asyncio.to_thread()` 包装，`finally` 中无条件 `remove(force=True)`，并有 UTC 时间基准的孤儿容器巡检。
-- **防作弊**：隐藏用例及其期望输出不会出现在学生端接口、Prompt 或报告中；断言只在宿主机内存里完成。
-- **路径穿越防护**：文件名禁止包含 `/`、`\`、`..`，并经 `resolve()` 与 `is_relative_to()` 双重校验。
-- **前端 XSS 防护**：AI 总结使用 `markdown-it({ html: false })` + `DOMPurify`；Monaco Hover 禁用命令链接与 HTML。
+- **防作弊与哨兵隔离**：每条用例在独立一次性容器中运行（C/C++ 单次编译后只读挂载复用 `/runner_bin/app_bin:ro`），注入随机 `sentinel_nonce` 且 Python 在隔离子进程内运行学生代码，杜绝窥探 Nonce 或 `os._exit(0)` 伪造输出；隐藏用例及其期望输出不会出现在学生端接口、Prompt 或报告中，断言只在宿主机内存完成。
+- **路径穿越与解压炸弹防护**：文件名禁止包含 `/`、`\`、`..`，经 `resolve()` 与 `is_relative_to()` 双重校验；`.zip` 导题接口执行流式限额与真实解压字节校验（单文件 `<= 1 MB`、累计 `<= 10 MB`）。
+- **前端 XSS 防护**：题面、AI 总结与题解统一使用 `markdown-it({ html: false })` + KaTeX + `DOMPurify` 渲染净化；Monaco Hover 禁用命令链接与 HTML。
 
 ## 🗺️ 开发进度
 
@@ -403,6 +410,7 @@ docker ps -a -f label=educode.sandbox=true
 - [x] Wave 1：沙箱与题库、AI 护栏与客户端、5 表数据库与常规 API、前端双端页面
 - [x] Wave 2：4 步流水线总装、试运行与两段短事务 POST-SSE
 - [x] Wave 3：API 级全链路回归终验、20 份样本轻量对比评测与安全/门控加固
+- [x] 后续增强与体验打磨：教师注册与学生批量导入、公开训练题库与个人中心、题解社区与 ZIP 导题、一键启动脚本与 50 人演示班级数据填充、深层并发/沙箱 Nonce 隔离加固、「奶油雾紫」主题与 KaTeX 公式 / 趣味贴纸互动升级
 
 详细记录见 [PROGRESS.md](./PROGRESS.md)。
 
