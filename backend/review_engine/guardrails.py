@@ -33,6 +33,7 @@ _KNOWN_RULE_PREFIXES: tuple[str, ...] = (
     "L1_LINE_OOB",
     "L1_EVIDENCE_DRIFT",
     "L1_SCORE_MISMATCH",
+    "L1_SCORE_OOB",
     "L2_CODE_BLOCK_LIMIT",
     "L2_FIX_CATEGORY_VIOLATION",
     "L2_ALGO_CONTROL_FLOW",
@@ -109,7 +110,7 @@ def _normalize_ws(text: str) -> str:
 def _format_loc(loc: tuple[Any, ...], rule_id: str) -> str:
     """将 Pydantic ValidationError 的 loc 元组精准格式化为点分/下标路径。"""
     if not loc:
-        if rule_id == "L1_SCORE_MISMATCH":
+        if rule_id in ("L1_SCORE_MISMATCH", "L1_SCORE_OOB"):
             return "overall_score"
         return "$"
 
@@ -136,6 +137,10 @@ def _format_loc(loc: tuple[Any, ...], rule_id: str) -> str:
             return f"{base_path}.line_start"
         if rule_id == "L2_FIX_CATEGORY_VIOLATION":
             return f"{base_path}.minimal_fix"
+
+    if len(loc) == 2 and loc[0] == "rubric_scores" and isinstance(loc[1], int):
+        if rule_id == "L1_SCORE_OOB":
+            return f"{base_path}.awarded_score"
 
     return base_path[:128]
 

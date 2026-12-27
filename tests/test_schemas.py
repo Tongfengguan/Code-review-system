@@ -291,6 +291,61 @@ def test_code_annotation_allows_sandbox_test_evidence_on_any_valid_line() -> Non
     assert ann.line_start == 9
 
 
+@pytest.mark.parametrize(
+    "static_source",
+    ["ruff:F821", "ast:complexity", "gcc:compile_error", "g++:Wsign-compare"],
+)
+@pytest.mark.parametrize("empty_lines", [set(), []])
+def test_issue05_empty_strict_evidence_lines_still_rejects_static_sources(
+    static_source: str,
+    empty_lines: set[int] | list[int],
+) -> None:
+    """ISSUE-05：ctx 显式传入空 strict_evidence_lines 时严禁跳过静态证据漂移校验。"""
+    with pytest.raises(ValidationError) as exc_info:
+        CodeAnnotation.model_validate(
+            _base_annotation_payload(
+                line_start=3,
+                line_end=3,
+                evidence_source=static_source,
+            ),
+            context={"total_lines": 20, "strict_evidence_lines": empty_lines},
+        )
+    assert "L1_EVIDENCE_DRIFT" in str(exc_info.value)
+
+
+def test_issue05_empty_strict_evidence_lines_allows_non_static_and_signature_mismatch() -> None:
+    ann_sig = CodeAnnotation.model_validate(
+        _base_annotation_payload(
+            line_start=1,
+            line_end=1,
+            evidence_source="ast:signature_mismatch",
+        ),
+        context={"total_lines": 20, "strict_evidence_lines": set()},
+    )
+    assert ann_sig.evidence_source == "ast:signature_mismatch"
+
+    ann_logic = CodeAnnotation.model_validate(
+        _base_annotation_payload(
+            line_start=5,
+            line_end=6,
+            evidence_source="logic_analysis",
+        ),
+        context={"total_lines": 20, "strict_evidence_lines": set()},
+    )
+    assert ann_logic.evidence_source == "logic_analysis"
+
+    # 未在 context 中提供 strict_evidence_lines 时保持向后兼容不拦截
+    ann_no_ctx = CodeAnnotation.model_validate(
+        _base_annotation_payload(
+            line_start=4,
+            line_end=4,
+            evidence_source="ruff:F821",
+        ),
+        context={"total_lines": 20},
+    )
+    assert ann_no_ctx.evidence_source == "ruff:F821"
+
+
 # ==============================================================================
 # 7. ReviewResultSchema 分项总分一致性校验 (L1_SCORE_MISMATCH)
 # ==============================================================================
@@ -362,6 +417,116 @@ def test_review_result_propagates_validation_context_to_nested_annotations() -> 
             context={"total_lines": 12},
         )
     assert "L1_LINE_OOB" in str(exc_info.value)
+
+
+def test_issue05_rubric_item_and_total_score_upper_bound_validation() -> None:
+    """ISSUE-05：覆盖 Rubric 单项上限、上下文题目配置上限与总分上限校验及 L1 错误解析。"""
+    from review_engine.guardrails import parse_l1_errors
+
+    # 1) 单项 awarded_score > item.max_score（无 context 也必须拦截）
+    with pytest.raises(ValidationError) as exc_item_self:
+        ReviewResultSchema.model_validate(
+            {
+                "overall_score": 45.0,
+                "pass_rate": 0.5,
+                "rubric_scores": [
+                    {"item_id": "r1", "title": "功能", "max_score": 40.0, "awarded_score": 45.0}
+                ],
+                "annotations": [],
+                "summary_markdown": "单项超上限测试",
+            }
+        )
+    assert "L1_SCORE_OOB" in str(exc_item_self.value)
+    v_self = parse_l1_errors(exc_item_self.value)
+    assert any(
+        v.layer == "L1_SCHEMA"
+        and v.rule_id == "L1_SCORE_OOB"
+        and v.field_path == "rubric_scores[0].awarded_score"
+        for v in v_self
+    )
+
+    # 2) 模型省略 item.max_score 或虚报 item.max_score，仍受 context.rubric_max_scores 硬上限拦截
+    with pytest.raises(ValidationError) as exc_item_ctx_omit:
+        ReviewResultSchema.model_validate(
+            {
+                "overall_score": 70.0,
+                "pass_rate": 0.8,
+                "rubric_scores": [
+                    {"item_id": "r1", "awarded_score": 50.0},
+                    {"item_id": "r2", "awarded_score": 20.0},
+                ],
+                "annotations": [],
+                "summary_markdown": "省略单项满分但超出配置上限",
+            },
+            context={"max_score": 100.0, "rubric_max_scores": {"r1": 40.0, "r2": 60.0}},
+        )
+    assert "L1_SCORE_OOB" in str(exc_item_ctx_omit.value)
+
+    with pytest.raises(ValidationError) as exc_item_ctx_inflate:
+        ReviewResultSchema.model_validate(
+            {
+                "overall_score": 55.0,
+                "pass_rate": 0.8,
+                "rubric_scores": [
+                    {"item_id": "r1", "max_score": 80.0, "awarded_score": 55.0},
+                ],
+                "annotations": [],
+                "summary_markdown": "模型虚报单项满分上限",
+            },
+            context={"max_score": 100.0, "rubric_max_scores": {"r1": 40.0}},
+        )
+    assert "L1_SCORE_OOB" in str(exc_item_ctx_inflate.value)
+
+    # 3) 总分超过 context.max_score（即使无 rubric_scores）
+    with pytest.raises(ValidationError) as exc_total_ctx:
+        ReviewResultSchema.model_validate(
+            {
+                "overall_score": 65.0,
+                "pass_rate": 1.0,
+                "rubric_scores": [],
+                "annotations": [],
+                "summary_markdown": "总分超出题目满分",
+            },
+            context={"max_score": 60.0},
+        )
+    assert "L1_SCORE_OOB" in str(exc_total_ctx.value)
+    v_total = parse_l1_errors(exc_total_ctx.value)
+    assert any(
+        v.layer == "L1_SCHEMA" and v.rule_id == "L1_SCORE_OOB" and v.field_path == "overall_score"
+        for v in v_total
+    )
+
+    # 4) 分项满分为 30+20=50，模型在 0.5 容差内把总分抬高至 50.4 -> 仍被总分上限拦截
+    with pytest.raises(ValidationError) as exc_total_overshoot:
+        ReviewResultSchema.model_validate(
+            {
+                "overall_score": 50.4,
+                "pass_rate": 1.0,
+                "rubric_scores": [
+                    {"item_id": "r1", "max_score": 30.0, "awarded_score": 30.0},
+                    {"item_id": "r2", "max_score": 20.0, "awarded_score": 20.0},
+                ],
+                "annotations": [],
+                "summary_markdown": "总分越过评分维度满分总和",
+            }
+        )
+    assert "L1_SCORE_OOB" in str(exc_total_overshoot.value)
+
+    # 5) 恰好等于各项与总分上限时合法放行
+    ok_res = ReviewResultSchema.model_validate(
+        {
+            "overall_score": 60.0,
+            "pass_rate": 1.0,
+            "rubric_scores": [
+                {"item_id": "r1", "max_score": 40.0, "awarded_score": 40.0},
+                {"item_id": "r2", "max_score": 20.0, "awarded_score": 20.0},
+            ],
+            "annotations": [],
+            "summary_markdown": "满分边界合规通过",
+        },
+        context={"max_score": 60.0, "rubric_max_scores": {"r1": 40.0, "r2": 20.0}},
+    )
+    assert ok_res.overall_score == 60.0
 
 
 def test_guardrail_audit_structure() -> None:

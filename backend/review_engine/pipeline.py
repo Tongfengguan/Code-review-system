@@ -1156,9 +1156,14 @@ class ReviewPipeline:
             ),
         )
         messages = _build_review_messages(review_ctx, static_res, sandbox_res)
+        rubric_specs = _effective_rubric_specs(review_ctx)
         validation_ctx: dict[str, Any] = {
             "total_lines": static_res.total_lines,
             "strict_evidence_lines": set(static_res.issue_lines),
+            "max_score": float(review_ctx.max_score),
+            "rubric_max_scores": {
+                spec.item_id: float(spec.max_score) for spec in rubric_specs
+            },
         }
 
         accumulated_tokens = 0

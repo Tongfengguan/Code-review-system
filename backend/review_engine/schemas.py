@@ -372,9 +372,12 @@ class CodeAnnotation(BaseModel):
                 "L2_FIX_CATEGORY_VIOLATION: 核心逻辑/运行时/复杂度批注禁止携带修复代码"
             )
 
-        raw_strict_lines = ctx.get("strict_evidence_lines")
-        strict_lines: set[int] = set(raw_strict_lines) if raw_strict_lines else set()
-        if strict_lines and self.evidence_source.startswith(("ruff:", "ast:", "gcc:", "g++:")):
+        if (
+            "strict_evidence_lines" in ctx
+            and ctx["strict_evidence_lines"] is not None
+            and self.evidence_source.startswith(("ruff:", "ast:", "gcc:", "g++:"))
+        ):
+            strict_lines: set[int] = {int(ln) for ln in ctx["strict_evidence_lines"]}
             if (
                 self.evidence_source != "ast:signature_mismatch"
                 and self.line_start not in strict_lines
@@ -432,9 +435,32 @@ class RubricItemScore(BaseModel):
             return self.model_extra[key]
         return default
 
+    @model_validator(mode="after")
+    def validate_item_score_bounds(self, info: ValidationInfo) -> RubricItemScore:
+        ctx = info.context if isinstance(info.context, dict) else {}
+        if self.max_score is not None and self.awarded_score > self.max_score + 1e-6:
+            raise ValueError(
+                f"L1_SCORE_OOB: 分项 '{self.item_id}' 得分 {self.awarded_score:.2f} "
+                f"超过单项上限 {self.max_score:.2f}"
+            )
+        rubric_max_scores = ctx.get("rubric_max_scores")
+        if isinstance(rubric_max_scores, dict) and self.item_id in rubric_max_scores:
+            spec_max = float(rubric_max_scores[self.item_id])
+            if self.awarded_score > spec_max + 1e-6:
+                raise ValueError(
+                    f"L1_SCORE_OOB: 分项 '{self.item_id}' 得分 {self.awarded_score:.2f} "
+                    f"超过题目配置单项上限 {spec_max:.2f}"
+                )
+            if self.max_score is not None and self.max_score > spec_max + 1e-6:
+                raise ValueError(
+                    f"L1_SCORE_OOB: 分项 '{self.item_id}' 声明满分 {self.max_score:.2f} "
+                    f"超过题目配置单项上限 {spec_max:.2f}"
+                )
+        return self
+
 
 class ReviewResultSchema(BaseModel):
-    """4 步确定性评审流水线最终输出契约（含 L1 分项总分一致性校验）。"""
+    """4 步确定性评审流水线最终输出契约（含 L1 分项上限、总分上限与总分一致性校验）。"""
 
     overall_score: float = Field(..., ge=0, le=100)
     pass_rate: float = Field(..., ge=0.0, le=1.0)
@@ -449,15 +475,58 @@ class ReviewResultSchema(BaseModel):
     latency_ms: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
-    def validate_total_score_consistency(self) -> ReviewResultSchema:
-        if self.rubric_scores and not (self.short_circuited or self.is_degraded):
-            summed = sum(float(item.awarded_score) for item in self.rubric_scores)
-            if abs(summed - self.overall_score) > 0.5:
-                msg = (
-                    f"L1_SCORE_MISMATCH: 分项总和 {summed:.2f} "
-                    f"与总分 {self.overall_score:.2f} 不一致"
+    def validate_total_score_consistency(self, info: ValidationInfo) -> ReviewResultSchema:
+        ctx = info.context if isinstance(info.context, dict) else {}
+
+        ctx_max_score = ctx.get("max_score")
+        if ctx_max_score is not None:
+            max_limit = float(ctx_max_score)
+            if self.overall_score > max_limit + 1e-6:
+                raise ValueError(
+                    f"L1_SCORE_OOB: 总分 {self.overall_score:.2f} "
+                    f"超过题目满分上限 {max_limit:.2f}"
                 )
-                raise ValueError(msg)
+
+        if self.rubric_scores:
+            rubric_max_scores = ctx.get("rubric_max_scores")
+            item_caps: list[float] = []
+            all_have_cap = True
+            for item in self.rubric_scores:
+                if isinstance(rubric_max_scores, dict) and item.item_id in rubric_max_scores:
+                    item_caps.append(float(rubric_max_scores[item.item_id]))
+                elif item.max_score is not None:
+                    item_caps.append(float(item.max_score))
+                else:
+                    all_have_cap = False
+                    break
+
+            summed_awarded = sum(float(item.awarded_score) for item in self.rubric_scores)
+            if all_have_cap and item_caps:
+                total_rubric_cap = sum(item_caps)
+                if self.overall_score > total_rubric_cap + 1e-6:
+                    raise ValueError(
+                        f"L1_SCORE_OOB: 总分 {self.overall_score:.2f} "
+                        f"超过评分维度满分总和 {total_rubric_cap:.2f}"
+                    )
+                if summed_awarded > total_rubric_cap + 1e-6:
+                    raise ValueError(
+                        f"L1_SCORE_OOB: 分项得分总和 {summed_awarded:.2f} "
+                        f"超过评分维度满分总和 {total_rubric_cap:.2f}"
+                    )
+
+            if ctx_max_score is not None and summed_awarded > float(ctx_max_score) + 1e-6:
+                raise ValueError(
+                    f"L1_SCORE_OOB: 分项得分总和 {summed_awarded:.2f} "
+                    f"超过题目满分上限 {float(ctx_max_score):.2f}"
+                )
+
+            if not (self.short_circuited or self.is_degraded):
+                if abs(summed_awarded - self.overall_score) > 0.5:
+                    msg = (
+                        f"L1_SCORE_MISMATCH: 分项总和 {summed_awarded:.2f} "
+                        f"与总分 {self.overall_score:.2f} 不一致"
+                    )
+                    raise ValueError(msg)
         return self
 
 

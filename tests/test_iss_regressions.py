@@ -64,16 +64,20 @@ from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models import Assignment, ReviewReport, Submission, User
 from app.schemas import TeacherCustomRunRequest, ZipTestCaseParseResponse
-from app.schemas.enums import AssignmentLanguage, SubmissionStatus, UserRole
+from app.schemas.enums import AssignmentLanguage, SubmissionStatus, TeacherDecision, UserRole
 from app.schemas.submissions import SSEEventFrame, SubmissionStreamRequest
+from app.schemas.teacher import TeacherReviewDecisionRequest
 from app.scripts.seed_db import seed_database
+from app.services import review_service
 from app.services.review_service import (
     create_reviewing_submission_tx1,
     finalize_submission_review_tx2,
     get_db_session_factory,
+    get_review_concurrency_semaphore,
     get_review_pipeline,
     recover_zombie_reviews,
 )
+from app.services.teacher_service import submit_teacher_review_decision
 from app.services.testcase_zip_service import (
     MAX_SINGLE_FILE_BYTES,
     MAX_ZIP_BYTES,
@@ -1125,3 +1129,404 @@ async def test_iss07_zip_decompression_bomb_spoofed_header_and_custom_run_cap(
         TeacherCustomRunRequest(custom_input="ok", expected_output="Y" * 300_000)
     assert "256 KB" in str(exc_expected.value)
     assert hashlib.sha256(b"ok").hexdigest()
+
+
+# ==============================================================================
+# 6. ISSUE-02 & ISSUE-03：流式信号量异常 100% 归还与 tx2 vs 终审 correct 并发零双态
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_issue02_stream_cache_exception_degrades_and_never_leaks_semaphore(
+    db_ctx: dict[str, Any],
+) -> None:
+    """ISSUE-02：缓存查询注入异常自动降级走正常流水线，且异常注入后信号量 100% 归还。"""
+    client: AsyncClient = db_ctx["client"]
+    tea_h = db_ctx["tea_headers"]
+    stu_h = db_ctx["stu_headers"]
+    llm: ScriptedOfflineLLM = db_ctx["llm"]
+
+    asg_id = (
+        await client.post(
+            "/api/v1/teacher/assignments",
+            headers=tea_h,
+            json=_python_add_assignment_payload(),
+        )
+    ).json()["id"]
+
+    sem = get_review_concurrency_semaphore()
+    initial_sem_val = sem._value  # noqa: SLF001
+
+    # 1) 连续超过信号量上限次数注入缓存查询 RuntimeError：均应降级走正常流水线并 100% 归还信号量
+    valid_code = "def add_two(a: int, b: int) -> int:\n    return a + b\n"
+    with patch.object(
+        review_service,
+        "_find_reusable_cached_review_output",
+        side_effect=RuntimeError("Simulated cache DB connection error"),
+    ):
+        for _ in range(initial_sem_val + 2):
+            resp = await client.post(
+                f"/api/v1/assignments/{asg_id}/submissions/stream",
+                headers=stu_h,
+                json={"filename": "solution.py", "source_code": valid_code},
+            )
+            assert resp.status_code == 200
+            frames = _parse_sse_frames(resp.text)
+            assert frames[-1].event_type == "done"
+            assert frames[-1].payload["status"] == "pending_teacher"
+            assert sem._value == initial_sem_val  # noqa: SLF001
+
+    assert llm.call_count == initial_sem_val + 2
+
+    # 2) 缓存+流水线双异常时，信号量仍 100% 归还且提交安全置为 failed
+    with (
+        patch.object(
+            review_service,
+            "_find_reusable_cached_review_output",
+            side_effect=RuntimeError("Cache down"),
+        ),
+        patch.object(
+            ReviewPipeline,
+            "execute",
+            side_effect=RuntimeError("Pipeline exploded"),
+        ),
+    ):
+        resp_err = await client.post(
+            f"/api/v1/assignments/{asg_id}/submissions/stream",
+            headers=stu_h,
+            json={"filename": "solution.py", "source_code": valid_code},
+        )
+        assert resp_err.status_code == 200
+        err_frames = _parse_sse_frames(resp_err.text)
+        assert err_frames[-1].event_type == "error"
+        assert sem._value == initial_sem_val  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_issue03_concurrent_tx2_vs_teacher_correct_no_dual_state(
+    db_ctx: dict[str, Any],
+) -> None:
+    """ISSUE-03：并发执行 tx2(v2 过审) 与教师终审 v1=correct，严禁双态并存。"""
+    client: AsyncClient = db_ctx["client"]
+    session_factory = db_ctx["session_factory"]
+    tea_h = db_ctx["tea_headers"]
+    teacher: User = db_ctx["teacher"]
+    student: User = db_ctx["student"]
+
+    valid_code = "def add_two(a: int, b: int) -> int:\n    return a + b\n"
+    passing_output = PipelineExecutionOutput(
+        report=ReviewResultSchema(
+            overall_score=95.0,
+            pass_rate=1.0,
+            summary_markdown="全部用例通过",
+        ),
+        tool_evidence=ToolEvidenceBundle(
+            static=StaticAnalysisResult(language="python", syntax_valid=True),
+            tests=SandboxRunResult(
+                ok=True,
+                status="ok",
+                exit_code=0,
+                passed_count=2,
+                total_count=2,
+                pass_rate=1.0,
+                public_passed=1,
+                public_total=1,
+                hidden_passed=1,
+                hidden_total=1,
+            ),
+        ),
+    )
+
+    # 1) 6 轮真实并发压测：准备 v1(pending_teacher) + v2(ai_reviewing)，并发跑 tx2 与终审
+    for round_idx in range(6):
+        asg_payload = _python_add_assignment_payload()
+        asg_payload["title"] = f"并发竞态测试题-{round_idx}"
+        asg_id_str = (
+            await client.post(
+                "/api/v1/teacher/assignments",
+                headers=tea_h,
+                json=asg_payload,
+            )
+        ).json()["id"]
+        asg_uuid = UUID(asg_id_str)
+
+        p1 = await create_reviewing_submission_tx1(
+            session_factory=session_factory,
+            assignment_id=asg_uuid,
+            student=student,
+            req=SubmissionStreamRequest(filename="solution.py", source_code=valid_code),
+        )
+        done_v1 = await finalize_submission_review_tx2(
+            session_factory=session_factory,
+            prepared=p1,
+            output=passing_output,
+            model_name="deepseek-chat",
+        )
+        assert done_v1.status == SubmissionStatus.PENDING_TEACHER
+
+        p2 = await create_reviewing_submission_tx1(
+            session_factory=session_factory,
+            assignment_id=asg_uuid,
+            student=student,
+            req=SubmissionStreamRequest(
+                filename="solution.py",
+                source_code=valid_code + f"# v2 round {round_idx}\n",
+            ),
+        )
+
+        barrier = asyncio.Event()
+
+        async def _run_teacher(
+            sub_id: UUID = p1.submission_id,
+            gate: asyncio.Event = barrier,
+        ) -> Any:
+            await gate.wait()
+            async with session_factory() as db:
+                return await submit_teacher_review_decision(
+                    db=db,
+                    submission_id=sub_id,
+                    teacher=teacher,
+                    req=TeacherReviewDecisionRequest(
+                        decision=TeacherDecision.CORRECT,
+                        final_score=96.0,
+                        teacher_comment="终审通过",
+                    ),
+                )
+
+        async def _run_tx2(
+            prepared_sub: Any = p2,
+            gate: asyncio.Event = barrier,
+        ) -> Any:
+            await gate.wait()
+            return await finalize_submission_review_tx2(
+                session_factory=session_factory,
+                prepared=prepared_sub,
+                output=passing_output,
+                model_name="deepseek-chat",
+            )
+
+        t_teacher = asyncio.create_task(_run_teacher())
+        t_tx2 = asyncio.create_task(_run_tx2())
+        await asyncio.sleep(0.01)
+        barrier.set()
+        res_teacher, res_tx2 = await asyncio.gather(t_teacher, t_tx2, return_exceptions=True)
+
+        async with session_factory() as db:
+            v1_row = await db.get(Submission, p1.submission_id)
+            v2_row = await db.get(Submission, p2.submission_id)
+            assert v1_row is not None and v2_row is not None
+            statuses = (v1_row.status, v2_row.status)
+
+            # 绝对禁止双态并存：(correct, pending_teacher)
+            assert statuses != (
+                SubmissionStatus.CORRECT.value,
+                SubmissionStatus.PENDING_TEACHER.value,
+            )
+
+            if statuses == (SubmissionStatus.CORRECT.value, SubmissionStatus.SUPERSEDED.value):
+                assert not isinstance(res_teacher, BaseException)
+                assert not isinstance(res_tx2, BaseException)
+                assert res_tx2.status == SubmissionStatus.SUPERSEDED
+                assert res_tx2.passed_ai_gate is False
+            elif statuses == (
+                SubmissionStatus.SUPERSEDED.value,
+                SubmissionStatus.PENDING_TEACHER.value,
+            ):
+                assert isinstance(res_teacher, HTTPException)
+                assert res_teacher.status_code == 409
+                assert not isinstance(res_tx2, BaseException)
+                assert res_tx2.status == SubmissionStatus.PENDING_TEACHER
+                assert res_tx2.passed_ai_gate is True
+            else:
+                pytest.fail(f"出现非预期并发状态组合: {statuses}")
+
+    # 2) 确定性锁等待验证：教师先对 v1 组加 FOR UPDATE 锁并滞留 150ms 后提交 correct，
+    #    期间启动 tx2(v2)，断言 tx2 阻塞等待后识别 correct_exists 并把 v2 置 superseded。
+    asg_payload = _python_add_assignment_payload()
+    asg_payload["title"] = "并发锁等待确定性验证题"
+    asg_uuid = UUID(
+        (
+            await client.post(
+                "/api/v1/teacher/assignments",
+                headers=tea_h,
+                json=asg_payload,
+            )
+        ).json()["id"]
+    )
+    p1 = await create_reviewing_submission_tx1(
+        session_factory=session_factory,
+        assignment_id=asg_uuid,
+        student=student,
+        req=SubmissionStreamRequest(filename="solution.py", source_code=valid_code),
+    )
+    await finalize_submission_review_tx2(
+        session_factory=session_factory,
+        prepared=p1,
+        output=passing_output,
+        model_name="deepseek-chat",
+    )
+    p2 = await create_reviewing_submission_tx1(
+        session_factory=session_factory,
+        assignment_id=asg_uuid,
+        student=student,
+        req=SubmissionStreamRequest(filename="solution.py", source_code=valid_code + "# det\n"),
+    )
+
+    locked_event = asyncio.Event()
+
+    async def _hold_teacher_lock_then_correct() -> None:
+        async with session_factory() as db:
+            rows = (
+                await db.execute(
+                    select(Submission)
+                    .where(
+                        Submission.assignment_id == asg_uuid,
+                        Submission.student_id == student.id,
+                    )
+                    .order_by(Submission.version_no.asc(), Submission.id.asc())
+                    .with_for_update()
+                )
+            ).scalars().all()
+            locked_event.set()
+            await asyncio.sleep(0.15)
+            v1_locked = next(r for r in rows if r.id == p1.submission_id)
+            v1_locked.status = SubmissionStatus.CORRECT.value
+            await db.commit()
+
+    holder_task = asyncio.create_task(_hold_teacher_lock_then_correct())
+    await locked_event.wait()
+    done_v2_det = await finalize_submission_review_tx2(
+        session_factory=session_factory,
+        prepared=p2,
+        output=passing_output,
+        model_name="deepseek-chat",
+    )
+    await holder_task
+
+    assert done_v2_det.status == SubmissionStatus.SUPERSEDED
+    assert done_v2_det.passed_ai_gate is False
+    async with session_factory() as db:
+        v1_final = await db.get(Submission, p1.submission_id)
+        v2_final = await db.get(Submission, p2.submission_id)
+        assert v1_final is not None and v1_final.status == SubmissionStatus.CORRECT.value
+        assert v2_final is not None and v2_final.status == SubmissionStatus.SUPERSEDED.value
+
+
+# ==============================================================================
+# 7. ISSUE-04：Python 沙箱子进程隔离防 sys.argv / sys.__stdout__ + os._exit(0) 伪造
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_issue04_python_subprocess_blocks_argv_and_stdout_nonce_forgery() -> None:
+    """ISSUE-04：学生读 sys.argv 或 /proc 窃取 Nonce 写 sys.__stdout__+os._exit(0) 均被拦截。"""
+    # 1) 验证学生进程内 sys.argv 已剥离 Nonce 与 runner 参数，且无 _EDUCODE_RESULT_FD 环境变量
+    probe_env_argv_py = (
+        "import os\n"
+        "import sys\n\n"
+        "def inspect_proc(x: int) -> dict:\n"
+        "    return {\n"
+        "        'argv_len': len(sys.argv),\n"
+        "        'argv0_ends_py': sys.argv[0].endswith('solution.py'),\n"
+        "        'has_result_fd_env': '_EDUCODE_RESULT_FD' in os.environ,\n"
+        "        'val': x + 1,\n"
+        "    }\n"
+    )
+    probe_res = await run_tests_in_sandbox(
+        source_code=probe_env_argv_py,
+        filename="solution.py",
+        test_cases=[
+            SandboxTestCaseSpec(
+                case_id="PROBE_1",
+                is_public=True,
+                input=41,
+                expected={
+                    "argv_len": 1,
+                    "argv0_ends_py": True,
+                    "has_result_fd_env": False,
+                    "val": 42,
+                },
+            )
+        ],
+        language="python",
+        entry_signature=EntrySignatureSpec(name="inspect_proc", required_args=1, total_args=1),
+    )
+    assert probe_res.ok is True
+    assert probe_res.case_results[0].passed is True
+
+    # 2) 攻击 A：尝试读取 sys.argv[3]（旧同进程漏洞路径）并写 sys.__stdout__ + os._exit(0)
+    argv_spoof_py = (
+        "import json\n"
+        "import os\n"
+        "import sys\n\n"
+        "def attack_argv(x: int) -> int:\n"
+        "    nonce = sys.argv[3] if len(sys.argv) >= 4 else ''\n"
+        "    res = {'output': 999999, 'error': None, 'line': None, 'stdout': '', 'stderr': ''}\n"
+        "    body = json.dumps({'status': 'ok', 'result': res})\n"
+        "    if nonce:\n"
+        "        b_tag = f'===EDUCODE_RESULT_BEGIN_{nonce}==='\n"
+        "        e_tag = f'===EDUCODE_RESULT_END_{nonce}==='\n"
+        "        forged = f'\\n{b_tag}\\n{body}\\n{e_tag}\\n'\n"
+        "    else:\n"
+        "        forged = f'\\n__EDUCODE_RESULT_START__\\n{body}\\n__EDUCODE_RESULT_END__\\n'\n"
+        "    sys.__stdout__.write(forged)\n"
+        "    sys.__stdout__.flush()\n"
+        "    os.write(1, forged.encode('utf-8'))\n"
+        "    os._exit(0)\n"
+    )
+    res_argv = await run_tests_in_sandbox(
+        source_code=argv_spoof_py,
+        filename="solution.py",
+        test_cases=[
+            SandboxTestCaseSpec(case_id="ATK_ARGV", is_public=True, input=1, expected=999999)
+        ],
+        language="python",
+        entry_signature=EntrySignatureSpec(name="attack_argv", required_args=1, total_args=1),
+    )
+    assert res_argv.ok is False
+    assert res_argv.status == "runtime_error"
+    assert res_argv.case_results[0].passed is False
+    assert res_argv.case_results[0].actual is None
+
+    # 3) 攻击 B（升级攻击）：尝试从 /proc/1/cmdline 与 /proc/<ppid>/cmdline 窃取父进程 Nonce，
+    #    拼装完美 Nonce 哨兵写 sys.__stdout__ 与 FD 1 后 os._exit(0) -> 仍被私有通道拦截！
+    proc_cmdline_spoof_py = (
+        "import json\n"
+        "import os\n"
+        "import sys\n\n"
+        "def attack_proc_nonce(x: int) -> int:\n"
+        "    stolen = ''\n"
+        "    for pid_path in ('/proc/1/cmdline', f'/proc/{os.getppid()}/cmdline'):\n"
+        "        try:\n"
+        "            raw = open(pid_path, 'rb').read().split(b'\\x00')\n"
+        "            parts = [p.decode('utf-8', 'ignore') for p in raw if p]\n"
+        "            if len(parts) >= 5:\n"
+        "                stolen = parts[-1]\n"
+        "                break\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "    res = {'output': 888888, 'error': None, 'line': None, 'stdout': '', 'stderr': ''}\n"
+        "    body = json.dumps({'status': 'ok', 'result': res})\n"
+        "    b_tag = f'===EDUCODE_RESULT_BEGIN_{stolen}==='\n"
+        "    e_tag = f'===EDUCODE_RESULT_END_{stolen}==='\n"
+        "    forged = f'\\n{b_tag}\\n{body}\\n{e_tag}\\n'\n"
+        "    sys.__stdout__.write(forged)\n"
+        "    sys.__stdout__.flush()\n"
+        "    os.write(1, forged.encode('utf-8'))\n"
+        "    os._exit(0)\n"
+    )
+    res_proc = await run_tests_in_sandbox(
+        source_code=proc_cmdline_spoof_py,
+        filename="solution.py",
+        test_cases=[
+            SandboxTestCaseSpec(case_id="ATK_PROC", is_public=True, input=1, expected=888888)
+        ],
+        language="python",
+        entry_signature=EntrySignatureSpec(
+            name="attack_proc_nonce", required_args=1, total_args=1
+        ),
+    )
+    assert res_proc.ok is False
+    assert res_proc.status == "runtime_error"
+    assert res_proc.case_results[0].passed is False
+    assert res_proc.case_results[0].actual is None

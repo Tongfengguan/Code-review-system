@@ -30,6 +30,8 @@ SENTINEL_END = "__EDUCODE_RESULT_END__"
 PRECOMPILED_BIN_PATH = Path("/runner_bin/app_bin")
 _VALID_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_CAPTURE_CHARS = 65536  # 64 KB 单流捕获上限
+MAX_WORKER_RESULT_BYTES = 4 * 1024 * 1024  # 4 MB 子进程私有通道结果上限
+_RESULT_FD_ENV_KEY = "_EDUCODE_RESULT_FD"
 _RUNNER_PID = os.getpid()
 _REAL_STDOUT = sys.__stdout__
 
@@ -553,7 +555,256 @@ def _run_clike_single_case(
     }
 
 
+def _write_all_fd(fd: int, data: bytes) -> None:
+    """将完整字节流写入私有管道文件描述符。"""
+    view = memoryview(data)
+    written = 0
+    total = len(data)
+    while written < total:
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("Short write on private result channel")
+        written += n
+
+
+def _drain_fd_bounded(
+    fd: int,
+    sink: list[bytes],
+    max_bytes: int,
+    *,
+    stop_on_newline: bool = False,
+) -> None:
+    """有界读取原始文件描述符，防止子进程刷屏撑爆内存或被 fork 孙进程阻塞。"""
+    total = 0
+    try:
+        while True:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            if total < max_bytes:
+                keep = chunk[: max_bytes - total]
+                sink.append(keep)
+                total += len(keep)
+            if stop_on_newline and b"\n" in chunk:
+                break
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def _run_python_worker_main() -> None:
+    """Python 隔离工作子进程入口：剥离 sys.argv 与私有 FD 环境变量，通过私有管道回传结果。"""
+    fd_raw = os.environ.pop(_RESULT_FD_ENV_KEY, "")
+    if not fd_raw.isdigit() or len(sys.argv) < 4:
+        os._exit(2)
+
+    result_fd = int(fd_raw)
+    solution_path = Path(sys.argv[2]).resolve()
+    case_path = Path(sys.argv[3]).resolve()
+
+    # 彻底剥离 sys.argv，防止学生代码读取任何 runner 参数或 sentinel nonce
+    sys.argv[:] = [str(solution_path)]
+
+    payload = json.loads(case_path.read_text(encoding="utf-8"))
+    entry_name = payload.get("entry_name")
+    case_input = payload.get("input")
+
+    envelope = _run_python_single_case(solution_path, entry_name, case_input)
+    if os.getpid() != _RUNNER_PID:
+        os._exit(1)
+
+    raw_bytes = (
+        json.dumps(envelope, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n"
+    )
+    try:
+        _write_all_fd(result_fd, raw_bytes)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(result_fd)
+
+
+def _run_python_in_subprocess(
+    solution_path: Path,
+    case_path: Path,
+) -> dict[str, Any]:
+    """在独立子进程中执行 Python 学生代码，物理隔离 Nonce 与容器 stdout，仅采信私有通道结果。"""
+    result_r_fd, result_w_fd = os.pipe()
+    child_env = dict(os.environ)
+    child_env[_RESULT_FD_ENV_KEY] = str(result_w_fd)
+
+    worker_cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--python-worker",
+        str(solution_path),
+        str(case_path),
+    ]
+
+    try:
+        proc = subprocess.Popen(
+            worker_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=child_env,
+            close_fds=True,
+            pass_fds=(result_w_fd,),
+        )
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(result_r_fd)
+        with contextlib.suppress(OSError):
+            os.close(result_w_fd)
+        raise
+
+    # 父进程立即关闭写端，确保子进程异常退出时读端及时感知 EOF
+    with contextlib.suppress(OSError):
+        os.close(result_w_fd)
+
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    res_chunks: list[bytes] = []
+
+    def _drain_stream(pipe: Any, sink: list[bytes], max_bytes: int) -> None:
+        total = 0
+        try:
+            while True:
+                chunk = pipe.read(8192)
+                if not chunk:
+                    break
+                if total < max_bytes:
+                    keep = chunk[: max_bytes - total]
+                    sink.append(keep)
+                    total += len(keep)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                pipe.close()
+
+    t_out = threading.Thread(
+        target=_drain_stream,
+        args=(proc.stdout, out_chunks, MAX_CAPTURE_CHARS),
+        daemon=True,
+    )
+    t_err = threading.Thread(
+        target=_drain_stream,
+        args=(proc.stderr, err_chunks, MAX_CAPTURE_CHARS),
+        daemon=True,
+    )
+    t_res = threading.Thread(
+        target=_drain_fd_bounded,
+        args=(result_r_fd, res_chunks, MAX_WORKER_RESULT_BYTES),
+        kwargs={"stop_on_newline": True},
+        daemon=True,
+    )
+    t_out.start()
+    t_err.start()
+    t_res.start()
+
+    rc = proc.wait()
+    t_res.join(timeout=1.0)
+    t_out.join(timeout=0.5)
+    t_err.join(timeout=0.5)
+
+    child_stdout = _normalize_newlines(
+        b"".join(out_chunks).decode("utf-8", errors="replace")
+    )[:MAX_CAPTURE_CHARS]
+    child_stderr = _normalize_newlines(
+        b"".join(err_chunks).decode("utf-8", errors="replace")
+    )[:MAX_CAPTURE_CHARS]
+    raw_result_bytes = b"".join(res_chunks)
+
+    norm_code = (128 - rc) if rc < 0 else int(rc)
+    if norm_code == 137:
+        return {
+            "status": "oom",
+            "result": {
+                "output": None,
+                "actual_type": None,
+                "error": SIGNAL_HINTS[137],
+                "exit_code": 137,
+                "line": None,
+                "stdout": child_stdout,
+                "stderr": child_stderr,
+            },
+            "load_error": None,
+            "load_error_line": None,
+            "student_stdout": "",
+            "student_stderr": "",
+        }
+
+    if rc != 0 or not raw_result_bytes or b"\n" not in raw_result_bytes:
+        hint = (
+            SIGNAL_HINTS.get(norm_code)
+            or f"进程异常提前退出 (exit_code={norm_code})，未返回函数执行结果"
+        )
+        return {
+            "status": "runtime_error",
+            "result": {
+                "output": None,
+                "actual_type": None,
+                "error": hint,
+                "exit_code": norm_code,
+                "line": None,
+                "stdout": child_stdout,
+                "stderr": child_stderr,
+            },
+            "load_error": None,
+            "load_error_line": None,
+            "student_stdout": "",
+            "student_stderr": "",
+        }
+
+    line_bytes = raw_result_bytes.split(b"\n", 1)[0]
+    try:
+        parsed = json.loads(line_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return {
+            "status": "runtime_error",
+            "result": {
+                "output": None,
+                "actual_type": None,
+                "error": "沙箱子进程私有通道返回格式非法或超限",
+                "exit_code": norm_code,
+                "line": None,
+                "stdout": child_stdout,
+                "stderr": child_stderr,
+            },
+            "load_error": None,
+            "load_error_line": None,
+            "student_stdout": "",
+            "student_stderr": "",
+        }
+
+    if not isinstance(parsed, dict) or "status" not in parsed:
+        return {
+            "status": "runtime_error",
+            "result": {
+                "output": None,
+                "actual_type": None,
+                "error": "沙箱子进程私有通道载荷结构非法",
+                "exit_code": norm_code,
+                "line": None,
+                "stdout": child_stdout,
+                "stderr": child_stderr,
+            },
+            "load_error": None,
+            "load_error_line": None,
+            "student_stdout": "",
+            "student_stderr": "",
+        }
+
+    return parsed
+
+
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--python-worker":
+        _run_python_worker_main()
+        return
+
     if len(sys.argv) >= 2 and sys.argv[1] == "--compile-only":
         if len(sys.argv) < 5:
             sys.__stderr__.write(
@@ -580,13 +831,12 @@ def main() -> None:
 
         payload = json.loads(case_path.read_text(encoding="utf-8"))
         language = str(payload.get("language", "python")).lower()
-        entry_name = payload.get("entry_name")
         case_input = payload.get("input")
 
         if language in ("c", "cpp"):
             envelope = _run_clike_single_case(solution_path, language, case_input)
         else:
-            envelope = _run_python_single_case(solution_path, entry_name, case_input)
+            envelope = _run_python_in_subprocess(solution_path, case_path)
 
     if os.getpid() != _RUNNER_PID:
         os._exit(1)

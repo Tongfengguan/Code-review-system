@@ -624,7 +624,7 @@ async def create_reviewing_submission_tx1(
                 Submission.assignment_id == assignment_id,
                 Submission.student_id == student.id,
             )
-            .order_by(Submission.version_no.asc())
+            .order_by(Submission.version_no.asc(), Submission.id.asc())
             .with_for_update()
         )
         existing_subs = (await db.execute(existing_stmt)).scalars().all()
@@ -911,12 +911,21 @@ async def finalize_submission_review_tx2(
     stale_status_preserved = False
 
     async with session_factory() as db:
-        sub_stmt = (
+        # 统一按 (assignment_id, student_id) 升序 (version_no, id) 加组级 FOR UPDATE 行锁，
+        # 与 tx1 及教师终审 submit_teacher_review_decision 保持严格一致的加锁顺序，
+        # 杜绝 Read Committed 下 tx2 与教师标 correct 的并发竞态和死锁。
+        group_lock_stmt = (
             select(Submission)
-            .where(Submission.id == prepared.submission_id)
+            .where(
+                Submission.assignment_id == prepared.assignment_id,
+                Submission.student_id == prepared.student_id,
+            )
+            .order_by(Submission.version_no.asc(), Submission.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        sub = (await db.execute(sub_stmt)).scalar_one_or_none()
+        group_subs = list((await db.execute(group_lock_stmt)).scalars().all())
+        sub = next((s for s in group_subs if s.id == prepared.submission_id), None)
         if sub is None:
             raise RuntimeError(f"目标提交记录不存在: {prepared.submission_id}")
 
@@ -968,37 +977,26 @@ async def finalize_submission_review_tx2(
             correct_exists = None
             newer_active_exists = None
         else:
-            # 检查流式执行期间教师是否已将该生同题另一条记录核定为 correct
-            correct_exists = (
-                await db.execute(
-                    select(Submission.id)
-                    .where(
-                        Submission.assignment_id == prepared.assignment_id,
-                        Submission.student_id == prepared.student_id,
-                        Submission.status == SubmissionStatus.CORRECT.value,
-                    )
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
+            # 基于已完成组级 FOR UPDATE 加锁后的最新已提交快照判定 correct 与更新活跃版本
+            correct_exists = next(
+                (s.id for s in group_subs if s.status == SubmissionStatus.CORRECT.value),
+                None,
+            )
 
             # 单调版本保护：检查是否已有更高 version_no 的新提交处于 pending_teacher 或 correct
-            newer_active_exists = (
-                await db.execute(
-                    select(Submission.id)
-                    .where(
-                        Submission.assignment_id == prepared.assignment_id,
-                        Submission.student_id == prepared.student_id,
-                        Submission.version_no > sub.version_no,
-                        Submission.status.in_(
-                            (
-                                SubmissionStatus.PENDING_TEACHER.value,
-                                SubmissionStatus.CORRECT.value,
-                            )
-                        ),
+            newer_active_exists = next(
+                (
+                    s.id
+                    for s in group_subs
+                    if s.version_no > sub.version_no
+                    and s.status
+                    in (
+                        SubmissionStatus.PENDING_TEACHER.value,
+                        SubmissionStatus.CORRECT.value,
                     )
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
+                ),
+                None,
+            )
 
             effective_passed_ai_gate = (
                 raw_passed_ai_gate
@@ -1031,17 +1029,12 @@ async def finalize_submission_review_tx2(
             db.add(report_row)
 
             if effective_passed_ai_gate:
-                old_pending_stmt = (
-                    select(Submission)
-                    .where(
-                        Submission.assignment_id == prepared.assignment_id,
-                        Submission.student_id == prepared.student_id,
-                        Submission.status == SubmissionStatus.PENDING_TEACHER.value,
-                        Submission.version_no < sub.version_no,
-                    )
-                    .with_for_update()
-                )
-                old_pending_subs = (await db.execute(old_pending_stmt)).scalars().all()
+                old_pending_subs = [
+                    s
+                    for s in group_subs
+                    if s.status == SubmissionStatus.PENDING_TEACHER.value
+                    and s.version_no < sub.version_no
+                ]
                 for old_sub in old_pending_subs:
                     old_sub.status = SubmissionStatus.SUPERSEDED.value
                     old_sub.updated_at = now_utc
@@ -1211,10 +1204,7 @@ async def stream_submission_review_events(
     async def _on_stage_event(ev: StageEvent) -> None:
         await queue.put(ev)
 
-    cached_output = await _find_reusable_cached_review_output(
-        session_factory=session_factory,
-        prepared=prepared,
-    )
+    cached_output: PipelineExecutionOutput | None = None
 
     async def _run_pipeline_bg() -> PipelineExecutionOutput:
         try:
@@ -1225,6 +1215,19 @@ async def stream_submission_review_events(
             await queue.put(None)
 
     try:
+        try:
+            cached_output = await _find_reusable_cached_review_output(
+                session_factory=session_factory,
+                prepared=prepared,
+            )
+        except Exception as cache_exc:
+            logger.warning(
+                "历史评审缓存查询失败，已自动降级回退至正常评审流水线 (submission_id=%s): %s",
+                prepared.submission_id,
+                cache_exc,
+            )
+            cached_output = None
+
         seq += 1
         init_payload = SSEStageProgressPayload(
             message="提交已创建，正在启动 4 步确定性初审流水线...",

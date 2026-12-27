@@ -466,9 +466,32 @@ async def submit_teacher_review_decision(
     teacher: User,
     req: TeacherReviewDecisionRequest,
 ) -> TeacherReviewDecisionResponse:
-    """行锁核验作业归属与 pending_teacher 状态，写入终审记录并流转提交状态。"""
-    lock_stmt = select(Submission).where(Submission.id == submission_id).with_for_update()
-    sub = (await db.execute(lock_stmt)).scalar_one_or_none()
+    """统一组级行锁核验作业归属与 pending_teacher 状态，写入终审记录并流转提交状态。"""
+    # Step 1: 仅无锁读取归属键 (assignment_id, student_id)，避免单行先锁与 tx1/tx2 组锁产生锁序死锁
+    meta_row = (
+        await db.execute(
+            select(Submission.assignment_id, Submission.student_id).where(
+                Submission.id == submission_id
+            )
+        )
+    ).first()
+    if meta_row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标提交记录不存在")
+
+    # Step 2: 与 tx1 / tx2 保持严格一致的升序 (version_no, id) 组级 FOR UPDATE 加锁，
+    # 确保并发 tx2 与教师标 correct 严格串行，杜绝 correct + pending_teacher 双态并存。
+    group_lock_stmt = (
+        select(Submission)
+        .where(
+            Submission.assignment_id == meta_row.assignment_id,
+            Submission.student_id == meta_row.student_id,
+        )
+        .order_by(Submission.version_no.asc(), Submission.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    group_subs = list((await db.execute(group_lock_stmt)).scalars().all())
+    sub = next((s for s in group_subs if s.id == submission_id), None)
     if sub is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标提交记录不存在")
 
@@ -486,6 +509,14 @@ async def submit_teacher_review_decision(
                 f"当前提交状态为 '{sub.status}'（非 'pending_teacher'），"
                 "可能已被新版本覆盖 (superseded) 或已完成终审"
             ),
+        )
+
+    if req.decision == TeacherDecision.CORRECT and any(
+        s.status == SubmissionStatus.CORRECT.value and s.id != sub.id for s in group_subs
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="终审冲突：该生本题已存在通过 (correct) 记录",
         )
 
     now = datetime.now(UTC)
