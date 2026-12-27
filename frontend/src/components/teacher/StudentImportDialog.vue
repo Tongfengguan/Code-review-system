@@ -6,7 +6,8 @@ import type {
   StudentImportItem,
 } from "@/types/api";
 import { batchImportStudentsApi } from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
+import { downloadCsvFile, getApiErrorMessage } from "@/utils/browser";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -102,13 +103,7 @@ async function handleFileChange(event: Event): Promise<void> {
 
 function downloadCsvTemplate(): void {
   const csv = "\uFEFF学号,姓名\n2023300101,张三\n2023300102,李四\n2023300103,\n";
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "student_import_template.csv";
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadCsvFile(csv, "student_import_template.csv");
 }
 
 async function handleBatchImport(): Promise<void> {
@@ -141,8 +136,7 @@ async function handleBatchImport(): Promise<void> {
       ElMessage.warning("未能导入有效学生账号，请检查下方提示");
     }
   } catch (err: unknown) {
-    errorMsg.value =
-      err instanceof ApiHttpError ? err.detail : "批量导入学生账号失败，请稍后重试";
+    errorMsg.value = getApiErrorMessage(err, "批量导入学生账号失败，请稍后重试");
   } finally {
     importing.value = false;
   }
@@ -198,7 +192,7 @@ async function handleBatchImport(): Promise<void> {
         ></textarea>
       </div>
 
-      <div v-if="errorMsg" class="imp-err-box">{{ errorMsg }}</div>
+      <ErrorBanner :message="errorMsg" />
 
       <div v-if="resultData" class="imp-result-card">
         <div class="res-stats">
@@ -320,15 +314,6 @@ async function handleBatchImport(): Promise<void> {
   border-color: var(--primary);
   background: var(--surface);
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-}
-
-.imp-err-box {
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  font-size: 12.5px;
 }
 
 .imp-result-card {

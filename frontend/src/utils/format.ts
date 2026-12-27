@@ -151,13 +151,6 @@ export function formatJsonValue(val: JsonValue | undefined): string {
   }
 }
 
-export function serializeJsonForInput(val: JsonValue): string {
-  if (typeof val === "string") {
-    return val;
-  }
-  return JSON.stringify(val);
-}
-
 /**
  * 教师录入测试用例输入/期望值解析器：
  * - C / C++ 模式默认按原始标准输入输出字符串保存（若教师显式填 JSON 对象/数组以外的文本不会被误转数字）；

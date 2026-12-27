@@ -19,6 +19,7 @@ import {
   submitTeacherReviewDecisionApi,
 } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
+import { getApiErrorMessage } from "@/utils/browser";
 import VersionDiffModal from "@/components/VersionDiffModal.vue";
 import ReviewWorkspacePanel from "@/components/teacher/ReviewWorkspacePanel.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
@@ -167,8 +168,7 @@ async function loadSubmissionReport(submissionId: string): Promise<void> {
   } catch (err: unknown) {
     if (seq !== reportFetchSeq) return;
     activeReport.value = null;
-    reportError.value =
-      err instanceof ApiHttpError ? err.detail : "加载该次提交的评审报告失败，请重试";
+    reportError.value = getApiErrorMessage(err, "加载该次提交的评审报告失败，请重试");
   } finally {
     if (seq === reportFetchSeq) {
       loadingReport.value = false;
@@ -279,8 +279,7 @@ async function fetchQueue(preferredNextSubmissionId?: string | null): Promise<vo
       activeAssignmentDetail.value = null;
     }
   } catch (err: unknown) {
-    queueError.value =
-      err instanceof ApiHttpError ? err.detail : "加载待核验队列失败，请检查网络连接";
+    queueError.value = getApiErrorMessage(err, "加载待核验队列失败，请检查网络连接");
   } finally {
     loadingQueue.value = false;
   }
@@ -414,9 +413,7 @@ async function handleSubmitDecision(payload: TeacherReviewDecisionRequest): Prom
       await fetchQueue();
       return;
     }
-    ElMessage.error(
-      err instanceof ApiHttpError ? err.detail : "提交人工终审裁决失败，请稍后再试"
-    );
+    ElMessage.error(getApiErrorMessage(err, "提交人工终审裁决失败，请稍后再试"));
   } finally {
     submittingDecision.value = false;
   }

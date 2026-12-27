@@ -1,15 +1,14 @@
 import type * as MonacoApi from "monaco-editor/esm/vs/editor/editor.api";
-import type {
-  AnnotationCategory,
-  AnnotationSeverity,
-  AssignmentLanguage,
-  CodeAnnotation,
-} from "@/types/api";
+import type { AnnotationSeverity, AssignmentLanguage, CodeAnnotation } from "@/types/api";
 import {
   createIsolatedModelUri,
   loadMonaco,
   type MonacoNamespace,
 } from "@/components/editor/monacoRuntime";
+import {
+  ANNOTATION_CATEGORY_LABELS as CATEGORY_LABELS,
+  ANNOTATION_SEVERITY_LABELS as SEVERITY_LABELS,
+} from "@/utils/evidence";
 
 export interface MonacoBridgeCreateOptions {
   initialCode?: string;
@@ -20,22 +19,6 @@ export interface MonacoBridgeCreateOptions {
   onChange?: (value: string) => void;
   onCtrlEnter?: () => void;
 }
-
-const SEVERITY_LABELS: Record<AnnotationSeverity, string> = {
-  error: "错误",
-  warning: "警告",
-  info: "提示",
-  hint: "启发",
-};
-
-const CATEGORY_LABELS: Record<AnnotationCategory, string> = {
-  logic: "逻辑与边界",
-  runtime: "运行异常",
-  style: "代码规范",
-  complexity: "时空效率",
-  security: "安全风险",
-  rubric: "评分项扣分",
-};
 
 /**
  * Monaco 行级批注桥接器
@@ -146,11 +129,6 @@ export class MonacoAnnotationBridge {
     this.clearAnnotations();
   }
 
-  /** 兼容设计文档命名的别名方法 */
-  public loadStarterTemplate(starterCode: string, language: AssignmentLanguage = "python"): void {
-    this.loadSource(starterCode, language);
-  }
-
   public getValue(): string {
     if (this.isDisposed) return "";
     return this.targetModel.getValue();
@@ -183,11 +161,6 @@ export class MonacoAnnotationBridge {
     if (this.isDisposed) return;
     const lineHeight = Math.round(fontSize * 1.65);
     this.editor.updateOptions({ fontSize, lineHeight });
-  }
-
-  public layout(): void {
-    if (this.isDisposed) return;
-    this.editor.layout();
   }
 
   public clearAnnotations(): void {

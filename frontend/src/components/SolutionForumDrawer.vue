@@ -12,10 +12,12 @@ import {
   listAssignmentSolutionsApi,
   updateAssignmentSolutionApi,
 } from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
+import { getApiErrorMessage } from "@/utils/browser";
 import { formatLanguageLabel, formatShortDateTime } from "@/utils/format";
 import { renderSafeMarkdown } from "@/utils/markdown";
 import AppIcon from "@/components/AppIcon.vue";
+import CodePreviewBox from "@/components/common/CodePreviewBox.vue";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -56,7 +58,7 @@ async function fetchSolutions(): Promise<void> {
   try {
     data.value = await listAssignmentSolutionsApi(props.assignmentId);
   } catch (err: unknown) {
-    errorMsg.value = err instanceof ApiHttpError ? err.detail : "加载题解区失败，请稍后重试";
+    errorMsg.value = getApiErrorMessage(err, "加载题解区失败，请稍后重试");
   } finally {
     loading.value = false;
   }
@@ -138,7 +140,7 @@ async function handleSubmitPost(): Promise<void> {
     editingPostId.value = null;
     await fetchSolutions();
   } catch (err: unknown) {
-    ElMessage.error(err instanceof ApiHttpError ? err.detail : "保存题解失败，请稍后重试");
+    ElMessage.error(getApiErrorMessage(err, "保存题解失败，请稍后重试"));
   } finally {
     submitting.value = false;
   }
@@ -164,16 +166,7 @@ async function handleDeletePost(post: SolutionPostItemResponse): Promise<void> {
     ElMessage.success("题解已删除");
     await fetchSolutions();
   } catch (err: unknown) {
-    ElMessage.error(err instanceof ApiHttpError ? err.detail : "删除题解失败");
-  }
-}
-
-async function handleCopyCode(code: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(code);
-    ElMessage.success("代码已复制到剪贴板");
-  } catch {
-    ElMessage.warning("浏览器不支持一键复制，请手动选中复制");
+    ElMessage.error(getApiErrorMessage(err, "删除题解失败"));
   }
 }
 </script>
@@ -186,10 +179,12 @@ async function handleCopyCode(code: string): Promise<void> {
     :title="`题解区 · ${assignmentTitle}`"
   >
     <div v-loading="loading" class="sol-shell">
-      <div v-if="errorMsg" class="sol-error-bar">
-        <span>{{ errorMsg }}</span>
-        <button type="button" class="ec-btn ec-btn-sm" @click="fetchSolutions">重试</button>
-      </div>
+      <ErrorBanner
+        v-if="errorMsg"
+        :message="errorMsg"
+        retry-text="重试"
+        @retry="fetchSolutions"
+      />
 
       <!-- 未解锁锁态提示 -->
       <div v-else-if="data && !data.can_access" class="sol-locked-card">
@@ -352,19 +347,12 @@ async function handleCopyCode(code: string): Promise<void> {
               v-html="renderSafeMarkdown(post.content_md)"
             ></div>
 
-            <div class="sol-code-box">
-              <div class="sol-code-bar">
-                <span class="ec-mono">{{ formatLanguageLabel(post.language) }}</span>
-                <button
-                  type="button"
-                  class="copy-btn"
-                  @click="handleCopyCode(post.code)"
-                >
-                  复制代码
-                </button>
-              </div>
-              <pre class="sol-pre"><code>{{ post.code }}</code></pre>
-            </div>
+            <CodePreviewBox
+              :header-text="formatLanguageLabel(post.language)"
+              :code="post.code"
+              copy-success-msg="代码已复制到剪贴板"
+              max-height="360px"
+            />
           </article>
         </div>
       </template>
@@ -379,19 +367,6 @@ async function handleCopyCode(code: string): Promise<void> {
   flex-direction: column;
   gap: 15px;
   min-height: 260px;
-}
-
-.sol-error-bar {
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 13px;
 }
 
 .sol-locked-card {
@@ -602,48 +577,5 @@ async function handleCopyCode(code: string): Promise<void> {
 
 .sol-md {
   font-size: 13.2px;
-}
-
-.sol-code-box {
-  border-radius: 9px;
-  overflow: hidden;
-  border: 1px solid var(--ed-border);
-  background: var(--ed-bg);
-}
-
-.sol-code-bar {
-  padding: 7px 11px;
-  background: var(--ed-bar);
-  color: #cbd5e1;
-  font-size: 11.6px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.copy-btn {
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  background: transparent;
-  color: #e2e8f0;
-  border-radius: 5px;
-  padding: 2px 9px;
-  font-size: 11.4px;
-  cursor: pointer;
-  transition: background-color 0.14s;
-}
-
-.copy-btn:hover {
-  background: rgba(148, 163, 184, 0.2);
-}
-
-.sol-pre {
-  margin: 0;
-  padding: 11px 13px;
-  color: var(--ed-text);
-  font-family: var(--mono);
-  font-size: 12.4px;
-  line-height: 1.58;
-  overflow-x: auto;
-  max-height: 360px;
 }
 </style>

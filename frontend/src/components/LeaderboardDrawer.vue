@@ -2,9 +2,10 @@
 import { computed, ref, watch } from "vue";
 import type { LeaderboardResponse } from "@/types/api";
 import { getAssignmentLeaderboardApi } from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
+import { getApiErrorMessage } from "@/utils/browser";
 import { formatShortDateTime } from "@/utils/format";
 import AppIcon from "@/components/AppIcon.vue";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -32,8 +33,7 @@ async function loadLeaderboard(): Promise<void> {
   try {
     board.value = await getAssignmentLeaderboardApi(props.assignmentId);
   } catch (err: unknown) {
-    errorMsg.value =
-      err instanceof ApiHttpError ? err.detail : "加载排行榜数据失败，请稍后再试";
+    errorMsg.value = getApiErrorMessage(err, "加载排行榜数据失败，请稍后再试");
   } finally {
     loading.value = false;
   }
@@ -57,10 +57,12 @@ watch(
     :title="assignmentTitle ? `班级排行榜 · ${assignmentTitle}` : '班级脱敏排行榜 (Top 10)'"
   >
     <div v-loading="loading" class="lb-wrap">
-      <div v-if="errorMsg" class="lb-err">
-        <span>{{ errorMsg }}</span>
-        <button type="button" class="ec-btn ec-btn-sm" @click="loadLeaderboard">重试</button>
-      </div>
+      <ErrorBanner
+        v-if="errorMsg"
+        :message="errorMsg"
+        retry-text="重试"
+        @retry="loadLeaderboard"
+      />
 
       <template v-else-if="board">
         <!-- 本人排名状态高亮横幅 -->
@@ -105,8 +107,8 @@ watch(
           暂无同学通过教师终审，快去提交拿首榜吧！
         </div>
 
-        <div v-else class="lb-table-card">
-          <table class="lb-table">
+        <div v-else class="ec-table-card lb-table-card">
+          <table class="ec-table lb-table">
             <thead>
               <tr>
                 <th style="width: 62px">名次</th>
@@ -162,18 +164,6 @@ watch(
   flex-direction: column;
   gap: 15px;
   min-height: 220px;
-}
-
-.lb-err {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 11px 14px;
-  border-radius: 10px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  font-size: 13px;
 }
 
 .my-rank-banner {
@@ -260,37 +250,17 @@ watch(
 }
 
 .lb-table-card {
-  border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
-  background: var(--surface);
   box-shadow: var(--shadow-xs);
 }
 
 .lb-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13.2px;
-}
-
-.lb-table th {
-  text-align: left;
-  padding: 10px 12px;
-  font-size: 11.8px;
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--subtle-2);
-  border-bottom: 1px solid var(--border);
-}
-
-.lb-table td {
-  padding: 11px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-
-.lb-table tr:last-child td {
-  border-bottom: none;
+  --ec-tbl-fs: 13.2px;
+  --ec-th-py: 10px;
+  --ec-th-px: 12px;
+  --ec-td-py: 11px;
+  --ec-td-px: 12px;
 }
 
 .lb-table tr.is-me-row td {

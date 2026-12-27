@@ -18,9 +18,7 @@
   --ink-ribbon: #2e2c34;
 
   --text: #2b2832;
-  --text-1: #2b2832;
   --text-2: #4e495a;
-  --text-3: #827b90;
   --muted: #827b90;
 
   /* 语义色（雾紫主色 + 腮红珊瑚红 + 鼠尾草柔绿 + 星芒柔金） */
@@ -28,13 +26,9 @@
   --primary-hover: #584d74;
   --primary-soft: #f3eff9;
   --primary-border: #d9cfe9;
-  --blue-bg: #f3eff9;
-  --blue-text: #584d74;
-  --blue-border: #d9cfe9;
 
   --blush: #e89a92;
   --blush-soft: #fdf2f0;
-  --blush-border: #f4cfc9;
 
   --gold: #e5b443;
   --gold-soft: #fef9e7;
@@ -48,13 +42,11 @@
   --amber: #e5a93b;
   --amber-text: #9a6514;
   --amber-soft: #fef8e8;
-  --amber-bg: #fef8e8;
   --amber-border: #f5dc9b;
 
   --red: #de5b50;
   --red-text: #b53b32;
   --red-soft: #fef1ef;
-  --red-bg: #fef1ef;
   --red-border: #f7c7c2;
 
   /* 层次阴影与毛玻璃（暖墨炭投影） */
@@ -70,7 +62,6 @@
   /* IDE 代码工作区暗色主题 Token（暖炭紫工具栏 + Monaco vs-dark 无缝融合） */
   --ed-bg: #1e1e1e;
   --ed-bar: #282630;
-  --ed-gutter: #19181e;
   --ed-border: #3a3644;
   --ed-text: #efebf5;
   --ed-ln: #8c859c;
@@ -78,11 +69,8 @@
   /* 字体栈 */
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, "Courier New", monospace;
-  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, "Courier New", monospace;
 
   /* 圆角体系（带一点柔和绘本卡片感） */
-  --radius-sm: 7px;
-  --radius-md: 11px;
   --radius-lg: 15px;
   --radius-xl: 20px;
 
@@ -374,8 +362,165 @@ code {
   }
 }
 
-.ec-pulse-active {
-  animation: ec-pulse-ring 1.6s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+/* ============================================================================
+   跨页面共享基础原语（筛选条 / 表格卡片 / 错误条 / 表单控件）
+   ============================================================================ */
+
+.ec-err-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 15px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  color: var(--red-text);
+  font-size: 13px;
+}
+
+.ec-err-banner--bar {
+  margin-bottom: 0;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  padding: 8px 18px;
+}
+
+.ec-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.ec-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-xs);
+  flex-wrap: wrap;
+}
+
+.ec-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12.8px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ec-pill:hover {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.ec-pill.active {
+  background: var(--ink-ribbon);
+  color: #fffdf9;
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+.ec-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ec-search-ico {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.ec-search-inp {
+  height: 36px;
+  width: var(--ec-search-w, 280px);
+  padding: 0 13px 0 33px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ec-search-inp:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
+}
+
+.ec-table-card {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow-x: auto;
+  box-shadow: var(--shadow-card);
+}
+
+.ec-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ec-tbl-fs, 13.6px);
+}
+
+.ec-table th {
+  text-align: left;
+  padding: var(--ec-th-py, 12px) var(--ec-th-px, 16px);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--subtle-2);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+
+.ec-table td {
+  padding: var(--ec-td-py, 14px) var(--ec-td-px, 16px);
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.ec-table tr:last-child td {
+  border-bottom: none;
+}
+
+.ec-table tbody tr {
+  transition: background-color 0.12s ease;
+}
+
+.ec-table tbody tr:hover {
+  background: #f8f4fc;
+}
+
+.ec-empty-td {
+  text-align: center;
+  padding: 48px 16px !important;
+  color: var(--muted);
+  cursor: default;
+}
+
+.ec-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* ============================================================================

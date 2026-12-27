@@ -1,0 +1,151 @@
+import { nextTick, onBeforeUnmount, ref, type Ref } from "vue";
+import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
+import type { AssignmentLanguage, CodeAnnotation } from "@/types/api";
+
+export interface UseMonacoBridgeOptions {
+  readOnly?: boolean;
+  initialTheme?: "vs-dark" | "vs";
+  initialFontSize?: number;
+  minFontSize?: number;
+  maxFontSize?: number;
+  onChange?: (value: string) => void;
+  onCtrlEnter?: () => void;
+}
+
+export function useMonacoBridge(
+  hostRef: Ref<HTMLElement | null>,
+  options: UseMonacoBridgeOptions = {}
+) {
+  const editorTheme = ref<"vs-dark" | "vs">(options.initialTheme ?? "vs-dark");
+  const editorFontSize = ref<number>(options.initialFontSize ?? 13.5);
+  const minFont = options.minFontSize ?? 12;
+  const maxFont = options.maxFontSize ?? 18;
+
+  let bridge: MonacoAnnotationBridge | null = null;
+  let mountSeq = 0;
+  let unmounted = false;
+
+  async function mountOrLoad(
+    code: string,
+    language: AssignmentLanguage,
+    annotations?: CodeAnnotation[],
+    readOnlyOverride?: boolean
+  ): Promise<MonacoAnnotationBridge | null> {
+    const seq = ++mountSeq;
+    await nextTick();
+    const host = hostRef.value;
+    if (!host || unmounted || seq !== mountSeq) return null;
+
+    if (!bridge) {
+      const created = await MonacoAnnotationBridge.create(host, {
+        initialCode: code,
+        language,
+        readOnly: readOnlyOverride ?? options.readOnly ?? false,
+        theme: editorTheme.value,
+        fontSize: editorFontSize.value,
+        onChange: options.onChange,
+        onCtrlEnter: options.onCtrlEnter,
+      });
+      if (unmounted || seq !== mountSeq || bridge) {
+        created.dispose();
+        if (unmounted || seq !== mountSeq) return null;
+      } else {
+        bridge = created;
+      }
+    }
+
+    const activeBridge = bridge;
+    if (!activeBridge) return null;
+
+    if (readOnlyOverride !== undefined) {
+      activeBridge.setReadOnly(readOnlyOverride);
+    }
+    activeBridge.loadSource(code, language);
+
+    if (annotations) {
+      activeBridge.syncAnnotations(annotations);
+    }
+    return activeBridge;
+  }
+
+  function toggleTheme(): "vs-dark" | "vs" {
+    editorTheme.value = editorTheme.value === "vs-dark" ? "vs" : "vs-dark";
+    bridge?.setTheme(editorTheme.value);
+    return editorTheme.value;
+  }
+
+  function adjustFontSize(delta: number): number {
+    const next = Math.min(maxFont, Math.max(minFont, editorFontSize.value + delta));
+    editorFontSize.value = next;
+    bridge?.setFontSize(next);
+    return next;
+  }
+
+  function setTheme(theme: "vs-dark" | "vs"): void {
+    editorTheme.value = theme;
+    bridge?.setTheme(theme);
+  }
+
+  function setFontSize(size: number): void {
+    editorFontSize.value = size;
+    bridge?.setFontSize(size);
+  }
+
+  function setValue(code: string, silent = true): void {
+    bridge?.setValue(code, silent);
+  }
+
+  function getValue(): string | null {
+    return bridge ? bridge.getValue() : null;
+  }
+
+  function loadSource(code: string, language: AssignmentLanguage): void {
+    bridge?.loadSource(code, language);
+  }
+
+  function setReadOnly(readOnly: boolean): void {
+    bridge?.setReadOnly(readOnly);
+  }
+
+  function syncAnnotations(annotations: CodeAnnotation[]): void {
+    bridge?.syncAnnotations(annotations);
+  }
+
+  function clearAnnotations(): void {
+    bridge?.clearAnnotations();
+  }
+
+  function revealLine(lineNo: number): void {
+    bridge?.revealLine(lineNo);
+  }
+
+  function dispose(): void {
+    mountSeq += 1;
+    bridge?.dispose();
+    bridge = null;
+  }
+
+  onBeforeUnmount(() => {
+    unmounted = true;
+    dispose();
+  });
+
+  return {
+    editorTheme,
+    editorFontSize,
+    getBridge: () => bridge,
+    mountOrLoad,
+    toggleTheme,
+    adjustFontSize,
+    setTheme,
+    setFontSize,
+    setValue,
+    getValue,
+    loadSource,
+    setReadOnly,
+    syncAnnotations,
+    clearAnnotations,
+    revealLine,
+    dispose,
+  };
+}

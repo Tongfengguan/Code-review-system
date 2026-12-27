@@ -7,7 +7,8 @@ import type {
   SubmissionHistoryItemResponse,
 } from "@/types/api";
 import { getSubmissionDiffApi } from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
+import { getApiErrorMessage } from "@/utils/browser";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
 import {
   createIsolatedModelUri,
   loadMonaco,
@@ -160,8 +161,7 @@ async function fetchAndRenderDiff(): Promise<void> {
   } catch (err: unknown) {
     if (seq !== activeFetchSeq) return;
     disposeDiffResources();
-    errorMsg.value =
-      err instanceof ApiHttpError ? err.detail : "获取版本差异失败，请稍后重试";
+    errorMsg.value = getApiErrorMessage(err, "获取版本差异失败，请稍后重试");
   } finally {
     if (seq === activeFetchSeq) {
       loading.value = false;
@@ -259,9 +259,7 @@ onBeforeUnmount(() => {
         <span>右栏：目标版本 v{{ diffData.target_version_no }}</span>
       </div>
 
-      <div v-if="errorMsg" class="diff-error-box">
-        {{ errorMsg }}
-      </div>
+      <ErrorBanner :message="errorMsg" />
 
       <div
         v-loading="loading"
@@ -327,15 +325,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: var(--muted);
   padding: 0 4px;
-}
-
-.diff-error-box {
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  font-size: 13px;
 }
 
 .diff-editor-stage {

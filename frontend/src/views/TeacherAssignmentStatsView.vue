@@ -1,34 +1,26 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import {
-  HIDDEN_CASE_REDACTED,
-  type CaseExecutionResult,
-  type SandboxRunResult,
-  type StudentAssignmentStatRowDTO,
-  type StudentAssignmentViewStatus,
-  type TeacherAssignmentStatsResponse,
-  type TeacherReviewReportDetailResponse,
+import type {
+  StudentAssignmentStatRowDTO,
+  StudentAssignmentViewStatus,
+  TeacherAssignmentStatsResponse,
 } from "@/types/api";
-import {
-  getTeacherAssignmentStatsApi,
-  getTeacherSubmissionReportApi,
-} from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
-import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
+import { getTeacherAssignmentStatsApi } from "@/api/endpoints";
+import { downloadCsvFile, getApiErrorMessage } from "@/utils/browser";
 import AssignmentFormDrawer from "@/components/teacher/AssignmentFormDrawer.vue";
+import StudentReportPreviewDialog from "@/components/teacher/StudentReportPreviewDialog.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
 import AppIcon from "@/components/AppIcon.vue";
 import {
   formatDateTime,
-  formatJsonValue,
   formatLanguageLabel,
   formatPercent,
   formatShortDateTime,
   getStudentStatusBadge,
 } from "@/utils/format";
-import { renderSafeMarkdown } from "@/utils/markdown";
 
 type StatsFilterKey =
   | "all"
@@ -63,19 +55,10 @@ const searchKeyword = ref<string>("");
 const sortField = ref<SortField>(null);
 const sortAsc = ref<boolean>(false);
 
-// 编辑配置抽屉
+// 编辑配置抽屉 & 学生报告查阅弹窗
 const editDrawerOpen = ref<boolean>(false);
-
-// 学生单份提交报告查阅弹窗
 const reportDialogOpen = ref<boolean>(false);
-const reportLoading = ref<boolean>(false);
-const reportError = ref<string>("");
 const selectedStudentRow = ref<StudentAssignmentStatRowDTO | null>(null);
-const activeReport = ref<TeacherReviewReportDetailResponse | null>(null);
-const previewEditorHostRef = ref<HTMLDivElement | null>(null);
-let previewEditorBridge: MonacoAnnotationBridge | null = null;
-let previewSeq = 0;
-let isUnmounted = false;
 
 const distributionSegments = computed<DistributionSegment[]>(() => {
   const dist = stats.value?.status_distribution;
@@ -192,24 +175,6 @@ const filteredStudents = computed<StudentAssignmentStatRowDTO[]>(() => {
   return matched;
 });
 
-const previewCases = computed<CaseExecutionResult[]>(() => {
-  const raw = (activeReport.value?.tool_evidence as Record<string, unknown> | undefined)?.[
-    "tests"
-  ];
-  if (
-    raw &&
-    typeof raw === "object" &&
-    Array.isArray((raw as SandboxRunResult).case_results)
-  ) {
-    return (raw as SandboxRunResult).case_results;
-  }
-  return [];
-});
-
-const safeReportSummaryHtml = computed<string>(() =>
-  renderSafeMarkdown(activeReport.value?.summary_markdown ?? "")
-);
-
 async function fetchStats(): Promise<void> {
   if (!assignmentId.value) return;
   loading.value = true;
@@ -217,8 +182,7 @@ async function fetchStats(): Promise<void> {
   try {
     stats.value = await getTeacherAssignmentStatsApi(assignmentId.value);
   } catch (err: unknown) {
-    errorMsg.value =
-      err instanceof ApiHttpError ? err.detail : "加载单题学情统计数据失败，请稍后再试";
+    errorMsg.value = getApiErrorMessage(err, "加载单题学情统计数据失败，请稍后再试");
   } finally {
     loading.value = false;
   }
@@ -307,90 +271,14 @@ function exportCsv(): void {
     );
   }
 
-  const blob = new Blob([`\uFEFF${lines.join("\r\n")}`], {
-    type: "text/csv;charset=utf-8;",
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${stats.value.title}_学情成绩明细.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadCsvFile(`\uFEFF${lines.join("\r\n")}`, `${stats.value.title}_学情成绩明细.csv`);
   ElMessage.success("成绩明细 CSV 已导出");
 }
 
-function disposePreviewEditor(): void {
-  previewSeq += 1;
-  if (previewEditorBridge) {
-    previewEditorBridge.dispose();
-    previewEditorBridge = null;
-  }
-}
-
-async function openStudentReportDialog(row: StudentAssignmentStatRowDTO): Promise<void> {
+function openStudentReportDialog(row: StudentAssignmentStatRowDTO): void {
   if (!row.latest_submission_id) return;
   selectedStudentRow.value = row;
   reportDialogOpen.value = true;
-  reportLoading.value = true;
-  reportError.value = "";
-  activeReport.value = null;
-  disposePreviewEditor();
-
-  const seq = ++previewSeq;
-  try {
-    const rep = await getTeacherSubmissionReportApi(row.latest_submission_id);
-    if (seq !== previewSeq || !reportDialogOpen.value) return;
-    activeReport.value = rep;
-
-    await nextTick();
-    const host = previewEditorHostRef.value;
-    if (!host || seq !== previewSeq || !reportDialogOpen.value) return;
-
-    const created = await MonacoAnnotationBridge.create(host, {
-      initialCode: rep.source_code,
-      language: rep.language,
-      readOnly: true,
-      theme: "vs-dark",
-      fontSize: 13,
-    });
-    if (isUnmounted || seq !== previewSeq || !reportDialogOpen.value) {
-      created.dispose();
-      return;
-    }
-    if (previewEditorBridge) {
-      previewEditorBridge.dispose();
-    }
-    previewEditorBridge = created;
-    previewEditorBridge.syncAnnotations(rep.annotations);
-  } catch (err: unknown) {
-    if (seq !== previewSeq) return;
-    reportError.value =
-      err instanceof ApiHttpError ? err.detail : "读取该学生的评审报告失败，请重试";
-  } finally {
-    if (seq === previewSeq) {
-      reportLoading.value = false;
-    }
-  }
-}
-
-function handleReportDialogClosed(): void {
-  activeReport.value = null;
-  reportError.value = "";
-  disposePreviewEditor();
-}
-
-function revealPreviewLine(lineNo: number): void {
-  previewEditorBridge?.revealLine(lineNo);
-}
-
-function formatPreviewCaseActual(c: CaseExecutionResult): string {
-  if (!c.is_public && c.actual === HIDDEN_CASE_REDACTED) {
-    return c.error ? c.error : "已按沙箱安全基线脱敏";
-  }
-  if (c.actual !== undefined && c.actual !== null) {
-    return formatJsonValue(c.actual);
-  }
-  return c.error || "—";
 }
 
 watch(assignmentId, (nextId) => {
@@ -403,11 +291,6 @@ watch(assignmentId, (nextId) => {
 
 onMounted(() => {
   void fetchStats();
-});
-
-onBeforeUnmount(() => {
-  isUnmounted = true;
-  disposePreviewEditor();
 });
 </script>
 
@@ -474,10 +357,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="errorMsg" class="err-banner">
-        <span>{{ errorMsg }}</span>
-        <button type="button" class="ec-btn ec-btn-sm" @click="fetchStats">重试</button>
-      </div>
+      <ErrorBanner :message="errorMsg" retry-text="重试" @retry="fetchStats" />
 
       <template v-if="stats">
         <!-- ==================== 1. 四大核心指标卡 ==================== -->
@@ -612,13 +492,13 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- ==================== 4. 全班学生提交明细表格 ==================== -->
-        <div class="filter-bar">
-          <div class="pills">
+        <div class="ec-filter-bar stats-filter-bar">
+          <div class="ec-pills">
             <button
               v-for="pill in filterPills"
               :key="pill.key"
               type="button"
-              class="pill"
+              class="ec-pill"
               :class="{ active: activeFilter === pill.key }"
               @click="activeFilter = pill.key"
             >
@@ -626,19 +506,19 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div class="search-wrap">
-            <AppIcon name="search" :size="14" class="search-ico" />
+          <div class="ec-search-wrap">
+            <AppIcon name="search" :size="14" class="ec-search-ico" />
             <input
               v-model="searchKeyword"
-              class="search-inp"
+              class="ec-search-inp"
               type="text"
               placeholder="搜索学生姓名或学号..."
             />
           </div>
         </div>
 
-        <div class="card-table">
-          <table class="clean-tbl">
+        <div class="ec-table-card">
+          <table class="ec-table stats-tbl">
             <thead>
               <tr>
                 <th>学生姓名 / 学号</th>
@@ -661,7 +541,7 @@ onBeforeUnmount(() => {
 
             <tbody>
               <tr v-if="filteredStudents.length === 0">
-                <td colspan="7" class="empty-td">没有找到符合筛选条件的学生记录</td>
+                <td colspan="7" class="ec-empty-td">没有找到符合筛选条件的学生记录</td>
               </tr>
 
               <tr v-for="row in filteredStudents" :key="row.student_id">
@@ -723,7 +603,7 @@ onBeforeUnmount(() => {
                 </td>
 
                 <td class="action-td">
-                  <div v-if="row.latest_submission_id" class="row-actions">
+                  <div v-if="row.latest_submission_id" class="ec-row-actions">
                     <button
                       v-if="row.latest_status === 'pending_teacher'"
                       type="button"
@@ -768,154 +648,11 @@ onBeforeUnmount(() => {
     />
 
     <!-- 学生提交报告详情查阅弹窗 -->
-    <el-dialog
+    <StudentReportPreviewDialog
       v-model="reportDialogOpen"
-      width="980px"
-      top="5vh"
-      append-to-body
-      @closed="handleReportDialogClosed"
-    >
-      <template #header>
-        <div class="rep-dialog-head">
-          <div class="rep-head-left">
-            <strong>
-              {{ selectedStudentRow?.display_name || "学生提交" }}
-              <span v-if="selectedStudentRow?.student_no" class="stu-no">
-                （{{ selectedStudentRow.student_no }}）
-              </span>
-            </strong>
-            <span v-if="activeReport" class="ec-badge b-gray ec-mono">
-              {{ formatLanguageLabel(activeReport.language) }} · v{{
-                activeReport.version_no
-              }}
-            </span>
-            <span
-              v-if="activeReport"
-              class="ec-badge"
-              :class="getStudentStatusBadge(activeReport.status).badgeClass"
-            >
-              <AppIcon :name="getStudentStatusBadge(activeReport.status).icon" :size="12" />
-              {{ getStudentStatusBadge(activeReport.status).label }}
-            </span>
-          </div>
-
-          <button
-            v-if="
-              selectedStudentRow?.latest_submission_id &&
-              (selectedStudentRow.latest_status === 'pending_teacher' ||
-                selectedStudentRow.latest_status === 'correct' ||
-                selectedStudentRow.latest_status === 'returned')
-            "
-            type="button"
-            class="ec-btn ec-btn-primary ec-btn-sm"
-            @click="
-              reportDialogOpen = false;
-              jumpToReviewQueue(selectedStudentRow ?? undefined);
-            "
-          >
-            {{
-              selectedStudentRow.latest_status === "pending_teacher"
-                ? "前往核验台处理 →"
-                : "核验台定位 →"
-            }}
-          </button>
-        </div>
-      </template>
-
-      <div v-loading="reportLoading" class="rep-dialog-body">
-        <div v-if="reportError" class="err-banner">{{ reportError }}</div>
-
-        <div v-if="activeReport" class="rep-split">
-          <div class="rep-code-box">
-            <div ref="previewEditorHostRef" class="rep-monaco-host"></div>
-          </div>
-
-          <div class="rep-detail-box">
-            <div class="rep-score-banner">
-              <div>
-                <div class="rs-lbl">AI 初审得分 / 终审核定分</div>
-                <div class="rs-sub">
-                  公开 {{ activeReport.public_passed_count }}/{{
-                    activeReport.public_total_count
-                  }}
-                  · 隐藏 {{ activeReport.hidden_passed_count }}/{{
-                    activeReport.hidden_total_count
-                  }}
-                </div>
-              </div>
-              <div class="rs-nums">
-                <span class="ai-n">AI {{ activeReport.ai_score }}</span>
-                <span
-                  v-if="activeReport.teacher_review?.final_score != null"
-                  class="fin-n"
-                >
-                  终审 {{ activeReport.teacher_review.final_score }}
-                </span>
-              </div>
-            </div>
-
-            <div
-              v-if="activeReport.teacher_review"
-              class="rep-teacher-comment"
-            >
-              <strong>教师终审意见：</strong>{{
-                activeReport.teacher_review.teacher_comment || "审核通过"
-              }}
-            </div>
-
-            <div
-              v-if="activeReport.summary_markdown"
-              class="rep-summary ec-markdown-prose"
-              v-html="safeReportSummaryHtml"
-            ></div>
-
-            <div v-if="activeReport.annotations.length > 0" class="rep-ann-list">
-              <div class="mini-sec-title">
-                AI 行级批注（点击定位左侧代码行）
-              </div>
-              <div
-                v-for="ann in activeReport.annotations"
-                :key="ann.annotation_id"
-                class="mini-ann-card"
-                @click="revealPreviewLine(ann.line_start)"
-              >
-                <div class="mac-top">
-                  <strong>第 {{ ann.line_start }} 行 · {{ ann.title }}</strong>
-                  <span class="jump-txt">定位 →</span>
-                </div>
-                <div class="mac-desc">{{ ann.diagnosis }}</div>
-              </div>
-            </div>
-
-            <div v-if="previewCases.length > 0" class="rep-case-list">
-              <div class="mini-sec-title">沙箱全量测试用例结果</div>
-              <div
-                v-for="c in previewCases"
-                :key="c.case_id"
-                class="mini-case-row"
-                :class="{ failed: !c.passed }"
-              >
-                <div class="mcr-top">
-                  <span>
-                    <strong>{{ c.case_id }}</strong>
-                    ({{ c.is_public ? "公开" : "隐藏" }})
-                  </span>
-                  <span class="ec-badge" :class="c.passed ? 'b-green' : 'b-red'">
-                    <AppIcon :name="c.passed ? 'check' : 'x'" :size="12" />
-                    {{ c.passed ? "通过" : "失败" }}
-                  </span>
-                </div>
-                <div class="mcr-io ec-mono">
-                  输入：{{ formatJsonValue(c.input) }} | 期望：{{ formatJsonValue(c.expected) }} | 实际：{{
-                    formatPreviewCaseActual(c)
-                  }}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </el-dialog>
+      :student-row="selectedStudentRow"
+      @jump-queue="jumpToReviewQueue"
+    />
   </div>
 </template>
 
@@ -960,19 +697,6 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.err-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 11px 15px;
-  margin-bottom: 14px;
-  border-radius: 10px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  font-size: 13px;
 }
 
 /* KPI 卡片 */
@@ -1209,134 +933,22 @@ onBeforeUnmount(() => {
   border-radius: 99px;
 }
 
-/* 筛选与表格 */
-.filter-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 13px;
-  flex-wrap: wrap;
+.stats-filter-bar {
+  --ec-search-w: 256px;
 }
 
-.pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: var(--shadow-xs);
-  flex-wrap: wrap;
+.stats-tbl {
+  --ec-tbl-fs: 13.5px;
+  --ec-td-py: 13px;
 }
 
-.pill {
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  padding: 5px 12px;
-  border-radius: 7px;
-  font-size: 12.6px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.pill:hover {
-  background: var(--subtle);
-  color: var(--text);
-}
-
-.pill.active {
-  background: var(--ink-ribbon);
-  color: #fffdf9;
-  font-weight: 600;
-  box-shadow: var(--shadow-xs);
-}
-
-.search-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.search-ico {
-  position: absolute;
-  left: 11px;
-  color: var(--muted);
-  pointer-events: none;
-}
-
-.search-inp {
-  height: 36px;
-  width: 256px;
-  padding: 0 13px 0 33px;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: var(--surface);
-  font-size: 13px;
-  color: var(--text);
-  box-shadow: var(--shadow-xs);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.search-inp:focus {
-  outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
-}
-
-.card-table {
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow-x: auto;
-  box-shadow: var(--shadow-card);
-}
-
-.clean-tbl {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13.5px;
-}
-
-.clean-tbl th {
-  text-align: left;
-  padding: 12px 16px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--subtle-2);
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.clean-tbl th.sortable {
+.stats-tbl th.sortable {
   cursor: pointer;
   user-select: none;
 }
 
-.clean-tbl th.sortable:hover {
+.stats-tbl th.sortable:hover {
   color: var(--primary);
-}
-
-.clean-tbl td {
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-
-.clean-tbl tr:last-child td {
-  border-bottom: none;
-}
-
-.clean-tbl tbody tr {
-  transition: background-color 0.12s ease;
-}
-
-.clean-tbl tbody tr:hover {
-  background: #f8f4fc;
 }
 
 .stu-no {
@@ -1393,202 +1005,12 @@ onBeforeUnmount(() => {
   text-align: right;
 }
 
-.row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.empty-td {
-  text-align: center;
-  padding: 44px 16px !important;
-  color: var(--muted);
-}
-
-/* 报告查阅弹窗 */
-.rep-dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-right: 26px;
-  flex-wrap: wrap;
-}
-
-.rep-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.rep-dialog-body {
-  min-height: 440px;
-}
-
-.rep-split {
-  display: grid;
-  grid-template-columns: 1.25fr 1fr;
-  gap: 14px;
-  height: 64vh;
-  min-height: 420px;
-}
-
-.rep-code-box {
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid var(--ed-border);
-  background: var(--ed-bg);
-}
-
-.rep-monaco-host {
-  width: 100%;
-  height: 100%;
-}
-
-.rep-detail-box {
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  padding-right: 4px;
-}
-
-.rep-score-banner {
-  background: linear-gradient(135deg, var(--subtle-2) 0%, var(--primary-soft) 100%);
-  border: 1px solid var(--primary-border);
-  border-radius: 10px;
-  padding: 11px 13px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.rs-lbl {
-  font-size: 12.8px;
-  font-weight: 700;
-}
-
-.rs-sub {
-  font-size: 11.8px;
-  color: var(--muted);
-}
-
-.rs-nums {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-weight: 700;
-}
-
-.ai-n {
-  color: var(--primary);
-}
-
-.fin-n {
-  color: var(--green-text);
-}
-
-.rep-teacher-comment {
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
-  border-radius: 9px;
-  padding: 10px 12px;
-  font-size: 12.6px;
-  color: #78350f;
-}
-
-.rep-summary {
-  background: #fafbfd;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 11px 13px;
-  font-size: 12.8px;
-}
-
-.mini-sec-title {
-  font-size: 12.2px;
-  font-weight: 700;
-  color: var(--muted);
-  margin-bottom: 4px;
-}
-
-.rep-ann-list,
-.rep-case-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.mini-ann-card {
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--primary);
-  border-radius: 8px;
-  padding: 9px 11px;
-  font-size: 12.4px;
-  cursor: pointer;
-  transition: background-color 0.14s, border-color 0.14s;
-}
-
-.mini-ann-card:hover {
-  background: var(--primary-soft);
-  border-color: var(--primary);
-}
-
-.mac-top {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 3px;
-}
-
-.jump-txt {
-  color: var(--primary);
-  font-size: 11.6px;
-  font-weight: 600;
-}
-
-.mac-desc {
-  color: var(--text-2);
-}
-
-.mini-case-row {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 11px;
-  font-size: 12.2px;
-}
-
-.mini-case-row.failed {
-  border-color: var(--red-border);
-  background: #fffbfb;
-}
-
-.mcr-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 3px;
-}
-
-.mcr-io {
-  font-size: 11.6px;
-  color: var(--text-2);
-  word-break: break-all;
-}
-
 @media (max-width: 980px) {
   .kpi-row {
     grid-template-columns: 1fr 1fr;
   }
   .ft-grid {
     grid-template-columns: 1fr;
-  }
-  .rep-split {
-    grid-template-columns: 1fr;
-    height: auto;
-  }
-  .rep-code-box {
-    height: 300px;
   }
 }
 </style>

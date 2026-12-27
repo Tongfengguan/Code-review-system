@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
 import { getTeacherReviewQueueApi } from "@/api/endpoints";
 import { useAuthStore } from "@/stores/auth";
+import { useLogout } from "@/composables/useLogout";
 import StudentImportDialog from "@/components/teacher/StudentImportDialog.vue";
 
 const props = withDefaults(
@@ -18,6 +18,7 @@ const props = withDefaults(
 
 const router = useRouter();
 const authStore = useAuthStore();
+const { handleLogout } = useLogout("已安全退出教师工作台");
 const fetchedPendingCount = ref<number | null>(null);
 const importDialogOpen = ref<boolean>(false);
 
@@ -47,12 +48,6 @@ async function loadPendingBadgeCount(): Promise<void> {
 function goTab(tab: "queue" | "assignments"): void {
   const target = tab === "queue" ? "/teacher/queue" : "/teacher/assignments";
   void router.push(target);
-}
-
-async function handleLogout(): Promise<void> {
-  authStore.clearSession();
-  ElMessage.success("已安全退出教师工作台");
-  await router.replace("/login");
 }
 
 onMounted(() => {

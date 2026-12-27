@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
 import type {
   AssignmentLanguage,
   PublicProblemItemDTO,
@@ -10,9 +9,15 @@ import type {
   PublicProblemStatusFilter,
 } from "@/types/api";
 import { listPublicProblemsApi } from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
+import { useLogout } from "@/composables/useLogout";
+import { useDebouncedWatch } from "@/composables/useDebouncedWatch";
+import { getApiErrorMessage } from "@/utils/browser";
 import AppIcon from "@/components/AppIcon.vue";
+import AppTopbarShell, { type StudentNavKey } from "@/components/common/AppTopbarShell.vue";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
+import SimplePagerBar from "@/components/common/SimplePagerBar.vue";
+import StatusGlyph from "@/components/common/StatusGlyph.vue";
 import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
 import {
   formatEntryModeHint,
@@ -26,6 +31,7 @@ type SortKey = PublicProblemSortBy;
 
 const router = useRouter();
 const authStore = useAuthStore();
+const { handleLogout } = useLogout();
 
 const loading = ref<boolean>(false);
 const errorMsg = ref<string>("");
@@ -38,7 +44,6 @@ const statusFilter = ref<StatusFilterKey>("all");
 const sortBy = ref<SortKey>("default");
 const page = ref<number>(1);
 const PAGE_SIZE = 15;
-let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 // 排行榜抽屉
 const leaderboardOpen = ref<boolean>(false);
@@ -58,10 +63,6 @@ const unsubmittedCount = computed<number>(() => problemResp.value?.unsubmitted_c
 const pythonCount = computed<number>(() => problemResp.value?.python_count ?? 0);
 const clikeCount = computed<number>(() => problemResp.value?.clike_count ?? 0);
 const filteredTotal = computed<number>(() => problemResp.value?.total ?? 0);
-
-const totalPages = computed<number>(() =>
-  Math.max(1, Math.ceil(filteredTotal.value / PAGE_SIZE))
-);
 
 const pagedProblems = computed<PublicProblemItemDTO[]>(
   () => problemResp.value?.items ?? []
@@ -84,10 +85,7 @@ async function fetchProblems(): Promise<void> {
       page_size: PAGE_SIZE,
     });
   } catch (err: unknown) {
-    errorMsg.value =
-      err instanceof ApiHttpError
-        ? err.detail
-        : "加载公开题目列表失败，请检查网络连接后重试";
+    errorMsg.value = getApiErrorMessage(err, "加载公开题目列表失败，请检查网络连接后重试");
   } finally {
     loading.value = false;
   }
@@ -98,14 +96,9 @@ watch([languageFilter, statusFilter, sortBy], () => {
   void fetchProblems();
 });
 
-watch(searchKeyword, () => {
-  if (searchDebounceTimer) {
-    clearTimeout(searchDebounceTimer);
-  }
-  searchDebounceTimer = setTimeout(() => {
-    page.value = 1;
-    void fetchProblems();
-  }, 220);
+useDebouncedWatch(searchKeyword, () => {
+  page.value = 1;
+  void fetchProblems();
 });
 
 watch(page, () => {
@@ -141,18 +134,12 @@ function openLeaderboard(item: PublicProblemItemDTO): void {
   leaderboardOpen.value = true;
 }
 
-function goHome(): void {
-  void router.push(authStore.getHomePathForRole());
-}
-
-function goProfile(): void {
-  void router.push({ path: "/profile", query: { tab: "info" } });
-}
-
-async function handleLogout(): Promise<void> {
-  authStore.clearSession();
-  ElMessage.success("已安全退出登录");
-  await router.replace("/login");
+function handleTopNav(nav: StudentNavKey): void {
+  if (nav === "assignments") {
+    void router.push(authStore.getHomePathForRole());
+  } else if (nav === "profile") {
+    void router.push({ path: "/profile", query: { tab: "info" } });
+  }
 }
 
 onMounted(() => {
@@ -162,66 +149,24 @@ onMounted(() => {
 
 <template>
   <div class="problems-page">
-    <!-- 顶栏导航 -->
-    <header class="prob-topbar">
-      <div class="prob-topbar-inner">
-        <div class="tb-left">
-          <button type="button" class="brand-btn" @click="goHome">
-            <span class="logo">&lt;/&gt;</span>
-            <span class="brand-name">EduCode</span>
-          </button>
-
-          <nav class="main-nav" aria-label="主导航">
-            <button type="button" class="nav-item" @click="goHome">
-              <AppIcon name="book-open" :size="14" />
-              <span>{{ isTeacher ? "教师工作台" : "作业大厅" }}</span>
-            </button>
-            <button type="button" class="nav-item active">
-              <AppIcon name="file-code" :size="14" />
-              <span>公开题库</span>
-            </button>
-            <button
-              v-if="!isTeacher"
-              type="button"
-              class="nav-item"
-              @click="goProfile"
-            >
-              <AppIcon name="user" :size="14" />
-              <span>个人中心</span>
-            </button>
-          </nav>
-        </div>
-
-        <div class="tb-right">
-          <button
-            v-if="authStore.user && !isTeacher"
-            type="button"
-            class="user-pill-btn"
-            @click="goProfile"
-          >
-            {{ authStore.user.display_name }}
-          </button>
-          <span v-else-if="authStore.user" class="user-pill">
-            {{ authStore.user.display_name }}
-          </span>
-          <button
-            type="button"
-            class="ec-btn ec-btn-ghost ec-btn-sm"
-            @click="fetchProblems"
-          >
-            <AppIcon name="refresh" :size="13" />
-            刷新
-          </button>
-          <button
-            type="button"
-            class="ec-btn ec-btn-ghost ec-btn-sm"
-            @click="handleLogout"
-          >
-            退出
-          </button>
-        </div>
-      </div>
-    </header>
+    <AppTopbarShell
+      active-nav="problems"
+      :is-teacher="isTeacher"
+      :assignments-label="isTeacher ? '教师工作台' : '作业大厅'"
+      brand-clickable
+      :display-name="authStore.user?.display_name"
+      @brand-click="handleTopNav('assignments')"
+      @navigate="handleTopNav"
+      @profile-click="handleTopNav('profile')"
+      @logout="handleLogout"
+    >
+      <template #right-actions>
+        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchProblems">
+          <AppIcon name="refresh" :size="13" />
+          刷新
+        </button>
+      </template>
+    </AppTopbarShell>
 
     <main v-loading="loading" class="prob-main">
       <!-- 顶部简洁标题与筛选工具栏 -->
@@ -303,17 +248,12 @@ onMounted(() => {
         </div>
       </section>
 
-      <div v-if="errorMsg" class="err-banner">
-        <span>{{ errorMsg }}</span>
-        <button type="button" class="ec-btn ec-btn-sm" @click="fetchProblems">
-          重试
-        </button>
-      </div>
+      <ErrorBanner :message="errorMsg" retry-text="重试" @retry="fetchProblems" />
 
       <!-- 公开题目表格 -->
-      <section class="panel-card">
+      <section class="ec-table-card">
         <div class="table-wrap">
-          <table class="data-table">
+          <table class="ec-table prob-data-table">
             <thead>
               <tr>
                 <th v-if="!isTeacher" style="width: 56px; text-align: center">状态</th>
@@ -328,7 +268,7 @@ onMounted(() => {
             </thead>
             <tbody>
               <tr v-if="pagedProblems.length === 0">
-                <td :colspan="isTeacher ? 7 : 8" class="empty-cell">
+                <td :colspan="isTeacher ? 7 : 8" class="ec-empty-td">
                   没有找到符合筛选条件的公开题目
                 </td>
               </tr>
@@ -341,23 +281,7 @@ onMounted(() => {
                 @click="openProblem(item)"
               >
                 <td v-if="!isTeacher" style="text-align: center">
-                  <span
-                    v-if="item.my_latest_status === 'correct'"
-                    class="status-ico is-pass"
-                    title="已通过教师终审"
-                  >
-                    <AppIcon name="check" :size="15" :stroke-width="2.5" />
-                  </span>
-                  <span
-                    v-else-if="item.my_latest_status !== 'unsubmitted'"
-                    class="status-ico is-unpass"
-                    :title="getStudentStatusBadge(item.my_latest_status).label"
-                  >
-                    <AppIcon name="minus" :size="15" :stroke-width="2.5" />
-                  </span>
-                  <span v-else class="status-ico is-none" title="未提交">
-                    <AppIcon name="circle" :size="13" />
-                  </span>
+                  <StatusGlyph :status="item.my_latest_status" />
                 </td>
 
                 <td class="ec-mono muted-cell">
@@ -421,7 +345,7 @@ onMounted(() => {
                 </td>
 
                 <td style="text-align: right" @click.stop>
-                  <div v-if="!isTeacher || isOwnAssignment(item)" class="row-actions">
+                  <div v-if="!isTeacher || isOwnAssignment(item)" class="ec-row-actions">
                     <button
                       type="button"
                       class="ec-btn ec-btn-ghost ec-btn-sm"
@@ -440,7 +364,7 @@ onMounted(() => {
                       {{ isTeacher ? "学情" : "去作答" }}
                     </button>
                   </div>
-                  <div v-else class="row-actions">
+                  <div v-else class="ec-row-actions">
                     <el-tooltip
                       content="仅题目创建教师可查看学情与榜单"
                       placement="top"
@@ -456,32 +380,12 @@ onMounted(() => {
           </table>
         </div>
 
-        <!-- 分页条 -->
-        <div v-if="filteredTotal > PAGE_SIZE" class="pager-bar">
-          <span class="pager-info">
-            共 {{ filteredTotal }} 道公开题目 · 第 {{ page }} / {{ totalPages }} 页
-          </span>
-          <div class="pager-btns">
-            <button
-              type="button"
-              class="ec-btn ec-btn-sm"
-              :disabled="page <= 1"
-              @click="page -= 1"
-            >
-              <AppIcon name="chevron-left" :size="13" />
-              上一页
-            </button>
-            <button
-              type="button"
-              class="ec-btn ec-btn-sm"
-              :disabled="page >= totalPages"
-              @click="page += 1"
-            >
-              下一页
-              <AppIcon name="chevron-right" :size="13" />
-            </button>
-          </div>
-        </div>
+        <SimplePagerBar
+          v-model:page="page"
+          :page-size="PAGE_SIZE"
+          :total="filteredTotal"
+          unit-label="道公开题目"
+        />
       </section>
     </main>
 
@@ -499,128 +403,6 @@ onMounted(() => {
   background: transparent;
   display: flex;
   flex-direction: column;
-}
-
-/* ==================== 顶栏导航 ==================== */
-.prob-topbar {
-  height: 56px;
-  background: var(--topbar-bg);
-  backdrop-filter: saturate(180%) blur(12px);
-  border-bottom: 1.5px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 30;
-}
-
-.prob-topbar-inner {
-  max-width: 1180px;
-  height: 100%;
-  margin: 0 auto;
-  padding: 0 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.tb-left {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  min-width: 0;
-}
-
-.brand-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  border: none;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  color: var(--text);
-}
-
-.logo {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #433e4e 0%, #2e2c34 100%);
-  color: #fffdf9;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 8px rgba(46, 44, 52, 0.24);
-}
-
-.brand-name {
-  font-size: 15.5px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-}
-
-.main-nav {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.nav-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13.4px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.nav-item:hover {
-  background: var(--subtle);
-  color: var(--text);
-}
-
-.nav-item.active {
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.tb-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.user-pill,
-.user-pill-btn {
-  font-size: 12.8px;
-  font-weight: 600;
-  color: var(--text);
-  padding: 5px 11px;
-  border-radius: 999px;
-}
-
-.user-pill-btn {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  cursor: pointer;
-  transition: background-color 0.14s, border-color 0.14s, box-shadow 0.14s;
-}
-
-.user-pill-btn:hover {
-  background: #f8fafc;
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-xs);
 }
 
 /* ==================== 主体内容 ==================== */
@@ -784,58 +566,26 @@ onMounted(() => {
   font-weight: 700;
 }
 
-.err-banner {
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 13px;
-}
-
-/* 题目表格 */
-.panel-card {
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  box-shadow: var(--shadow-card);
-}
-
 .table-wrap {
   width: 100%;
   overflow-x: auto;
 }
 
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
+.prob-data-table {
+  --ec-td-py: 13px;
+  --ec-td-px: 15px;
+  --ec-th-py: 13px;
+  --ec-th-px: 15px;
+  --ec-tbl-fs: 13.3px;
 }
 
-.data-table th,
-.data-table td {
-  padding: 13px 15px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 13.3px;
-  text-align: left;
+.prob-data-table th,
+.prob-data-table td {
   white-space: nowrap;
-}
-
-.data-table th {
-  background: var(--subtle-2);
-  color: var(--muted);
-  font-weight: 600;
-  font-size: 12px;
-  border-bottom: 1px solid var(--border);
 }
 
 .prob-row {
   cursor: pointer;
-  transition: background-color 0.12s ease;
 }
 
 .prob-row.is-readonly-row {
@@ -852,47 +602,8 @@ onMounted(() => {
   color: var(--muted);
 }
 
-.prob-row:hover {
-  background: #f8f4fc;
-}
-
-.data-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.empty-cell {
-  text-align: center !important;
-  padding: 46px 16px !important;
-  color: var(--muted);
-}
-
 .muted-cell {
   color: var(--muted);
-}
-
-.status-ico {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-}
-
-.status-ico.is-pass {
-  color: #059669;
-  background: #ecfdf5;
-  border: 1px solid rgba(16, 185, 129, 0.22);
-}
-
-.status-ico.is-unpass {
-  color: #d97706;
-  background: #fffbeb;
-  border: 1px solid rgba(245, 158, 11, 0.25);
-}
-
-.status-ico.is-none {
-  color: #94a3b8;
 }
 
 .prob-title-cell {
@@ -976,51 +687,7 @@ onMounted(() => {
   margin-top: 2px;
 }
 
-.dl-sub.urgent {
-  color: var(--amber-text);
-  font-weight: 600;
-}
-
-.dl-sub.expired {
-  color: var(--red-text);
-}
-
-.row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.pager-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--subtle-2);
-}
-
-.pager-info {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.pager-btns {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 @media (max-width: 768px) {
-  .prob-topbar {
-    height: auto;
-    padding: 8px 0;
-  }
-
-  .prob-topbar-inner {
-    flex-wrap: wrap;
-  }
-
   .match-count-tag {
     margin-left: 0;
   }

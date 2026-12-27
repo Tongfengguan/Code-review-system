@@ -153,14 +153,13 @@ interface RequestOptions {
   path: string;
   query?: QueryParams;
   body?: unknown;
+  formData?: FormData;
   signal?: AbortSignal;
 }
 
 async function requestJson<TResponse>(options: RequestOptions): Promise<TResponse> {
   const url = buildUrl(options.path, options.query);
-  const headers = new Headers({
-    Accept: "application/json",
-  });
+  const headers = new Headers({ Accept: "application/json" });
 
   const token = getActiveAccessToken();
   if (token) {
@@ -168,7 +167,9 @@ async function requestJson<TResponse>(options: RequestOptions): Promise<TRespons
   }
 
   let bodyInit: BodyInit | undefined;
-  if (options.body !== undefined) {
+  if (options.formData !== undefined) {
+    bodyInit = options.formData;
+  } else if (options.body !== undefined) {
     headers.set("Content-Type", "application/json");
     bodyInit = JSON.stringify(options.body);
   }
@@ -193,8 +194,7 @@ async function requestJson<TResponse>(options: RequestOptions): Promise<TRespons
     return undefined as TResponse;
   }
 
-  const data: unknown = await response.json();
-  return data as TResponse;
+  return (await response.json()) as TResponse;
 }
 
 export function httpGet<TResponse>(
@@ -228,35 +228,10 @@ export function httpDelete<TResponse = void>(
   return requestJson<TResponse>({ method: "DELETE", path, signal });
 }
 
-export async function httpPostFormData<TResponse>(
+export function httpPostFormData<TResponse>(
   path: string,
   formData: FormData,
   signal?: AbortSignal
 ): Promise<TResponse> {
-  const headers = new Headers({
-    Accept: "application/json",
-  });
-  const token = getActiveAccessToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-
-  const response = await fetch(path, {
-    method: "POST",
-    headers,
-    body: formData,
-    signal,
-  });
-
-  if (!response.ok) {
-    const rawText = await response.text();
-    const { detail, code } = extractFastApiError(rawText, response.status);
-    if (response.status === 401 && !path.endsWith("/auth/login")) {
-      notifyUnauthorized();
-    }
-    throw new ApiHttpError(response.status, detail, code);
-  }
-
-  const data: unknown = await response.json();
-  return data as TResponse;
+  return requestJson<TResponse>({ method: "POST", path, formData, signal });
 }

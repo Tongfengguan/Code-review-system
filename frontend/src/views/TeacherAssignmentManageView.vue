@@ -3,10 +3,11 @@ import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import type { AssignmentListItemResponse } from "@/types/api";
 import { listAssignmentsApi } from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
+import { getApiErrorMessage } from "@/utils/browser";
 import AssignmentFormDrawer from "@/components/teacher/AssignmentFormDrawer.vue";
 import SolutionForumDrawer from "@/components/SolutionForumDrawer.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
 import AppIcon from "@/components/AppIcon.vue";
 import {
   formatEntryModeHint,
@@ -81,8 +82,7 @@ async function fetchAssignments(): Promise<void> {
   try {
     assignments.value = await listAssignmentsApi();
   } catch (err: unknown) {
-    errorMsg.value =
-      err instanceof ApiHttpError ? err.detail : "加载教师作业列表失败，请检查后端连接";
+    errorMsg.value = getApiErrorMessage(err, "加载教师作业列表失败，请检查后端连接");
   } finally {
     loading.value = false;
   }
@@ -152,13 +152,13 @@ onMounted(() => {
         </button>
       </div>
 
-      <div class="toolbar-row">
-        <div class="pills">
+      <div class="ec-filter-bar">
+        <div class="ec-pills">
           <button
             v-for="tab in filterTabs"
             :key="tab.key"
             type="button"
-            class="pill"
+            class="ec-pill"
             :class="{ active: activeFilter === tab.key }"
             @click="activeFilter = tab.key"
           >
@@ -166,26 +166,21 @@ onMounted(() => {
           </button>
         </div>
 
-        <div class="search-wrap">
-          <AppIcon name="search" :size="14" class="search-ico" />
+        <div class="ec-search-wrap">
+          <AppIcon name="search" :size="14" class="ec-search-ico" />
           <input
             v-model="searchKeyword"
-            class="search-inp"
+            class="ec-search-inp"
             type="text"
             placeholder="搜索题目名称或语言 (Python / C / C++)..."
           />
         </div>
       </div>
 
-      <div v-if="errorMsg" class="err-banner">
-        <span>{{ errorMsg }}</span>
-        <button type="button" class="ec-btn ec-btn-sm" @click="fetchAssignments">
-          重新加载
-        </button>
-      </div>
+      <ErrorBanner :message="errorMsg" retry-text="重新加载" @retry="fetchAssignments" />
 
-      <div v-loading="loading" class="card-table">
-        <table class="clean-tbl">
+      <div v-loading="loading" class="ec-table-card">
+        <table class="ec-table">
           <thead>
             <tr>
               <th>题目名称与评测规格</th>
@@ -201,7 +196,7 @@ onMounted(() => {
 
           <tbody>
             <tr v-if="!loading && filteredAssignments.length === 0">
-              <td colspan="8" class="empty-td">
+              <td colspan="8" class="ec-empty-td">
                 暂无符合当前筛选条件的课程作业，点击右上角「+ 新建课程作业」开始发题
               </td>
             </tr>
@@ -277,7 +272,7 @@ onMounted(() => {
               </td>
 
               <td class="action-td">
-                <div class="row-actions">
+                <div class="ec-row-actions">
                   <button
                     type="button"
                     class="ec-btn ec-btn-sm"
@@ -372,139 +367,6 @@ onMounted(() => {
   border-radius: 9px;
 }
 
-.toolbar-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-}
-
-.pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: var(--shadow-xs);
-  flex-wrap: wrap;
-}
-
-.pill {
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  padding: 5px 12px;
-  border-radius: 7px;
-  font-size: 12.8px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.pill:hover {
-  background: var(--subtle);
-  color: var(--text);
-}
-
-.pill.active {
-  background: var(--ink-ribbon);
-  color: #fffdf9;
-  font-weight: 600;
-  box-shadow: var(--shadow-xs);
-}
-
-.search-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.search-ico {
-  position: absolute;
-  left: 11px;
-  color: var(--muted);
-  pointer-events: none;
-}
-
-.search-inp {
-  height: 36px;
-  width: 280px;
-  padding: 0 13px 0 33px;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: var(--surface);
-  font-size: 13px;
-  color: var(--text);
-  box-shadow: var(--shadow-xs);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.search-inp:focus {
-  outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
-}
-
-.err-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 11px 15px;
-  margin-bottom: 14px;
-  border-radius: 10px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  font-size: 13px;
-}
-
-.card-table {
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow-x: auto;
-  box-shadow: var(--shadow-card);
-}
-
-.clean-tbl {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13.6px;
-}
-
-.clean-tbl th {
-  text-align: left;
-  padding: 12px 16px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  background: var(--subtle-2);
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.clean-tbl td {
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-
-.clean-tbl tr:last-child td {
-  border-bottom: none;
-}
-
-.clean-tbl tbody tr {
-  transition: background-color 0.12s ease;
-}
-
-.clean-tbl tbody tr:hover {
-  background: #f8f4fc;
-}
-
 .tlink {
   font-weight: 600;
   font-size: 14.2px;
@@ -572,17 +434,5 @@ onMounted(() => {
 
 .action-td {
   text-align: right;
-}
-
-.row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.empty-td {
-  text-align: center;
-  padding: 48px 16px !important;
-  color: var(--muted);
 }
 </style>

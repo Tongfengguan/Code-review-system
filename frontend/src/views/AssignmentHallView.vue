@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
 import type { AssignmentListItemResponse } from "@/types/api";
 import { listAssignmentsApi } from "@/api/endpoints";
-import { ApiHttpError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
+import { useLogout } from "@/composables/useLogout";
+import { getApiErrorMessage } from "@/utils/browser";
+import AppTopbarShell, { type StudentNavKey } from "@/components/common/AppTopbarShell.vue";
+import ErrorBanner from "@/components/common/ErrorBanner.vue";
 import LeaderboardDrawer from "@/components/LeaderboardDrawer.vue";
 import AppIcon from "@/components/AppIcon.vue";
 import mascotPassImg from "@/assets/mascot/mascot-pass.png";
@@ -21,6 +23,7 @@ type HallFilterKey = "all" | "todo" | "pending" | "passed";
 
 const router = useRouter();
 const authStore = useAuthStore();
+const { handleLogout } = useLogout();
 
 const loading = ref<boolean>(false);
 const errorMsg = ref<string>("");
@@ -105,8 +108,7 @@ async function fetchAssignments(): Promise<void> {
   try {
     assignments.value = await listAssignmentsApi();
   } catch (err: unknown) {
-    errorMsg.value =
-      err instanceof ApiHttpError ? err.detail : "加载课程作业列表失败，请检查网络连接";
+    errorMsg.value = getApiErrorMessage(err, "加载课程作业列表失败，请检查网络连接");
   } finally {
     loading.value = false;
   }
@@ -116,24 +118,18 @@ function goWorkbench(assignmentId: string): void {
   void router.push(`/workbench/${encodeURIComponent(assignmentId)}`);
 }
 
-function goProfile(tab: "info" | "class" | "problems" | "submissions" = "info"): void {
-  void router.push({ path: "/profile", query: { tab } });
-}
-
-function goPublicProblems(): void {
-  void router.push("/problems");
+function handleTopNav(nav: StudentNavKey): void {
+  if (nav === "problems") {
+    void router.push("/problems");
+  } else if (nav === "profile") {
+    void router.push({ path: "/profile", query: { tab: "info" } });
+  }
 }
 
 function openLeaderboard(item: AssignmentListItemResponse): void {
   leaderboardAssignmentId.value = item.id;
   leaderboardAssignmentTitle.value = item.title;
   leaderboardOpen.value = true;
-}
-
-async function handleLogout(): Promise<void> {
-  authStore.clearSession();
-  ElMessage.success("已安全退出登录");
-  await router.replace("/login");
 }
 
 onMounted(() => {
@@ -143,55 +139,22 @@ onMounted(() => {
 
 <template>
   <div class="hall-page">
-    <header class="hall-topbar">
-      <div class="hall-topbar-inner">
-        <div class="tb-left">
-          <div class="brand">
-            <div class="logo">&lt;/&gt;</div>
-            <span>EduCode</span>
-            <span class="course-tag">数据结构与程序设计实践</span>
-          </div>
-
-          <nav class="main-nav" aria-label="学生端主导航">
-            <button type="button" class="nav-item active">
-              <AppIcon name="book-open" :size="14" />
-              <span>课程作业</span>
-            </button>
-            <button type="button" class="nav-item" @click="goPublicProblems">
-              <AppIcon name="file-code" :size="14" />
-              <span>公开题库</span>
-            </button>
-            <button type="button" class="nav-item" @click="goProfile('info')">
-              <AppIcon name="user" :size="14" />
-              <span>个人中心</span>
-            </button>
-          </nav>
-        </div>
-
-        <div class="top-right">
-          <button
-            v-if="authStore.user"
-            type="button"
-            class="user-chip user-chip-btn"
-            title="进入个人中心"
-            @click="goProfile('info')"
-          >
-            <span class="user-avatar-dot">{{ (authStore.user.display_name || "U").slice(0, 1) }}</span>
-            <span>{{ authStore.user.display_name }}</span>
-            <span v-if="authStore.user.student_no || authStore.user.username" class="user-no">
-              {{ authStore.user.student_no || authStore.user.username }}
-            </span>
-          </button>
-          <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchAssignments">
-            <AppIcon name="refresh" :size="13" />
-            刷新
-          </button>
-          <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="handleLogout">
-            退出
-          </button>
-        </div>
-      </div>
-    </header>
+    <AppTopbarShell
+      active-nav="assignments"
+      course-tag="数据结构与程序设计实践"
+      :display-name="authStore.user?.display_name"
+      :identity-no="authStore.user?.student_no || authStore.user?.username"
+      @navigate="handleTopNav"
+      @profile-click="handleTopNav('profile')"
+      @logout="handleLogout"
+    >
+      <template #right-actions>
+        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchAssignments">
+          <AppIcon name="refresh" :size="13" />
+          刷新
+        </button>
+      </template>
+    </AppTopbarShell>
 
     <main class="hall-main">
       <div class="hall-header">
@@ -219,13 +182,13 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="hall-toolbar">
-        <div class="filter-pills">
+      <div class="ec-filter-bar">
+        <div class="ec-pills">
           <button
             v-for="tab in filterTabs"
             :key="tab.key"
             type="button"
-            class="fpill"
+            class="ec-pill"
             :class="{ active: activeFilter === tab.key }"
             @click="activeFilter = tab.key"
           >
@@ -233,24 +196,21 @@ onMounted(() => {
           </button>
         </div>
 
-        <div class="search-wrap">
-          <AppIcon name="search" :size="14" class="search-ico" />
+        <div class="ec-search-wrap">
+          <AppIcon name="search" :size="14" class="ec-search-ico" />
           <input
             v-model="searchKeyword"
-            class="search-inp"
+            class="ec-search-inp"
             type="text"
             placeholder="搜索题目名称或语言 (Python / C / C++)..."
           />
         </div>
       </div>
 
-      <div v-if="errorMsg" class="hall-error-banner">
-        <span>{{ errorMsg }}</span>
-        <button type="button" class="ec-btn ec-btn-sm" @click="fetchAssignments">重新加载</button>
-      </div>
+      <ErrorBanner :message="errorMsg" retry-text="重新加载" @retry="fetchAssignments" />
 
-      <div v-loading="loading" class="prob-table-card">
-        <table class="prob-table">
+      <div v-loading="loading" class="ec-table-card">
+        <table class="ec-table hall-table">
           <thead>
             <tr>
               <th style="width: 132px">当前状态</th>
@@ -265,7 +225,7 @@ onMounted(() => {
           </thead>
           <tbody>
             <tr v-if="!loading && filteredAssignments.length === 0">
-              <td colspan="8" class="empty-td">没有找到符合当前筛选条件的课程作业</td>
+              <td colspan="8" class="ec-empty-td">没有找到符合当前筛选条件的课程作业</td>
             </tr>
 
             <tr
@@ -347,7 +307,7 @@ onMounted(() => {
               </td>
 
               <td class="action-td" @click.stop>
-                <div class="action-group">
+                <div class="ec-row-actions">
                   <button
                     type="button"
                     class="ec-btn ec-btn-sm"
@@ -387,152 +347,6 @@ onMounted(() => {
 .hall-page {
   min-height: 100vh;
   background: transparent;
-}
-
-.hall-topbar {
-  height: 56px;
-  background: var(--topbar-bg);
-  backdrop-filter: saturate(180%) blur(12px);
-  border-bottom: 1.5px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 30;
-}
-
-.hall-topbar-inner {
-  max-width: 1180px;
-  height: 100%;
-  margin: 0 auto;
-  padding: 0 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.tb-left {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  min-width: 0;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-weight: 700;
-  font-size: 15.5px;
-  color: var(--text);
-  letter-spacing: -0.015em;
-}
-
-.logo {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #433e4e 0%, #2e2c34 100%);
-  color: #fffdf9;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 2px 8px rgba(46, 44, 52, 0.24);
-}
-
-.course-tag {
-  font-weight: 500;
-  color: var(--muted);
-  font-size: 12.6px;
-  padding-left: 10px;
-  border-left: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.main-nav {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.nav-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13.4px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.nav-item:hover {
-  background: var(--subtle);
-  color: var(--text);
-}
-
-.nav-item.active {
-  background: var(--primary-soft);
-  color: var(--primary-hover);
-  font-weight: 600;
-}
-
-.top-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13.2px;
-  color: var(--text-2);
-}
-
-.user-chip {
-  font-weight: 600;
-  color: var(--text);
-}
-
-.user-chip-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px 4px 5px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  cursor: pointer;
-  font-size: 12.8px;
-  transition: background-color 0.14s, border-color 0.14s, box-shadow 0.14s;
-}
-
-.user-chip-btn:hover {
-  background: var(--subtle-2);
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-xs);
-}
-
-.user-avatar-dot {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #6c618a 0%, #8e82ad 100%);
-  color: #ffffff;
-  font-size: 11.5px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.user-no {
-  font-weight: 500;
-  font-family: var(--mono);
-  font-size: 11.8px;
-  color: var(--muted);
 }
 
 .hall-main {
@@ -646,139 +460,8 @@ onMounted(() => {
   transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.hall-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-}
-
-.filter-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  box-shadow: var(--shadow-xs);
-  flex-wrap: wrap;
-}
-
-.fpill {
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  padding: 5px 12px;
-  border-radius: 7.5px;
-  font-size: 12.8px;
-  font-weight: 500;
+.hall-table tbody tr {
   cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.fpill:hover {
-  background: var(--subtle);
-  color: var(--text);
-}
-
-.fpill.active {
-  background: var(--ink-ribbon);
-  color: #fffdf9;
-  font-weight: 600;
-  box-shadow: var(--shadow-xs);
-}
-
-.search-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.search-ico {
-  position: absolute;
-  left: 11px;
-  color: var(--muted);
-  pointer-events: none;
-}
-
-.search-inp {
-  height: 36px;
-  width: 280px;
-  padding: 0 13px 0 33px;
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  background: var(--surface);
-  font-size: 13px;
-  color: var(--text);
-  box-shadow: var(--shadow-xs);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.search-inp:focus {
-  outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
-}
-
-.hall-error-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 11px 15px;
-  margin-bottom: 14px;
-  border-radius: 11px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  color: var(--red-text);
-  font-size: 13px;
-}
-
-.prob-table-card {
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow-x: auto;
-  box-shadow: var(--shadow-card);
-}
-
-.prob-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13.6px;
-}
-
-.prob-table th {
-  text-align: left;
-  padding: 12px 16px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  border-bottom: 1px solid var(--border);
-  background: var(--subtle-2);
-  white-space: nowrap;
-  letter-spacing: 0.01em;
-}
-
-.prob-table td {
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-
-.prob-table tr:last-child td {
-  border-bottom: none;
-}
-
-.prob-table tbody tr {
-  cursor: pointer;
-  transition: background-color 0.12s ease;
-}
-
-.prob-table tbody tr:hover {
-  background: #f8f4fc;
 }
 
 .prob-title {
@@ -789,7 +472,7 @@ onMounted(() => {
   transition: color 0.12s ease;
 }
 
-.prob-table tbody tr:hover .prob-title {
+.hall-table tbody tr:hover .prob-title {
   color: var(--primary-hover);
 }
 
@@ -854,31 +537,5 @@ onMounted(() => {
 
 .action-td {
   text-align: right;
-}
-
-.action-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.empty-td {
-  text-align: center;
-  padding: 48px 16px !important;
-  color: var(--muted);
-  cursor: default;
-}
-
-@media (max-width: 900px) {
-  .course-tag {
-    display: none;
-  }
-  .hall-topbar {
-    height: auto;
-    padding: 8px 0;
-  }
-  .hall-topbar-inner {
-    flex-wrap: wrap;
-  }
 }
 </style>

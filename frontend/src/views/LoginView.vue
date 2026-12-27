@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import type { UserRole } from "@/types/api";
-import { ApiHttpError } from "@/api/http";
+import { getApiErrorMessage } from "@/utils/browser";
 import { useAuthStore } from "@/stores/auth";
 import AppIcon from "@/components/AppIcon.vue";
 import mascotPassImg from "@/assets/mascot/mascot-pass.png";
@@ -85,8 +85,7 @@ async function handleTeacherRegisterSubmit(): Promise<void> {
     ElMessage.success(`教师账号 ${profile.username} 注册成功，欢迎进入教师工作台`);
     await router.replace(authStore.getHomePathForRole(profile.role));
   } catch (err: unknown) {
-    regError.value =
-      err instanceof ApiHttpError ? err.detail : "教师注册失败，请检查网络连接后重试";
+    regError.value = getApiErrorMessage(err, "教师注册失败，请检查网络连接后重试");
   } finally {
     regSubmitting.value = false;
   }
@@ -195,10 +194,10 @@ async function handleLoginSubmit(): Promise<void> {
       await router.replace(authStore.getHomePathForRole(profile.role));
     }
   } catch (err: unknown) {
-    errorMessage.value =
-      err instanceof ApiHttpError
-        ? err.detail
-        : "无法连接后端鉴权服务，请确认后端已启动（127.0.0.1:8000）";
+    errorMessage.value = getApiErrorMessage(
+      err,
+      "无法连接后端鉴权服务，请确认后端已启动（127.0.0.1:8000）"
+    );
   } finally {
     submitting.value = false;
   }
