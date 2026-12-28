@@ -152,6 +152,8 @@ async function fetchAndRenderDiff(): Promise<void> {
       enableSplitViewResizing: true,
       hideUnchangedRegions: { enabled: false },
       automaticLayout: true,
+      wordWrap: "on",
+      diffWordWrap: "on",
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       fontSize: 13,
@@ -200,13 +202,22 @@ watch(
   }
 );
 
+function handleEscapeKey(event: KeyboardEvent): void {
+  if (event.key === "Escape" && dialogVisible.value) {
+    event.stopPropagation();
+    dialogVisible.value = false;
+  }
+}
+
 watch(
   () => props.modelValue,
   (open) => {
     if (open) {
+      window.addEventListener("keydown", handleEscapeKey, true);
       initializeVersionSelection();
       void fetchAndRenderDiff();
     } else {
+      window.removeEventListener("keydown", handleEscapeKey, true);
       handleModalClosed();
     }
   }
@@ -217,6 +228,7 @@ function onVersionSelectorChange(): void {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleEscapeKey, true);
   activeFetchSeq += 1;
   disposeDiffResources();
 });
@@ -227,6 +239,7 @@ onBeforeUnmount(() => {
     v-model="dialogVisible"
     width="min(1120px, 92vw)"
     top="6vh"
+    :close-on-press-escape="true"
     :destroy-on-close="false"
     append-to-body
     @opened="handleModalOpened"

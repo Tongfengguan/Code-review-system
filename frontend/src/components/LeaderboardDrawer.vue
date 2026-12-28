@@ -52,7 +52,7 @@ watch(
 <template>
   <el-drawer
     v-model="visible"
-    size="520px"
+    size="min(560px, 94vw)"
     append-to-body
     :title="assignmentTitle ? `班级排行榜 · ${assignmentTitle}` : '班级脱敏排行榜 (Top 10)'"
   >
@@ -138,8 +138,10 @@ watch(
                   </span>
                 </td>
                 <td>
-                  <strong>{{ row.masked_display_name }}</strong>
-                  <span v-if="row.is_me" class="me-tag">我</span>
+                  <span class="lb-name-cell">
+                    <strong>{{ row.masked_display_name }}</strong>
+                    <span v-if="row.is_me" class="me-tag">我</span>
+                  </span>
                 </td>
                 <td>
                   <code>{{ row.masked_student_no || "—" }}</code>
@@ -225,6 +227,8 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-top: 2px;
 }
 
@@ -251,16 +255,28 @@ watch(
 
 .lb-table-card {
   border-radius: 12px;
-  overflow: hidden;
+  overflow-x: auto;
   box-shadow: var(--shadow-xs);
 }
 
 .lb-table {
-  --ec-tbl-fs: 13.2px;
+  --ec-tbl-fs: 12.8px;
   --ec-th-py: 10px;
-  --ec-th-px: 12px;
+  --ec-th-px: 10px;
   --ec-td-py: 11px;
-  --ec-td-px: 12px;
+  --ec-td-px: 10px;
+}
+
+.lb-table th,
+.lb-table td {
+  white-space: nowrap;
+}
+
+.lb-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .lb-table tr.is-me-row td {
@@ -301,13 +317,13 @@ watch(
 }
 
 .me-tag {
-  margin-left: 5px;
   padding: 1px 6px;
   border-radius: 99px;
   background: var(--primary);
   color: #ffffff;
   font-size: 10.8px;
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .score-cell {

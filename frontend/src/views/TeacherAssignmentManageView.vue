@@ -162,13 +162,13 @@ onMounted(() => {
           </button>
         </div>
 
-        <div class="ec-search-wrap">
+        <div class="ec-search-wrap manage-search-wrap">
           <AppIcon name="search" :size="14" class="ec-search-ico" />
           <input
             v-model="searchKeyword"
             class="ec-search-inp"
             type="text"
-            placeholder="搜索题目名称或语言 (Python / C / C++)..."
+            placeholder="搜索题名或语言 (Python / C / C++)..."
           />
         </div>
       </div>
@@ -176,24 +176,24 @@ onMounted(() => {
       <ErrorBanner :message="errorMsg" retry-text="重新加载" @retry="fetchAssignments" />
 
       <div v-loading="loading" class="ec-table-card">
-        <table class="ec-table">
+        <table class="ec-table manage-table">
           <thead>
             <tr>
               <th>题目名称与评测规格</th>
-              <th style="width: 92px">语言</th>
-              <th style="width: 80px">状态</th>
-              <th style="width: 112px">门槛 / 满分</th>
-              <th style="width: 102px">待终审</th>
-              <th style="width: 112px">通过 / 参与</th>
-              <th style="width: 118px">截止时间</th>
-              <th style="width: 230px; text-align: right">操作</th>
+              <th style="width: 78px">语言</th>
+              <th style="width: 70px">状态</th>
+              <th style="width: 104px">门槛 / 满分</th>
+              <th style="width: 88px">待终审</th>
+              <th style="width: 96px">通过 / 参与</th>
+              <th style="width: 108px">截止时间</th>
+              <th style="width: 244px; text-align: right">操作</th>
             </tr>
           </thead>
 
           <tbody>
             <tr v-if="!loading && filteredAssignments.length === 0">
               <td colspan="8" class="ec-empty-td">
-                暂无符合当前筛选条件的课程作业，点击右上角「+ 新建课程作业」开始发题
+                暂无符合当前筛选条件的公开练习题，点击右上角「+ 新建公开练习题」开始发题
               </td>
             </tr>
 
@@ -329,9 +329,20 @@ onMounted(() => {
 }
 
 .page-wrap {
-  max-width: 1180px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 28px 24px 64px;
+  padding: 24px 20px 64px;
+}
+
+.manage-search-wrap {
+  --ec-search-w: 280px;
+}
+
+.manage-table {
+  --ec-tbl-fs: 13px;
+  --ec-th-px: 10px;
+  --ec-td-px: 10px;
+  --ec-td-py: 12px;
 }
 
 .page-top {

@@ -63,8 +63,11 @@ function removeRubricRow(uid: number): void {
   <div class="step-pane">
     <div class="grid3">
       <div class="fg">
-        <label><span>作业满分 (max_score)</span></label>
+        <label for="step3-max-score"><span>作业满分 (max_score)</span></label>
         <input
+          id="step3-max-score"
+          name="rubric_max_score"
+          autocomplete="off"
           :value="maxScore"
           type="number"
           min="1"
@@ -74,8 +77,11 @@ function removeRubricRow(uid: number): void {
       </div>
 
       <div class="fg">
-        <label><span>AI 初审门槛分</span></label>
+        <label for="step3-ai-pass-threshold"><span>AI 初审门槛分</span></label>
         <input
+          id="step3-ai-pass-threshold"
+          name="rubric_ai_pass_threshold"
+          autocomplete="off"
           :value="aiPassThreshold"
           type="number"
           min="0"
@@ -85,8 +91,10 @@ function removeRubricRow(uid: number): void {
       </div>
 
       <div class="fg">
-        <label><span>防泄题启发策略</span></label>
+        <label for="step3-policy-level"><span>防泄题启发策略</span></label>
         <select
+          id="step3-policy-level"
+          name="rubric_policy_level"
           :value="policyLevel"
           @change="
             emit(

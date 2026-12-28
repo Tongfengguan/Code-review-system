@@ -172,15 +172,15 @@ function handleOpenVersionDiff(): void {
 <template>
   <div class="workspace-split" :class="{ 'ed-theme-light': editorTheme === 'vs' }">
     <!-- ==================== 中栏：只读 Monaco 源码与行级批注区 ==================== -->
-    <section class="col-code">
+    <section class="col-code" :class="{ 'is-empty': !queueItem && !report }">
       <template v-if="!queueItem && !report">
         <div class="code-head empty-head">
           <span>当前未选中任何提交记录</span>
         </div>
         <div class="empty-code-stage">
-          <div class="empty-title">当前筛选下的待核验作业已全部处理完毕</div>
+          <div class="empty-title">当前筛选下的提交记录为空</div>
           <div class="empty-sub">
-            可在左侧切换「已通过 / 已退回」查阅历史归档记录，或前往「作业发布与学情」查看全班统计。
+            可在左侧切换「待终审 / 已通过 / 已退回」查阅记录，或前往「公开题管理」查看全班提交统计。
           </div>
         </div>
       </template>
@@ -539,10 +539,11 @@ function handleOpenVersionDiff(): void {
 <style scoped>
 .workspace-split {
   display: grid;
-  grid-template-columns: 1fr 428px;
+  grid-template-columns: minmax(320px, 1fr) clamp(320px, 31vw, 410px);
   height: 100%;
   min-height: 0;
   background: var(--surface);
+  overflow: hidden;
 }
 
 /* ==================== 中栏：代码阅读器 ==================== */
@@ -553,6 +554,24 @@ function handleOpenVersionDiff(): void {
   min-height: 0;
   background: var(--ed-bg);
   position: relative;
+}
+
+.col-code.is-empty {
+  background: var(--subtle-2);
+}
+
+.col-code.is-empty .empty-head {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.col-code.is-empty .empty-code-stage {
+  color: var(--text-2);
+}
+
+.col-code.is-empty .empty-sub {
+  color: var(--muted);
 }
 
 .empty-head {
@@ -967,13 +986,14 @@ function handleOpenVersionDiff(): void {
   color: var(--red-text);
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 960px) {
   .workspace-split {
     grid-template-columns: 1fr;
     height: auto;
+    overflow: visible;
   }
   .col-code {
-    height: 440px;
+    height: 480px;
   }
 }
 </style>

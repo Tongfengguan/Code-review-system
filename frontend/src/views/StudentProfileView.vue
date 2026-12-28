@@ -282,7 +282,7 @@ onMounted(() => {
                   <th style="width: 120px">班级类型</th>
                   <th>班级名称</th>
                   <th style="width: 140px">创建者</th>
-                  <th style="width: 130px">作业进度</th>
+                  <th style="width: 130px">套题进度</th>
                   <th style="width: 150px">最后更新于</th>
                   <th style="width: 120px; text-align: right">操作</th>
                 </tr>
@@ -299,7 +299,7 @@ onMounted(() => {
                   <td>{{ cls.creator }}</td>
                   <td class="ec-mono">
                     <strong class="teal-num">{{ cls.passed_count }}</strong> /
-                    {{ cls.assignment_count }} 题
+                    {{ cls.assignment_count }} 套
                   </td>
                   <td class="muted-cell">{{ cls.updated_at_text }}</td>
                   <td style="text-align: right">
@@ -359,7 +359,7 @@ onMounted(() => {
 }
 
 .prof-topbar {
-  height: 56px;
+  min-height: 56px;
   background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1.5px solid var(--border);
@@ -370,20 +370,21 @@ onMounted(() => {
 
 .prof-topbar-inner {
   max-width: 1180px;
-  height: 100%;
+  min-height: 56px;
   margin: 0 auto;
-  padding: 0 24px;
+  padding: 6px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
 }
 
 .tb-left {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 14px;
   min-width: 0;
+  flex-shrink: 1;
 }
 
 .brand-btn {
@@ -395,6 +396,8 @@ onMounted(() => {
   padding: 0;
   cursor: pointer;
   color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .logo {
@@ -422,21 +425,30 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 3px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.main-nav::-webkit-scrollbar {
+  display: none;
 }
 
 .nav-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 34px;
-  padding: 0 12px;
+  padding: 0 11px;
   border: none;
   border-radius: 8px;
   background: transparent;
   color: var(--text-2);
-  font-size: 13.4px;
+  font-size: 13.2px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
@@ -455,15 +467,19 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .user-pill {
-  font-size: 12.8px;
+  font-size: 12.6px;
   font-weight: 600;
   color: var(--text);
   padding: 4px 10px;
   border-radius: 999px;
   background: var(--subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .prof-main {
@@ -562,18 +578,43 @@ onMounted(() => {
   text-decoration: underline;
 }
 
-@media (max-width: 768px) {
-  .prof-topbar {
-    height: auto;
-    padding: 8px 0;
+@media (max-width: 1080px) {
+  .prof-topbar-inner {
+    padding: 6px 14px;
+    gap: 8px;
   }
 
+  .tb-left {
+    gap: 8px;
+  }
+
+  .nav-item {
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+
+  .tb-right :deep(.ec-btn-sm) {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 880px) {
   .prof-topbar-inner {
     flex-wrap: wrap;
+    padding: 8px 14px;
   }
 
-  .main-nav {
-    flex-wrap: wrap;
+  .tb-left {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .tb-right {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-subtle);
   }
 }
 </style>

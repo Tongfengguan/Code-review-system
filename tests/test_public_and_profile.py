@@ -320,13 +320,15 @@ async def test_public_problems_and_student_profile_endpoints(
     assert pub_data["attempted_count"] == 1
     assert pub_data["unsubmitted_count"] == 1
     assert len(pub_data["items"]) == 3
+    code_by_title = {item["title"]: item["problem_code"] for item in pub_data["items"]}
+    assert set(code_by_title.values()) == {"P001", "P002", "P003"}
 
     # 教师也能浏览全平台（含其他教师）已发布公开题
     pub_teacher = await client.get("/api/v1/problems/public", headers=t1_headers)
     assert pub_teacher.status_code == 200
     assert pub_teacher.json()["total_public"] == 3
 
-    # 按语言与状态筛选 + 按最新发布排序
+    # 按语言与状态筛选 + 按最新发布排序（题号 Pxxx 保持稳定不漂移）
     pub_filtered = await client.get(
         "/api/v1/problems/public",
         headers=s1_headers,
@@ -335,6 +337,7 @@ async def test_public_problems_and_student_profile_endpoints(
     assert pub_filtered.status_code == 200
     assert pub_filtered.json()["total"] == 1
     assert pub_filtered.json()["items"][0]["title"] == "1. 二分查找定位"
+    assert pub_filtered.json()["items"][0]["problem_code"] == code_by_title["1. 二分查找定位"]
 
     # 验证不设截止时间的日常训练题（deadline=None）在公开题库与详情接口正常返回
     pub_unsubmitted = await client.get(
@@ -344,6 +347,7 @@ async def test_public_problems_and_student_profile_endpoints(
     )
     assert pub_unsubmitted.status_code == 200
     assert pub_unsubmitted.json()["items"][0]["title"] == "3. 链表反转"
+    assert pub_unsubmitted.json()["items"][0]["problem_code"] == code_by_title["3. 链表反转"]
     assert pub_unsubmitted.json()["items"][0]["deadline"] is None
 
     # 2. 个人中心总览（教师调用应返回 403，仅学生可用）
@@ -555,6 +559,8 @@ async def test_teacher_register_and_batch_import_students(
                 {"student_no": "20260001"},  # 批内重复应跳过
                 {"student_no": "prof_stu_1"},  # 数据库中已存在应跳过
                 {"student_no": "x"},  # 格式非法
+                {"student_no": "abc"},  # 纯字母且不足 6 位，应拦截
+                {"student_no": "12345"},  # 不足 6 位，应拦截
             ]
         },
     )
@@ -562,7 +568,7 @@ async def test_teacher_register_and_batch_import_students(
     imp_data = imp_resp.json()
     assert imp_data["created_count"] == 2
     assert imp_data["skipped_count"] == 2
-    assert imp_data["invalid_count"] == 1
+    assert imp_data["invalid_count"] == 3
     assert set(imp_data["created_student_nos"]) == {"20260001", "20260002"}
 
     # 4. 验证导入的学生可用「学号 + 学号」直接登录

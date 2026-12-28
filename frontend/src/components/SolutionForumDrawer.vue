@@ -174,7 +174,7 @@ async function handleDeletePost(post: SolutionPostItemResponse): Promise<void> {
 <template>
   <el-drawer
     v-model="visible"
-    size="700px"
+    size="min(700px, 94vw)"
     append-to-body
     :title="`题解区 · ${assignmentTitle}`"
   >

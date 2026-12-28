@@ -77,7 +77,7 @@ onMounted(() => {
     <div class="top-left">
       <div class="brand" role="button" tabindex="0" @click="goTab('queue')">
         <div class="logo">师</div>
-        <span>EduCode 教师工作台</span>
+        <span class="brand-title">EduCode <span class="brand-sub">教师工作台</span></span>
       </div>
 
       <nav class="nav-tabs" aria-label="教师端主导航">
@@ -167,12 +167,12 @@ onMounted(() => {
   background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1.5px solid var(--border);
-  padding: 6px 20px;
+  padding: 6px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 14px;
+  flex-wrap: nowrap;
+  gap: 8px 10px;
   position: sticky;
   top: 0;
   z-index: 40;
@@ -181,7 +181,7 @@ onMounted(() => {
 .top-left {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -276,8 +276,8 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 7px;
+  flex-wrap: nowrap;
+  gap: 6px;
   font-size: 13px;
   color: var(--text-2);
   white-space: nowrap;
@@ -287,11 +287,12 @@ onMounted(() => {
 
 .teacher-chip {
   color: var(--text);
-  padding: 4px 10px;
+  padding: 4px 9px;
   border-radius: 999px;
   background: var(--subtle);
   border: 1px solid var(--border-subtle);
-  font-size: 12.6px;
+  font-size: 12.4px;
+  white-space: nowrap;
 }
 
 .teacher-id {
@@ -300,33 +301,49 @@ onMounted(() => {
   font-family: var(--mono);
 }
 
-@media (max-width: 1380px) {
-  .teacher-topbar {
-    padding: 6px 14px;
-    gap: 6px 10px;
-  }
-
-  .top-left {
-    gap: 10px;
-  }
-
-  .nav-btn {
-    padding: 0 9px;
-    font-size: 12.8px;
-  }
-
+@media (max-width: 1460px) {
   .teacher-id {
     display: none;
   }
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1360px) {
+  .teacher-topbar {
+    padding: 6px 12px;
+    gap: 6px 8px;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .top-left {
+    gap: 8px;
+  }
+
+  .nav-btn {
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+
+  .top-right :deep(.ec-btn-sm) {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 1060px) {
+  .teacher-topbar {
+    flex-wrap: wrap;
+  }
+
   .top-left {
     flex-basis: 100%;
   }
 
   .top-right {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: flex-end;
     padding-top: 2px;
     border-top: 1px solid var(--border-subtle);

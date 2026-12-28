@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type {
@@ -17,6 +17,8 @@ import {
   removeStudentFromClassApi,
   updateTeacherClassApi,
 } from "@/api/endpoints";
+import { isAbortError } from "@/api/sseClient";
+import { useDebouncedWatch } from "@/composables/useDebouncedWatch";
 import { getApiErrorMessage } from "@/utils/browser";
 import { formatDateTime, formatShortDateTime } from "@/utils/format";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
@@ -56,6 +58,21 @@ const loadingAvailable = ref<boolean>(false);
 const availableStudents = ref<AvailableStudentDTO[]>([]);
 const pickedStudentIds = ref<string[]>([]);
 const addingExisting = ref<boolean>(false);
+const removingStudentId = ref<string | null>(null);
+let availableFetchSeq = 0;
+let availableAbortCtrl: AbortController | null = null;
+
+// 客户端实时二次过滤，确保输入瞬间即可筛选且绝不被乱序响应回写
+const filteredAvailableStudents = computed<AvailableStudentDTO[]>(() => {
+  const kw = availableSearch.value.trim().toLowerCase();
+  if (!kw) return availableStudents.value;
+  return availableStudents.value.filter(
+    (s) =>
+      s.display_name.toLowerCase().includes(kw) ||
+      (s.student_no ?? "").toLowerCase().includes(kw) ||
+      s.username.toLowerCase().includes(kw)
+  );
+});
 
 // 快速为本班组卷抽屉
 const composeDrawerOpen = ref<boolean>(false);
@@ -181,13 +198,14 @@ async function handleDeleteClass(cls: ClassListItemResponse): Promise<void> {
 }
 
 async function handleRemoveStudent(studentId: string, displayName: string): Promise<void> {
-  if (!classDetail.value) return;
+  if (!classDetail.value || removingStudentId.value) return;
   try {
     await ElMessageBox.confirm(
       `确定将「${displayName}」从班级「${classDetail.value.name}」移出吗？（不会删除该学生账号）`,
       "移出学生确认",
       { confirmButtonText: "移出", cancelButtonText: "取消", type: "warning" }
     );
+    removingStudentId.value = studentId;
     await removeStudentFromClassApi(classDetail.value.id, studentId);
     ElMessage.success(`已将 ${displayName} 移出本班`);
     await loadClasses(true);
@@ -195,21 +213,39 @@ async function handleRemoveStudent(studentId: string, displayName: string): Prom
     if (err !== "cancel") {
       ElMessage.error(getApiErrorMessage(err, "移出学生失败"));
     }
+  } finally {
+    removingStudentId.value = null;
   }
 }
 
 async function loadAvailableStudents(): Promise<void> {
   if (!classDetail.value) return;
+  if (availableAbortCtrl) {
+    availableAbortCtrl.abort();
+  }
+  const ctrl = new AbortController();
+  availableAbortCtrl = ctrl;
+  const seq = ++availableFetchSeq;
   loadingAvailable.value = true;
   try {
-    availableStudents.value = await listAvailableStudentsForClassApi(classDetail.value.id, {
-      keyword: availableSearch.value.trim() || undefined,
-      limit: 60,
-    });
+    const res = await listAvailableStudentsForClassApi(
+      classDetail.value.id,
+      {
+        keyword: availableSearch.value.trim() || undefined,
+        limit: 100,
+      },
+      ctrl.signal
+    );
+    if (seq !== availableFetchSeq) return;
+    availableStudents.value = res;
   } catch (err: unknown) {
+    if (isAbortError(err) || ctrl.signal.aborted || seq !== availableFetchSeq) return;
     ElMessage.error(getApiErrorMessage(err, "查询待选学生失败"));
   } finally {
-    loadingAvailable.value = false;
+    if (seq === availableFetchSeq) {
+      loadingAvailable.value = false;
+      availableAbortCtrl = null;
+    }
   }
 }
 
@@ -247,9 +283,20 @@ async function handleConfirmAddExisting(): Promise<void> {
   }
 }
 
-watch(availableSearch, () => {
-  if (addExistingOpen.value) {
-    void loadAvailableStudents();
+useDebouncedWatch(
+  availableSearch,
+  () => {
+    if (addExistingOpen.value) {
+      void loadAvailableStudents();
+    }
+  },
+  220
+);
+
+onBeforeUnmount(() => {
+  if (availableAbortCtrl) {
+    availableAbortCtrl.abort();
+    availableAbortCtrl = null;
   }
 });
 
@@ -457,9 +504,10 @@ onMounted(() => {
                       <button
                         type="button"
                         class="ec-btn ec-btn-ghost ec-btn-sm danger-text"
+                        :disabled="removingStudentId === stu.student_id"
                         @click="handleRemoveStudent(stu.student_id, stu.display_name)"
                       >
-                        移出班级
+                        {{ removingStudentId === stu.student_id ? "移出中..." : "移出班级" }}
                       </button>
                     </td>
                   </tr>
@@ -591,7 +639,7 @@ onMounted(() => {
       append-to-body
     >
       <div class="avail-shell">
-        <div class="ec-search-wrap" style="width: 100%">
+        <div class="ec-search-wrap avail-search-wrap">
           <AppIcon name="search" :size="14" class="ec-search-ico" />
           <input
             v-model="availableSearch"
@@ -602,11 +650,15 @@ onMounted(() => {
         </div>
 
         <div v-loading="loadingAvailable" class="avail-list">
-          <div v-if="!loadingAvailable && availableStudents.length === 0" class="empty-box">
-            没有更多可添加的学生账号（可改用「一键批量导入入班」自动建号并入班）
+          <div v-if="!loadingAvailable && filteredAvailableStudents.length === 0" class="empty-box">
+            {{
+              availableSearch.trim()
+                ? "没有匹配当前关键词的待选学生"
+                : "没有更多可添加的学生账号（可改用「一键批量导入入班」自动建号并入班）"
+            }}
           </div>
           <label
-            v-for="stu in availableStudents"
+            v-for="stu in filteredAvailableStudents"
             :key="stu.id"
             class="avail-row"
             :class="{ checked: pickedStudentIds.includes(stu.id) }"
@@ -884,6 +936,15 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.avail-search-wrap {
+  width: 100%;
+  --ec-search-w: 100%;
+}
+
+.avail-search-wrap .ec-search-inp {
+  width: 100%;
 }
 
 .avail-list {

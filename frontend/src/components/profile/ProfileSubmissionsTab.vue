@@ -102,15 +102,15 @@ const emit = defineEmits<{
         <table class="ec-table prof-tbl">
           <thead>
             <tr>
-              <th style="width: 102px">提交编号</th>
+              <th style="width: 96px">提交编号</th>
               <th>题目</th>
-              <th style="width: 118px">状态</th>
-              <th style="width: 76px">公开用例</th>
-              <th style="width: 78px">AI 初审分</th>
-              <th style="width: 80px">教师终审分</th>
-              <th style="width: 82px">语言</th>
-              <th style="width: 122px">提交时间</th>
-              <th style="width: 68px; text-align: right">详情</th>
+              <th style="width: 108px">状态</th>
+              <th style="width: 68px">公开</th>
+              <th style="width: 68px">AI 分</th>
+              <th style="width: 68px">终审分</th>
+              <th style="width: 74px">语言</th>
+              <th style="width: 112px">提交时间</th>
+              <th style="width: 58px; text-align: right">详情</th>
             </tr>
           </thead>
           <tbody>
@@ -122,7 +122,7 @@ const emit = defineEmits<{
                 <span class="sub-id-tag">{{ row.id.slice(0, 8) }}</span>
                 <span class="ver-pill">v{{ row.version_no }}</span>
               </td>
-              <td>
+              <td class="col-title-td">
                 <button
                   type="button"
                   class="table-link"
@@ -278,16 +278,21 @@ const emit = defineEmits<{
 }
 
 .prof-tbl {
-  --ec-tbl-fs: 13.2px;
-  --ec-th-py: 12px;
-  --ec-th-px: 15px;
-  --ec-td-py: 12px;
-  --ec-td-px: 15px;
+  --ec-tbl-fs: 12.8px;
+  --ec-th-py: 11px;
+  --ec-th-px: 10px;
+  --ec-td-py: 11px;
+  --ec-td-px: 10px;
 }
 
 .prof-tbl th,
 .prof-tbl td {
   white-space: nowrap;
+}
+
+.prof-tbl td.col-title-td {
+  white-space: normal;
+  min-width: 120px;
 }
 
 .sub-id-tag {

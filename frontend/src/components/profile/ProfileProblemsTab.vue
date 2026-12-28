@@ -49,7 +49,7 @@ const emit = defineEmits<{
           <option value="submitted">提交过的题目 ({{ submittedCount }})</option>
           <option value="passed">已通过的题目 ({{ passedCount }})</option>
           <option value="unpassed">未通过的题目 ({{ unpassedCount }})</option>
-          <option value="all">全部课程题目 ({{ totalPublicCount }})</option>
+          <option value="all">全部可见题目 ({{ totalPublicCount }})</option>
         </select>
 
         <select
@@ -107,15 +107,15 @@ const emit = defineEmits<{
         <table class="ec-table prof-tbl">
           <thead>
             <tr>
-              <th style="width: 58px; text-align: center">结果</th>
-              <th style="width: 74px">序号</th>
+              <th style="width: 50px; text-align: center">结果</th>
+              <th style="width: 56px">序号</th>
               <th>题目</th>
-              <th style="width: 112px">语言</th>
-              <th style="width: 132px">当前状态</th>
-              <th style="width: 96px">我的得分</th>
-              <th style="width: 90px">我的提交</th>
-              <th style="width: 120px">班级 AC / 参与</th>
-              <th style="width: 148px; text-align: right">操作</th>
+              <th style="width: 82px">语言</th>
+              <th style="width: 116px">当前状态</th>
+              <th style="width: 82px">我的得分</th>
+              <th style="width: 72px">提交</th>
+              <th style="width: 96px">AC / 参与</th>
+              <th style="width: 126px; text-align: right">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -127,7 +127,7 @@ const emit = defineEmits<{
                 <StatusGlyph :status="item.my_latest_status" />
               </td>
               <td class="ec-mono muted-cell">#{{ String(idx + 1).padStart(2, "0") }}</td>
-              <td>
+              <td class="col-title-td">
                 <button
                   type="button"
                   class="table-link"
@@ -322,16 +322,21 @@ const emit = defineEmits<{
 }
 
 .prof-tbl {
-  --ec-tbl-fs: 13.2px;
-  --ec-th-py: 12px;
-  --ec-th-px: 15px;
-  --ec-td-py: 12px;
-  --ec-td-px: 15px;
+  --ec-tbl-fs: 12.8px;
+  --ec-th-py: 11px;
+  --ec-th-px: 10px;
+  --ec-td-py: 11px;
+  --ec-td-px: 10px;
 }
 
 .prof-tbl th,
 .prof-tbl td {
   white-space: nowrap;
+}
+
+.prof-tbl td.col-title-td {
+  white-space: normal;
+  min-width: 120px;
 }
 
 .teal-num {

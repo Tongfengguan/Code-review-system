@@ -375,6 +375,17 @@ async def test_zip_upload_std_visibility_and_solution_forum_flow(api_env: dict[s
     assert s1_sol_list.json()["can_access"] is True
     assert s1_sol_list.json()["total"] == 1
 
+    # s1 已终审通过 (correct)，未过截止时间同样应同步解锁参考答案 (std)
+    s1_detail_passed = await client.get(f"/api/v1/assignments/{asg_id}", headers=s1_headers)
+    assert s1_detail_passed.status_code == 200
+    assert s1_detail_passed.json()["is_locked_correct"] is True
+    assert s1_detail_passed.json()["reference_solution"] == std_code
+
+    # s2 未通过且未过截止时间，仍无法看到参考答案 (std)
+    s2_detail_before = await client.get(f"/api/v1/assignments/{asg_id}", headers=s2_headers)
+    assert s2_detail_before.status_code == 200
+    assert s2_detail_before.json()["reference_solution"] is None
+
     # s1 发布并编辑自己的题解
     s1_post_resp = await client.post(
         f"/api/v1/assignments/{asg_id}/solutions",

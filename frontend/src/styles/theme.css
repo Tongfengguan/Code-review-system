@@ -164,6 +164,15 @@ code {
   color: #3a3446;
 }
 
+pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
 /* 精致细腻的全局自定义滚动条 */
 ::-webkit-scrollbar {
   width: 6px;
@@ -545,7 +554,12 @@ code {
 
 .el-overlay {
   backdrop-filter: blur(4px);
-  background-color: rgba(43, 40, 50, 0.34);
+  background-color: rgba(43, 40, 50, 0.42);
+  z-index: 2200;
+}
+
+.el-loading-mask {
+  z-index: 50 !important;
 }
 
 .el-table {
@@ -565,6 +579,8 @@ code {
 .el-drawer {
   background: var(--surface) !important;
   box-shadow: var(--shadow-lg) !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
 }
 
 .el-drawer__header {
@@ -582,13 +598,21 @@ code {
   padding: 18px 22px;
 }
 
+.ec-form-drawer .el-drawer__body {
+  padding: 0 !important;
+  overflow: hidden !important;
+  display: flex;
+  flex-direction: column;
+}
+
 .el-dialog {
-  background: var(--surface);
+  background: var(--surface) !important;
   border-radius: 16px;
   overflow: hidden;
   padding: 0;
   box-shadow: var(--shadow-lg);
   border: 1.5px solid var(--border);
+  position: relative;
 }
 
 .el-dialog__header {
@@ -622,6 +646,8 @@ code {
 .el-message {
   border-radius: 11px !important;
   box-shadow: var(--shadow-md) !important;
+  margin-top: 46px;
+  z-index: 3200 !important;
 }
 
 /* ============================================================================

@@ -70,9 +70,17 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
 
   const isStreaming = ref<boolean>(false);
   let activeAbortController: AbortController | null = null;
+  let abortSyncTimers: number[] = [];
   const streamProgressMsg = ref<string>("");
   const currentPipelineStep = ref<PipelineStepName | null>(null);
   const streamGuardrailNotice = ref<SSEGuardrailPayload | null>(null);
+
+  function clearAbortSyncTimers(): void {
+    for (const tid of abortSyncTimers) {
+      window.clearTimeout(tid);
+    }
+    abortSyncTimers = [];
+  }
 
   const activeReportStatus = ref<SubmissionStatus | null>(null);
   const activeVersionNo = ref<number | null>(null);
@@ -208,6 +216,9 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
 
   function applyReportToFeedbackState(report: StudentReviewReportDetailResponse): void {
     feedbackMode.value = "review";
+    streamProgressMsg.value = "";
+    currentPipelineStep.value = null;
+    streamGuardrailNotice.value = null;
     activeReportStatus.value = report.status;
     activeVersionNo.value = report.version_no;
     activeAiScore.value = report.ai_score;
@@ -235,8 +246,11 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
   }
 
   function resetFeedbackState(): void {
+    clearAbortSyncTimers();
     feedbackMode.value = "none";
     dryRunResult.value = null;
+    streamProgressMsg.value = "";
+    currentPipelineStep.value = null;
     streamGuardrailNotice.value = null;
     activeReportStatus.value = null;
     activeVersionNo.value = null;
@@ -268,6 +282,13 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
     }
 
     isDryRunning.value = true;
+    clearAbortSyncTimers();
+    dryRunResult.value = null;
+    streamProgressMsg.value = "";
+    currentPipelineStep.value = null;
+    streamGuardrailNotice.value = null;
+    activeShortCircuited.value = false;
+    activeSignatureGated.value = false;
     options.onExpandFeedback();
     try {
       const res = await dryRunAssignmentApi(asg.id, {
@@ -520,14 +541,43 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
       }
     } catch (err: unknown) {
       if (isAbortError(err) || abortController.signal.aborted) {
-        activeReportStatus.value = null;
+        activeReportStatus.value = "failed";
         streamProgressMsg.value = "已手动中止本次 AI 初审";
-        if (options.assignment.value) {
-          try {
-            await options.onRefreshHistory(options.assignment.value.id);
-          } catch {
-            // ignore
-          }
+        if (
+          options.assignment.value &&
+          !options.assignment.value.is_locked_correct &&
+          options.assignment.value.my_latest_status === "ai_reviewing"
+        ) {
+          options.assignment.value = {
+            ...options.assignment.value,
+            my_latest_status: "failed",
+          };
+        }
+        const targetId = options.assignment.value?.id;
+        if (targetId) {
+          const syncAfterAbort = async (remainingDelays: number[]): Promise<void> => {
+            if (options.assignment.value?.id !== targetId || isStreaming.value) return;
+            try {
+              await options.onRefreshHistory(targetId);
+            } catch {
+              // ignore
+            }
+            if (
+              options.assignment.value?.id === targetId &&
+              options.assignment.value.my_latest_status === "ai_reviewing" &&
+              remainingDelays.length > 0
+            ) {
+              const [nextDelay, ...rest] = remainingDelays;
+              const tid = window.setTimeout(() => {
+                void syncAfterAbort(rest);
+              }, nextDelay);
+              abortSyncTimers.push(tid);
+            }
+          };
+          const tid = window.setTimeout(() => {
+            void syncAfterAbort([650, 1200]);
+          }, 350);
+          abortSyncTimers.push(tid);
         }
         return;
       }
@@ -565,6 +615,7 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
   }
 
   onBeforeUnmount(() => {
+    clearAbortSyncTimers();
     handleAbortReview(true);
   });
 

@@ -761,12 +761,12 @@ onMounted(() => {
   background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1.5px solid var(--border);
-  padding: 6px 14px;
+  padding: 6px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  flex-wrap: nowrap;
+  gap: 6px 8px;
   flex-shrink: 0;
   z-index: 20;
 }
@@ -774,13 +774,14 @@ onMounted(() => {
 .wb-top-l {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 5px;
   min-width: 0;
+  flex-shrink: 1;
 }
 
 .prob-switcher {
-  width: clamp(148px, 16vw, 228px);
+  width: clamp(120px, 12vw, 198px);
 }
 
 .nav-arrow {
@@ -812,9 +813,10 @@ onMounted(() => {
 .wb-top-c {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
+  flex-wrap: nowrap;
+  gap: 6px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .kbd-hint {
@@ -829,10 +831,11 @@ onMounted(() => {
 .wb-top-r {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12.8px;
+  flex-wrap: nowrap;
+  gap: 5px;
+  font-size: 12.6px;
   min-width: 0;
+  flex-shrink: 0;
   margin-left: auto;
 }
 
@@ -864,10 +867,32 @@ onMounted(() => {
   grid-template-columns: 1fr;
 }
 
-@media (max-width: 1360px) {
+@media (max-width: 1460px) {
   .kbd-hint,
   .draft-tip {
     display: none;
+  }
+
+  .wb-topbar :deep(.ec-btn) {
+    padding: 0 8px;
+    font-size: 12.2px;
+  }
+
+  .wb-topbar :deep(.ec-btn-sm) {
+    padding: 0 7px;
+    font-size: 11.8px;
+  }
+}
+
+@media (max-width: 1140px) {
+  .wb-topbar {
+    flex-wrap: wrap;
+  }
+
+  .wb-top-l,
+  .wb-top-c,
+  .wb-top-r {
+    flex-wrap: wrap;
   }
 }
 

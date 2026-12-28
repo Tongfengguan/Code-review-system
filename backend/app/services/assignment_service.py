@@ -409,9 +409,7 @@ async def get_assignment_detail_for_user(
     )
     raw_ref = (asg.reference_solution or "").strip()
     has_ref = bool(raw_ref)
-    can_view_ref = has_ref and (
-        is_deadline_passed or (effective_deadline is None and is_locked_correct)
-    )
+    can_view_ref = has_ref and (is_deadline_passed or is_locked_correct)
 
     return StudentAssignmentDetailResponse(
         id=asg.id,

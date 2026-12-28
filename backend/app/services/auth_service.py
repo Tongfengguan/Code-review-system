@@ -25,7 +25,7 @@ from app.schemas.auth import (
 )
 from app.schemas.enums import UserRole
 
-_STUDENT_NO_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+_STUDENT_NO_RE = re.compile(r"^(?=.*\d)[A-Za-z0-9_-]{6,32}$")
 
 
 async def authenticate_and_issue_token(
@@ -141,7 +141,7 @@ async def batch_import_students(
             invalid_items.append(
                 StudentImportInvalidItem(
                     student_no=stu_no or "(空)",
-                    reason="学号需为 3~32 位字母、数字、下划线或连字符",
+                    reason="学号需为 6~32 位字母、数字、下划线或连字符，且至少包含 1 位数字",
                 )
             )
             continue

@@ -232,7 +232,7 @@ const scoreAreaPoints = computed(() => {
                   {{ avgFinalScore != null ? `${avgFinalScore} 分` : "暂无终审成绩" }}
                 </span>
                 <span v-if="passedAssignmentCount > 0" class="muted-note">
-                  （已通过 {{ passedAssignmentCount }} / {{ totalPublicAssignmentCount }} 道课程作业）
+                  （已通过 {{ passedAssignmentCount }} / {{ totalPublicAssignmentCount }} 道公开练习题）
                 </span>
               </td>
             </tr>
@@ -362,13 +362,13 @@ const scoreAreaPoints = computed(() => {
           <table class="ec-table prof-tbl">
             <thead>
               <tr>
-                <th style="width: 84px">版本</th>
+                <th style="width: 64px">版本</th>
                 <th>题目</th>
-                <th style="width: 136px">状态</th>
-                <th style="width: 96px">公开用例</th>
-                <th style="width: 88px">得分</th>
-                <th style="width: 96px">语言</th>
-                <th style="width: 138px">提交时间</th>
+                <th style="width: 112px">状态</th>
+                <th style="width: 76px">公开用例</th>
+                <th style="width: 68px">得分</th>
+                <th style="width: 82px">语言</th>
+                <th style="width: 116px">提交时间</th>
               </tr>
             </thead>
             <tbody>
@@ -377,7 +377,7 @@ const scoreAreaPoints = computed(() => {
               </tr>
               <tr v-for="row in recentTenSubmissions" :key="row.id">
                 <td class="ec-mono">v{{ row.version_no }}</td>
-                <td>
+                <td class="col-title-td">
                   <button
                     type="button"
                     class="table-link"
@@ -809,16 +809,21 @@ const scoreAreaPoints = computed(() => {
 }
 
 .prof-tbl {
-  --ec-tbl-fs: 13.2px;
-  --ec-th-py: 12px;
-  --ec-th-px: 15px;
-  --ec-td-py: 12px;
-  --ec-td-px: 15px;
+  --ec-tbl-fs: 12.8px;
+  --ec-th-py: 11px;
+  --ec-th-px: 10px;
+  --ec-td-py: 11px;
+  --ec-td-px: 10px;
 }
 
 .prof-tbl th,
 .prof-tbl td {
   white-space: nowrap;
+}
+
+.prof-tbl td.col-title-td {
+  white-space: normal;
+  min-width: 120px;
 }
 
 .settings-panel {

@@ -157,8 +157,11 @@ async function handleZipFileChange(event: Event): Promise<void> {
 
       <div class="grid3">
         <div class="fg">
-          <label><span>入口函数名 <span class="req">*</span></span></label>
+          <label for="step2-entry-fn-name"><span>入口函数名 <span class="req">*</span></span></label>
           <input
+            id="step2-entry-fn-name"
+            name="entry_fn_name"
+            autocomplete="off"
             :value="entryFnName"
             class="ec-mono"
             type="text"
@@ -167,8 +170,11 @@ async function handleZipFileChange(event: Event): Promise<void> {
           />
         </div>
         <div class="fg">
-          <label><span>必填参数数 (required_args)</span></label>
+          <label for="step2-entry-required-args"><span>必填参数数 (required_args)</span></label>
           <input
+            id="step2-entry-required-args"
+            name="entry_required_args"
+            autocomplete="off"
             :value="entryRequiredArgs"
             type="number"
             min="0"
@@ -177,8 +183,11 @@ async function handleZipFileChange(event: Event): Promise<void> {
           />
         </div>
         <div class="fg">
-          <label><span>总参数上限 (total_args)</span></label>
+          <label for="step2-entry-total-args"><span>总参数上限 (total_args)</span></label>
           <input
+            id="step2-entry-total-args"
+            name="entry_total_args"
+            autocomplete="off"
             :value="entryTotalArgs"
             type="number"
             min="0"
@@ -210,7 +219,7 @@ async function handleZipFileChange(event: Event): Promise<void> {
     <div class="fg">
       <label>
         <span>教师标准参考答案 (std，可选)</span>
-        <span class="field-hint">题目截止前严格保密，截止后自动向学生展示</span>
+        <span class="field-hint">学生通过本题（教师终审正确）或题目截止后自动开放查阅</span>
       </label>
       <textarea
         :value="referenceSolution"

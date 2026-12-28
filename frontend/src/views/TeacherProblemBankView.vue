@@ -176,13 +176,13 @@ onMounted(() => {
           <thead>
             <tr>
               <th>题目名称与评测规格</th>
-              <th style="width: 100px">语言</th>
-              <th style="width: 112px">编辑状态</th>
-              <th style="width: 120px">测试用例</th>
-              <th style="width: 124px">AI 门槛 / 满分</th>
-              <th style="width: 110px">已组卷引用</th>
-              <th style="width: 132px">最近编辑</th>
-              <th style="width: 168px; text-align: right">操作</th>
+              <th style="width: 92px">语言</th>
+              <th style="width: 96px">编辑状态</th>
+              <th style="min-width: 140px; width: 146px">测试用例</th>
+              <th style="width: 112px">AI 门槛 / 满分</th>
+              <th style="width: 96px">已组卷引用</th>
+              <th style="width: 118px">最近编辑</th>
+              <th style="width: 132px; text-align: right">操作</th>
             </tr>
           </thead>
 
@@ -213,7 +213,7 @@ onMounted(() => {
                   {{ item.bank_status === "ready" ? "已完成" : "编辑中" }}
                 </span>
               </td>
-              <td class="ec-mono muted">
+              <td class="ec-mono muted nowrap-cell">
                 公开 {{ item.public_case_count }} / 隐藏 {{ item.hidden_case_count }}
               </td>
               <td class="ec-mono">
@@ -340,6 +340,10 @@ onMounted(() => {
 
 .muted {
   color: var(--muted);
+}
+
+.nowrap-cell {
+  white-space: nowrap;
 }
 
 .danger-text {

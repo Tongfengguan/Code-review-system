@@ -76,4 +76,14 @@ async function handleCopy(): Promise<void> {
   line-height: 1.58;
   overflow-x: auto;
 }
+
+.code-preview-pre code {
+  display: block;
+  background: transparent;
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  font-size: inherit;
+}
 </style>

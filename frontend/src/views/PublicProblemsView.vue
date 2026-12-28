@@ -23,6 +23,8 @@ import {
   formatEntryModeHint,
   formatLanguageLabel,
   formatPercent,
+  formatShortDateTime,
+  getDeadlineCountdown,
   getStudentStatusBadge,
 } from "@/utils/format";
 
@@ -256,14 +258,14 @@ onMounted(() => {
           <table class="ec-table prob-data-table">
             <thead>
               <tr>
-                <th v-if="!isTeacher" style="width: 50px; text-align: center">状态</th>
-                <th style="width: 68px">题号</th>
-                <th>题目名称</th>
-                <th style="width: 92px">编程语言</th>
-                <th style="width: 88px">初审门槛</th>
-                <th style="width: 144px">通过 / 参与</th>
-                <th style="width: 98px">出题教师</th>
-                <th style="width: 142px; text-align: right">操作</th>
+                <th v-if="!isTeacher" style="width: 44px; text-align: center">状态</th>
+                <th style="width: 60px">题号</th>
+                <th class="col-title">题目名称</th>
+                <th style="width: 78px">编程语言</th>
+                <th style="width: 78px">初审门槛</th>
+                <th style="width: 118px">通过 / 参与</th>
+                <th style="width: 108px">出题教师</th>
+                <th style="width: 132px; text-align: right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -285,10 +287,10 @@ onMounted(() => {
                 </td>
 
                 <td class="ec-mono muted-cell">
-                  P{{ String((page - 1) * PAGE_SIZE + idx + 1).padStart(3, "0") }}
+                  {{ item.problem_code || `P${String((page - 1) * PAGE_SIZE + idx + 1).padStart(3, "0")}` }}
                 </td>
 
-                <td>
+                <td class="col-title-td">
                   <div class="prob-title-cell">
                     <span class="prob-title-text">{{ item.title }}</span>
                     <span
@@ -341,7 +343,14 @@ onMounted(() => {
 
                 <td>
                   <div class="dl-date">{{ item.teacher_display_name }}</div>
-                  <div class="dl-sub">日常训练 · 长期开放</div>
+                  <div
+                    v-if="item.deadline"
+                    class="dl-sub"
+                    :class="{ urgent: getDeadlineCountdown(item.deadline).urgent }"
+                  >
+                    截止 {{ formatShortDateTime(item.deadline) }}
+                  </div>
+                  <div v-else class="dl-sub">日常训练 · 长期开放</div>
                 </td>
 
                 <td style="text-align: right" @click.stop>
@@ -572,16 +581,36 @@ onMounted(() => {
 }
 
 .prob-data-table {
-  --ec-td-py: 13px;
-  --ec-td-px: 15px;
-  --ec-th-py: 13px;
-  --ec-th-px: 15px;
-  --ec-tbl-fs: 13.3px;
+  --ec-td-py: 12px;
+  --ec-td-px: 11px;
+  --ec-th-py: 11px;
+  --ec-th-px: 11px;
+  --ec-tbl-fs: 13px;
 }
 
 .prob-data-table th,
 .prob-data-table td {
   white-space: nowrap;
+}
+
+.prob-data-table td.col-title-td {
+  white-space: normal;
+  min-width: 160px;
+}
+
+.prob-title-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prob-sub-hint {
+  margin-top: 2px;
+  font-size: 11.4px;
+  color: var(--muted);
+  font-family: var(--mono);
+  word-break: break-all;
 }
 
 .prob-row {
@@ -648,7 +677,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  min-width: 128px;
+  min-width: 102px;
 }
 
 .ratio-nums {
@@ -682,9 +711,14 @@ onMounted(() => {
 }
 
 .dl-sub {
-  font-size: 11.6px;
+  font-size: 11.4px;
   color: var(--muted);
   margin-top: 2px;
+}
+
+.dl-sub.urgent {
+  color: var(--amber-text);
+  font-weight: 600;
 }
 
 @media (max-width: 768px) {

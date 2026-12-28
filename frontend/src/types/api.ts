@@ -605,6 +605,7 @@ export type PublicProblemSortBy =
 
 export interface PublicProblemItemDTO {
   id: string;
+  problem_code: string;
   teacher_id: string;
   teacher_display_name: string;
   title: string;

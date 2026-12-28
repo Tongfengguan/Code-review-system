@@ -201,10 +201,13 @@ export function getStudentSubmissionReportApi(
 
 /** 接口 13 (教师视角): GET /api/v1/submissions/{id}/report */
 export function getTeacherSubmissionReportApi(
-  submissionId: string
+  submissionId: string,
+  signal?: AbortSignal
 ): Promise<TeacherReviewReportDetailResponse> {
   return httpGet<TeacherReviewReportDetailResponse>(
-    `/api/v1/submissions/${encodeURIComponent(submissionId)}/report`
+    `/api/v1/submissions/${encodeURIComponent(submissionId)}/report`,
+    undefined,
+    signal
   );
 }
 
@@ -390,11 +393,13 @@ export function removeStudentFromClassApi(classId: string, studentId: string): P
 
 export function listAvailableStudentsForClassApi(
   classId: string,
-  query?: { keyword?: string; limit?: number }
+  query?: { keyword?: string; limit?: number },
+  signal?: AbortSignal
 ): Promise<AvailableStudentDTO[]> {
   return httpGet<AvailableStudentDTO[]>(
     `/api/v1/teacher/classes/${encodeURIComponent(classId)}/available-students`,
-    query
+    query,
+    signal
   );
 }
 

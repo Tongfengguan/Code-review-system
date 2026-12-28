@@ -585,7 +585,7 @@ const emit = defineEmits<{
 }
 
 .pstep.ps-done {
-  border-color: rgba(16, 185, 129, 0.32);
+  border-color: var(--green-border);
   background: #fbfffe;
   color: var(--text);
 }

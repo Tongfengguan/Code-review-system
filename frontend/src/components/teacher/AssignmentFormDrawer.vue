@@ -204,8 +204,8 @@ function initCreateDefaults(): void {
 
   title.value = "";
   language.value = "python";
-  noDeadline.value = false;
-  deadlineLocal.value = defaultFutureDeadlineLocal(14);
+  noDeadline.value = true;
+  deadlineLocal.value = "";
   isPublished.value = true;
   bankStatus.value = "draft";
   problemStatement.value = "";
@@ -349,6 +349,12 @@ watch(
     }
   }
 );
+
+watch(noDeadline, (isNoDeadline) => {
+  if (!isNoDeadline && !deadlineLocal.value) {
+    deadlineLocal.value = defaultFutureDeadlineLocal(14);
+  }
+});
 
 function handleLanguageChange(nextLang: AssignmentLanguage): void {
   const prevLang = language.value;
@@ -622,7 +628,7 @@ async function handleSave(): Promise<void> {
       : await createTeacherAssignmentApi(payload);
 
     ElMessage.success(
-      props.editingAssignmentId ? "作业配置已更新并生效" : "新课程作业已创建成功"
+      props.editingAssignmentId ? "公开练习题配置已更新并生效" : "新公开练习题已创建成功"
     );
     emit("saved", saved);
     visible.value = false;
@@ -637,7 +643,8 @@ async function handleSave(): Promise<void> {
 <template>
   <el-drawer
     v-model="visible"
-    size="min(1080px, 92vw)"
+    size="min(960px, 94vw)"
+    class="ec-form-drawer"
     append-to-body
     :title="
       isBankMode
@@ -645,8 +652,8 @@ async function handleSave(): Promise<void> {
           ? '编辑私有题库题目（仅教师可见）'
           : '新建私有题库题目（仅教师可见）'
         : isEditMode
-          ? '编辑公开题/课程作业配置'
-          : '新建公开题/课程作业'
+          ? '编辑公开练习题配置'
+          : '新建公开练习题'
     "
   >
     <div v-loading="loadingDetail" class="drawer-shell">
@@ -664,7 +671,7 @@ async function handleSave(): Promise<void> {
 
       <div class="drawer-scroll-body">
         <!-- Step 1: 基本信息与结构化题面 -->
-        <div v-show="activeStep === 1" class="step-pane problem-editor-pane">
+        <div v-if="activeStep === 1" key="asg-step-1" class="step-pane problem-editor-pane">
           <div class="meta-top-grid">
             <div class="fg">
               <label class="sec-label">
@@ -777,7 +784,7 @@ async function handleSave(): Promise<void> {
                 :value="isPublished ? 'true' : 'false'"
                 @change="isPublished = ($event.target as HTMLSelectElement).value === 'true'"
               >
-                <option value="true">立即发布（学生端作业大厅可见并可作答）</option>
+                <option value="true">立即发布（学生端公开题库可见并可作答）</option>
                 <option value="false">暂存为草稿（学生端隐藏）</option>
               </select>
             </div>
@@ -859,7 +866,8 @@ async function handleSave(): Promise<void> {
 
         <!-- Step 2: 入口函数签名 / 初始代码 / 公开与隐藏用例 -->
         <AssignmentTestCasesStep
-          v-show="activeStep === 2"
+          v-else-if="activeStep === 2"
+          key="asg-step-2"
           ref="casesStepRef"
           :language="language"
           v-model:entry-fn-name="entryFnName"
@@ -874,7 +882,8 @@ async function handleSave(): Promise<void> {
 
         <!-- Step 3: AI 初审策略与 Rubric 维度 -->
         <AssignmentRubricStep
-          v-show="activeStep === 3"
+          v-else
+          key="asg-step-3"
           v-model:max-score="maxScore"
           v-model:ai-pass-threshold="aiPassThreshold"
           v-model:policy-level="policyLevel"
@@ -947,8 +956,9 @@ async function handleSave(): Promise<void> {
 .drawer-shell {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 78px);
-  margin: -18px -22px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .drawer-steps {

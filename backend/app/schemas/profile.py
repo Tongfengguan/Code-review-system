@@ -29,6 +29,7 @@ class PublicProblemItemDTO(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    problem_code: str = Field(default="")
     teacher_id: UUID
     teacher_display_name: str
     title: str
@@ -151,6 +152,7 @@ class ProfileProblemItemDTO(BaseModel):
     """GET /api/v1/profile/problems 我的题目列表单项（含本人提交次数）。"""
 
     id: UUID
+    problem_code: str = Field(default="")
     teacher_id: UUID
     title: str
     language: AssignmentLanguage

@@ -702,7 +702,7 @@ onMounted(async () => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: clamp(236px, 21vw, 290px) 1fr;
   overflow: hidden;
 }
 
@@ -930,8 +930,8 @@ onMounted(async () => {
 
 .prob-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
   padding-bottom: 2px;
 }
 
@@ -946,7 +946,14 @@ onMounted(async () => {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+  max-width: 100%;
   color: var(--text-2);
+}
+
+.ptab-title {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ptab.active {

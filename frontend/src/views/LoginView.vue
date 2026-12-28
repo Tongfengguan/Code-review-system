@@ -13,8 +13,22 @@ const route = useRoute();
 const authStore = useAuthStore();
 
 const activeRole = ref<UserRole>("student");
-const username = ref<string>("2023300057");
-const password = ref<string>("123456");
+const roleDrafts = ref<Record<UserRole, { username: string; password: string }>>({
+  student: { username: "", password: "" },
+  teacher: { username: "", password: "" },
+});
+const username = computed<string>({
+  get: () => roleDrafts.value[activeRole.value].username,
+  set: (v) => {
+    roleDrafts.value[activeRole.value].username = v;
+  },
+});
+const password = computed<string>({
+  get: () => roleDrafts.value[activeRole.value].password,
+  set: (v) => {
+    roleDrafts.value[activeRole.value].password = v;
+  },
+});
 const showPassword = ref<boolean>(false);
 const rememberMe = ref<boolean>(true);
 const capsLockOn = ref<boolean>(false);
@@ -28,6 +42,8 @@ const regPhone = ref<string>("");
 const regDisplayName = ref<string>("");
 const regPassword = ref<string>("");
 const regConfirmPassword = ref<string>("");
+const regShowPassword = ref<boolean>(false);
+const regShowConfirmPassword = ref<boolean>(false);
 const regSubmitting = ref<boolean>(false);
 const regError = ref<string>("");
 
@@ -40,6 +56,8 @@ function openTeacherRegisterDialog(): void {
   regDisplayName.value = "";
   regPassword.value = "";
   regConfirmPassword.value = "";
+  regShowPassword.value = false;
+  regShowConfirmPassword.value = false;
   regError.value = "";
   registerDialogOpen.value = true;
 }
@@ -109,11 +127,7 @@ const submitButtonText = computed<string>(() => {
 
 function switchRole(nextRole: UserRole): void {
   activeRole.value = nextRole;
-  if (nextRole === "teacher" && username.value === "2023300057") {
-    username.value = "T2018042";
-  } else if (nextRole === "student" && username.value === "T2018042") {
-    username.value = "2023300057";
-  }
+  showPassword.value = false;
   errorMessage.value = "";
 }
 
@@ -407,11 +421,18 @@ async function handleLoginSubmit(): Promise<void> {
             <input
               id="reg-password"
               v-model="regPassword"
-              type="password"
+              :type="regShowPassword ? 'text' : 'password'"
               maxlength="128"
               placeholder="至少 6 位登录密码"
               @input="regError = ''"
             />
+            <button
+              type="button"
+              class="input-action"
+              @click="regShowPassword = !regShowPassword"
+            >
+              {{ regShowPassword ? "隐藏" : "显示" }}
+            </button>
           </div>
         </div>
 
@@ -421,11 +442,18 @@ async function handleLoginSubmit(): Promise<void> {
             <input
               id="reg-confirm-password"
               v-model="regConfirmPassword"
-              type="password"
+              :type="regShowConfirmPassword ? 'text' : 'password'"
               maxlength="128"
               placeholder="请再次输入密码"
               @input="regError = ''"
             />
+            <button
+              type="button"
+              class="input-action"
+              @click="regShowConfirmPassword = !regShowConfirmPassword"
+            >
+              {{ regShowConfirmPassword ? "隐藏" : "显示" }}
+            </button>
           </div>
         </div>
 

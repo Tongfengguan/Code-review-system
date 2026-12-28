@@ -123,6 +123,15 @@ async def list_public_problems(
     assignments = (await db.execute(stmt)).scalars().all()
     asg_ids = [a.id for a in assignments]
 
+    # 按发布时间正序（旧题在前、新题顺延）分配固定题号 P001/P002...，筛选排序后不漂移
+    chronological_asgs = sorted(
+        assignments,
+        key=lambda a: (_ensure_utc(a.created_at), str(a.id)),
+    )
+    problem_code_map = {
+        a.id: f"P{idx:03d}" for idx, a in enumerate(chronological_asgs, start=1)
+    }
+
     agg_map = await _fetch_assignment_aggregates(db, asg_ids)
     stu_map = (
         await _fetch_student_latest_progress(db, current_user.id, asg_ids)
@@ -160,6 +169,7 @@ async def list_public_problems(
         all_items.append(
             PublicProblemItemDTO(
                 id=asg.id,
+                problem_code=problem_code_map.get(asg.id, ""),
                 teacher_id=asg.teacher_id,
                 teacher_display_name=asg.teacher.display_name if asg.teacher else "任课教师",
                 title=asg.title,

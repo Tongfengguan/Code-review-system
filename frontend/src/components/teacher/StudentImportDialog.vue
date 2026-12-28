@@ -58,9 +58,17 @@ watch(
   }
 );
 
-function parseRawStudentsText(text: string): StudentImportItem[] {
+const STUDENT_NO_RE = /^(?=.*\d)[A-Za-z0-9_-]{6,32}$/;
+
+interface ParsedStudentLineResult {
+  validItems: StudentImportItem[];
+  invalidLines: Array<{ lineNo: number; raw: string; reason: string }>;
+}
+
+function parseRawStudentsText(text: string): ParsedStudentLineResult {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const items: StudentImportItem[] = [];
+  const validItems: StudentImportItem[] = [];
+  const invalidLines: Array<{ lineNo: number; raw: string; reason: string }> = [];
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
@@ -77,27 +85,44 @@ function parseRawStudentsText(text: string): StudentImportItem[] {
       continue;
     }
 
-    // 支持逗号、中文逗号、制表符或空白分隔：学号[, 姓名]
-    const parts = line
-      .split(/[,\t，\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (parts.length === 0) continue;
+    // 严格按逗号、中文逗号或制表符分隔：学号[,姓名]；若不含上述分隔符但含空格，提示使用逗号分隔
+    const hasStrictDelim = /[,\t，]/.test(line);
+    if (!hasStrictDelim && /\s/.test(line)) {
+      invalidLines.push({
+        lineNo: i + 1,
+        raw: line,
+        reason: "请使用逗号或制表符分隔「学号,姓名」（如 2023300101,张三）",
+      });
+      continue;
+    }
 
-    const studentNo = parts[0];
-    const displayName = parts.length >= 2 ? parts.slice(1).join(" ") : null;
-    items.push({
+    const parts = (hasStrictDelim ? line.split(/[,\t，]/) : [line]).map((s) => s.trim());
+    const studentNo = parts[0] ?? "";
+    const displayName = parts.length >= 2 && parts[1] ? parts.slice(1).join(" ").trim() : null;
+
+    if (!STUDENT_NO_RE.test(studentNo)) {
+      invalidLines.push({
+        lineNo: i + 1,
+        raw: line,
+        reason: "学号需为 6~32 位字母、数字、下划线或连字符，且至少包含 1 位数字",
+      });
+      continue;
+    }
+
+    validItems.push({
       student_no: studentNo,
       display_name: displayName,
     });
   }
 
-  return items;
+  return { validItems, invalidLines };
 }
 
-const parsedPreviewList = computed<StudentImportItem[]>(() =>
+const parsedResult = computed<ParsedStudentLineResult>(() =>
   parseRawStudentsText(rawInputText.value)
 );
+const parsedPreviewList = computed<StudentImportItem[]>(() => parsedResult.value.validItems);
+const invalidPreviewLines = computed(() => parsedResult.value.invalidLines);
 
 function triggerFileUpload(): void {
   fileInputRef.value?.click();
@@ -128,8 +153,16 @@ function downloadCsvTemplate(): void {
 async function handleBatchImport(): Promise<void> {
   if (importing.value) return;
   const students = parsedPreviewList.value;
+  if (invalidPreviewLines.value.length > 0 && students.length === 0) {
+    errorMsg.value = `全部 ${invalidPreviewLines.value.length} 行格式不符合学号要求，请按「学号」或「学号,姓名」修正后再导入`;
+    return;
+  }
   if (students.length === 0) {
     errorMsg.value = "请先粘贴学号列表或从 CSV / TXT 文件读取名单";
+    return;
+  }
+  if (invalidPreviewLines.value.length > 0) {
+    errorMsg.value = `检测到 ${invalidPreviewLines.value.length} 行格式异常，请先修正或移除异常行后再导入`;
     return;
   }
   if (students.length > 200) {
@@ -217,13 +250,18 @@ async function handleBatchImport(): Promise<void> {
           />
         </div>
 
-        <span class="ec-badge b-blue">
-          已识别 {{ parsedPreviewList.length }} 条记录
-        </span>
+        <div class="imp-badges">
+          <span class="ec-badge b-blue">
+            有效 {{ parsedPreviewList.length }} 条
+          </span>
+          <span v-if="invalidPreviewLines.length > 0" class="ec-badge b-red">
+            格式异常 {{ invalidPreviewLines.length }} 条
+          </span>
+        </div>
       </div>
 
       <div class="imp-fg">
-        <label>每行输入一个学生（支持「学号」或「学号,姓名」）：</label>
+        <label>每行输入一个学生（支持「学号」或「学号,姓名」，学号须为 6~32 位且含数字）：</label>
         <textarea
           v-model="rawInputText"
           class="imp-textarea ec-mono"
@@ -231,6 +269,18 @@ async function handleBatchImport(): Promise<void> {
           placeholder="例如：&#10;2023300101,张三&#10;2023300102,李四&#10;2023300103"
           @input="errorMsg = ''"
         ></textarea>
+      </div>
+
+      <div v-if="invalidPreviewLines.length > 0" class="imp-preview-err">
+        <strong>待修正的格式异常行（{{ invalidPreviewLines.length }}）：</strong>
+        <ul>
+          <li v-for="inv in invalidPreviewLines.slice(0, 6)" :key="`${inv.lineNo}-${inv.raw}`">
+            第 {{ inv.lineNo }} 行 <span class="ec-mono">{{ inv.raw }}</span>：{{ inv.reason }}
+          </li>
+          <li v-if="invalidPreviewLines.length > 6">
+            其余 {{ invalidPreviewLines.length - 6 }} 行请一并检查修正...
+          </li>
+        </ul>
       </div>
 
       <ErrorBanner :message="errorMsg" />
@@ -306,7 +356,7 @@ async function handleBatchImport(): Promise<void> {
         <button
           type="button"
           class="ec-btn ec-btn-primary"
-          :disabled="importing || parsedPreviewList.length === 0"
+          :disabled="importing || parsedPreviewList.length === 0 || invalidPreviewLines.length > 0"
           @click="handleBatchImport"
         >
           {{
@@ -351,6 +401,27 @@ async function handleBatchImport(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.imp-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.imp-preview-err {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  color: var(--red-text);
+  font-size: 12.1px;
+  line-height: 1.5;
+}
+
+.imp-preview-err ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
 }
 
 .hidden-file {

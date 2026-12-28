@@ -34,7 +34,7 @@ from app.schemas.classes import (
 )
 from app.schemas.enums import SetSubmissionStatus, UserRole
 
-_STUDENT_NO_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+_STUDENT_NO_RE = re.compile(r"^(?=.*\d)[A-Za-z0-9_-]{6,32}$")
 _CLASS_CODE_ALPHABET = string.ascii_uppercase + string.digits
 
 
@@ -372,7 +372,7 @@ async def batch_add_students_to_class(
             invalid_items.append(
                 StudentImportInvalidItem(
                     student_no=stu_no or "(空)",
-                    reason="学号需为 3~32 位字母、数字、下划线或连字符",
+                    reason="学号需为 6~32 位字母、数字、下划线或连字符，且至少包含 1 位数字",
                 )
             )
             continue

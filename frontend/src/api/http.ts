@@ -191,6 +191,8 @@ async function requestJson<TResponse>(options: RequestOptions): Promise<TRespons
   }
 
   if (response.status === 204) {
+    // 消费空响应体以确保底层连接正常收尾，避免浏览器在快速切页时记录 ERR_ABORTED
+    await response.text().catch(() => undefined);
     return undefined as TResponse;
   }
 

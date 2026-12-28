@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import type {
@@ -19,6 +19,7 @@ import {
   submitTeacherReviewDecisionApi,
 } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
+import { isAbortError } from "@/api/sseClient";
 import { getApiErrorMessage } from "@/utils/browser";
 import VersionDiffModal from "@/components/VersionDiffModal.vue";
 import ReviewWorkspacePanel from "@/components/teacher/ReviewWorkspacePanel.vue";
@@ -69,6 +70,8 @@ const loadingReport = ref<boolean>(false);
 const reportError = ref<string>("");
 const activeReport = ref<TeacherReviewReportDetailResponse | null>(null);
 let reportFetchSeq = 0;
+let reportAbortCtrl: AbortController | null = null;
+const singleQueueInitialized = ref<boolean>(false);
 
 const submittingDecision = ref<boolean>(false);
 
@@ -168,22 +171,28 @@ async function ensureAssignmentDetailLoaded(assignmentId: string): Promise<void>
 }
 
 async function loadSubmissionReport(submissionId: string): Promise<void> {
+  if (reportAbortCtrl) {
+    reportAbortCtrl.abort();
+  }
+  const ctrl = new AbortController();
+  reportAbortCtrl = ctrl;
   const seq = ++reportFetchSeq;
   loadingReport.value = true;
   reportError.value = "";
 
   try {
-    const detail = await getTeacherSubmissionReportApi(submissionId);
+    const detail = await getTeacherSubmissionReportApi(submissionId, ctrl.signal);
     if (seq !== reportFetchSeq) return;
     activeReport.value = detail;
     void ensureAssignmentDetailLoaded(detail.assignment_id);
   } catch (err: unknown) {
-    if (seq !== reportFetchSeq) return;
+    if (isAbortError(err) || ctrl.signal.aborted || seq !== reportFetchSeq) return;
     activeReport.value = null;
     reportError.value = getApiErrorMessage(err, "加载该次提交的评审报告失败，请重试");
   } finally {
     if (seq === reportFetchSeq) {
       loadingReport.value = false;
+      reportAbortCtrl = null;
     }
   }
 }
@@ -312,6 +321,8 @@ function handleStatusTabChange(nextTab: QueueStatusTab): void {
   page.value = 1;
   pinnedDirectItem.value = null;
   selectedSubmissionId.value = null;
+  activeReport.value = null;
+  activeAssignmentDetail.value = null;
   void syncUrlQueryWithState();
   void fetchQueue();
 }
@@ -458,10 +469,43 @@ watch(
   }
 );
 
+async function loadSinglePendingCountOnly(): Promise<void> {
+  try {
+    const res = await getTeacherReviewQueueApi({
+      status: "pending_teacher",
+      page: 1,
+      page_size: 1,
+    });
+    pendingTotalCount.value = res.pending_total_count;
+  } catch {
+    // 计数加载失败不阻塞套题核验模式
+  }
+}
+
+watch(reviewMode, async (nextMode) => {
+  if (nextMode === "single" && !singleQueueInitialized.value) {
+    singleQueueInitialized.value = true;
+    await loadAssignmentOptions();
+    await fetchQueue();
+  }
+});
+
 onMounted(async () => {
   const targetSubId = syncFiltersFromRouteQuery();
-  await loadAssignmentOptions();
-  await fetchQueue(targetSubId);
+  if (reviewMode.value === "single") {
+    singleQueueInitialized.value = true;
+    await loadAssignmentOptions();
+    await fetchQueue(targetSubId);
+  } else {
+    void loadSinglePendingCountOnly();
+  }
+});
+
+onBeforeUnmount(() => {
+  if (reportAbortCtrl) {
+    reportAbortCtrl.abort();
+    reportAbortCtrl = null;
+  }
 });
 </script>
 
@@ -697,17 +741,20 @@ onMounted(async () => {
 
 <style scoped>
 .queue-page {
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
   background: var(--bg);
+  overflow: hidden;
 }
 
 .review-layout {
-  height: calc(100vh - 56px);
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 312px 1fr;
+  grid-template-columns: clamp(236px, 21vw, 290px) 1fr;
   background: var(--surface);
+  overflow: hidden;
 }
 
 .col-list {
@@ -1066,10 +1113,15 @@ onMounted(async () => {
   line-height: 15px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 960px) {
+  .queue-page {
+    height: auto;
+    overflow: visible;
+  }
   .review-layout {
     grid-template-columns: 1fr;
     height: auto;
+    overflow: visible;
   }
   .col-list {
     max-height: 360px;

@@ -158,23 +158,23 @@ onMounted(() => {
 
         <!-- 学生分题得分与加权总分矩阵 -->
         <div class="ec-table-card" style="overflow-x: auto">
-          <table class="ec-table">
+          <table class="ec-table set-stats-table">
             <thead>
               <tr>
-                <th style="min-width: 150px">学生（学号）</th>
-                <th style="min-width: 130px">所属班级</th>
-                <th style="width: 108px">整组状态</th>
+                <th style="min-width: 126px">学生（学号）</th>
+                <th style="min-width: 112px">所属班级</th>
+                <th style="width: 96px">整组状态</th>
                 <th
                   v-for="(it, idx) in stats.items"
                   :key="it.assignment_id"
-                  style="min-width: 120px"
+                  style="min-width: 106px"
                 >
                   <div>题 {{ idx + 1 }} ({{ it.weight_percent }}%)</div>
                   <div class="th-sub">{{ it.title }}</div>
                 </th>
-                <th style="width: 108px">AI 加权分</th>
-                <th style="width: 108px">终审总分</th>
-                <th style="width: 96px; text-align: right">操作</th>
+                <th style="width: 92px">AI 加权分</th>
+                <th style="width: 92px">终审总分</th>
+                <th style="width: 82px; text-align: right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -254,7 +254,14 @@ onMounted(() => {
 .page-wrap {
   max-width: 1320px;
   margin: 0 auto;
-  padding: 18px 24px 40px;
+  padding: 18px 20px 40px;
+}
+
+.set-stats-table {
+  --ec-tbl-fs: 12.8px;
+  --ec-th-px: 10px;
+  --ec-td-px: 10px;
+  --ec-td-py: 11px;
 }
 
 .crumb-row {

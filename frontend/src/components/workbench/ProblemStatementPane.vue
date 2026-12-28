@@ -25,7 +25,7 @@ const emit = defineEmits<{
 const isStdLocked = computed<boolean>(() => {
   const a = props.assignment;
   if (!a) return true;
-  return !a.is_deadline_passed && !(a.deadline == null && props.isLockedCorrect);
+  return !a.is_deadline_passed && !props.isLockedCorrect;
 });
 
 const safeProblemHtml = computed<string>(() =>
@@ -86,7 +86,7 @@ const safeProblemHtml = computed<string>(() =>
           <AppIcon name="lock" :size="20" />
           <strong>参考答案 (std) 暂未开放</strong>
           <p v-if="assignment.deadline">
-            作业截止（{{ formatShortDateTime(assignment.deadline) }}）后将自动解锁教师参考答案。
+            通过本题（教师终审正确）或作业截止（{{ formatShortDateTime(assignment.deadline) }}）后将自动解锁教师参考答案。
           </p>
           <p v-else>
             本题为不限时间日常训练题，通过本题（教师终审正确）后将自动解锁教师参考答案。
@@ -95,7 +95,7 @@ const safeProblemHtml = computed<string>(() =>
         <div v-else-if="!assignment.reference_solution" class="std-state-card">
           <strong>教师暂未提供参考答案</strong>
           <p>
-            本题已过截止时间，但教师尚未上传标准参考解 (std)，你可以前往「题解区」查看同学分享。
+            本题已满足解锁条件，但教师尚未上传标准参考解 (std)，你可以前往「题解区」查看同学分享。
           </p>
         </div>
         <div v-else class="std-code-holder">
