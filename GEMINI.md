@@ -30,7 +30,7 @@
 - ❌ 多轮自主探测 Agent 循环、动态分层 Token 预算器、额外二审/复核大模型。
 - ❌ C/C++ 函数级反射驱动、多文件/多模块工程、`tree-sitter`、`libclang`、Valgrind。
 - ❌ 已停更的 `passlib`（必须使用 `pwdlib`）。
-- ❌ 超过设计文档范围的无序扩展物理数据表（除已确认的 5 张核心评审业务表 + `solution_posts` 题解社区扩展表共 6 张物理表外，禁止随意新增物理表）。
+- ❌ 超过设计文档及已确认需求范围的无序扩展物理数据表（当前已确认 12 张物理表：5 张核心评审业务表 + `solution_posts` 题解社区表 + `classes` / `class_students` / `assignment_sets` / `assignment_set_classes` / `assignment_set_items` / `set_submissions` 6 张班级与组题扩展表，禁止随意新增物理表）。
 
 ---
 
@@ -60,12 +60,12 @@
 ```text
 Code review system/
 ├── backend/
-│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、6 表 ORM、状态机与 27 个 /api/v1 接口（15 核心 + 12 扩展）
-│   │   ├── api/              # 路由层（auth / assignments / submissions / review_stream / teacher_assignments / teacher_reviews / teacher_students / leaderboard / profile / solutions）
+│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、12 表 ORM、状态机与 /api/v1 接口
+│   │   ├── api/              # 路由层（auth / assignments / submissions / review_stream / teacher_assignments / teacher_reviews / teacher_students / teacher_classes / teacher_bank / teacher_sets / teacher_set_reviews / student_sets / leaderboard / profile / solutions）
 │   │   ├── core/             # config.py / security.py / database.py
-│   │   ├── models/           # 6 张物理表 ORM（5 张核心评审业务表 + 1 张 solution_posts 题解社区扩展表）
-│   │   ├── schemas/          # 业务网关 REST DTO（鉴权与注册导入/作业/提交/排行榜/终审/学情统计/公开题库/个人中心/题解）
-│   │   ├── services/         # 业务逻辑、ZIP 导题解析与两段短事务编排
+│   │   ├── models/           # 12 张物理表 ORM（5 张核心评审表 + solution_posts + 6 张班级/套题/整组提交表）
+│   │   ├── schemas/          # 业务网关 REST DTO（鉴权与注册导入/作业/提交/排行榜/终审/学情统计/公开题库/个人中心/题解/班级/私有题库/套题组卷）
+│   │   ├── services/         # 业务逻辑、ZIP 导题解析、班级与组题加权编排、两段短事务编排
 │   │   └── scripts/          # seed_db.py（幂等种子初始化）/ seed_demo_class.py（可选 50 人演示班级数据填充）
 │   ├── review_engine/        # 独立轻量 AI 评审内核子包（进程内直调，零 Web/ORM 依赖）
 │   │   ├── schemas.py        # 评审流水线核心 Pydantic 契约、SSE StageEvent 与 L1 校验规则（含 L1_SCORE_OOB）
@@ -75,7 +75,7 @@ Code review system/
 │   │   ├── llm_client.py
 │   │   ├── guardrails.py     # L1 错误解析 + L2 双语防泄露扫描器（全字段覆盖）+ 安全模板
 │   │   └── pipeline.py       # 4 步确定性单向流水线
-│   ├── alembic/              # Alembic 异步迁移脚本（0001 ~ 0004）
+│   ├── alembic/              # Alembic 异步迁移脚本（0001 ~ 0005）
 │   └── pyproject.toml
 ├── sandbox/
 │   ├── Dockerfile            # educode-sandbox:alpine 多语言加固镜像
@@ -136,8 +136,8 @@ Code review system/
 
 ## 5. 数据库、状态机与两段短事务规范
 
-1. **6 表模型与约束（5 核心表 + 1 扩展表，对应 Alembic `0001`~`0004` 迁移）**：
-   - 严格维护 `users`（含可空 `phone` 及部分唯一索引 `uq_users_phone_not_null`，迁移 `0004`）、`assignments`（含 `reference_solution` 截止后公开参考解与可空 `deadline` 公开训练题支持，迁移 `0002`~`0003`）、`submissions`、`review_reports`、`teacher_reviews` 五张核心评审业务表及 `solution_posts`（题解社区，迁移 `0002`）扩展表，共 6 张物理表与 Alembic `0001`~`0004` 异步迁移。
+1. **12 表模型与约束（5 核心表 + 1 题解表 + 6 班级与组题扩展表，对应 Alembic `0001`~`0005` 迁移）**：
+   - 严格维护 `users`（含可空 `phone` 及部分唯一索引 `uq_users_phone_not_null`，迁移 `0004`）、`assignments`（含 `reference_solution`、可空 `deadline`、`scope`/`bank_status`/`source_problem_id` 用途隔离，迁移 `0002`~`0005`）、`submissions`（含 `ai_passed` 套题达标暂存态）、`review_reports`、`teacher_reviews` 五张核心评审业务表，`solution_posts`（题解社区，迁移 `0002`），以及 `classes`、`class_students`、`assignment_sets`、`assignment_set_classes`、`assignment_set_items`、`set_submissions` 六张班级管理与组题加权扩展表（迁移 `0005`），共 12 张物理表。
    - `submissions` 必须建立 3 个部分唯一索引：
      - `uq_sub_one_correct_per_stu`（防同一生同题重复标 `correct`）
      - `uq_sub_one_pending_per_stu`（防重复入队 `pending_teacher`）

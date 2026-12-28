@@ -131,7 +131,7 @@ async def list_my_submissions(
     student: User,
 ) -> list[SubmissionHistoryItemResponse]:
     """返回当前登录学生在该作业下的全部历史提交版本（按 version_no DESC）。"""
-    asg = await get_published_assignment(db, assignment_id)
+    asg = await get_published_assignment(db, assignment_id, student=student)
 
     stmt = (
         select(Submission)

@@ -996,7 +996,9 @@ async def test_iss05_seed_database_persists_reference_solution_and_preserves_dea
         first_res = await seed_database(db, app_env="development")
         assert first_res["assignments_created"] == 9
 
-        seeded_rows = (await db.execute(select(Assignment))).scalars().all()
+        seeded_rows = (
+            await db.execute(select(Assignment).where(Assignment.scope == "public"))
+        ).scalars().all()
         assert len(seeded_rows) == 9
         assert all(bool(a.reference_solution and a.reference_solution.strip()) for a in seeded_rows)
 
@@ -1017,12 +1019,24 @@ async def test_iss05_seed_database_persists_reference_solution_and_preserves_dea
         # 二次默认幂等运行（overwrite_existing=False）
         second_res = await seed_database(db, app_env="development")
         assert second_res["assignments_created"] == 0
+        assert second_res["classes_created"] == 0
+        assert second_res["sets_created"] == 0
 
         after_public = (
-            await db.execute(select(Assignment).where(Assignment.title == public_title))
+            await db.execute(
+                select(Assignment).where(
+                    Assignment.title == public_title,
+                    Assignment.scope == "public",
+                )
+            )
         ).scalar_one()
         after_backfill = (
-            await db.execute(select(Assignment).where(Assignment.title == backfill_title))
+            await db.execute(
+                select(Assignment).where(
+                    Assignment.title == backfill_title,
+                    Assignment.scope == "public",
+                )
+            )
         ).scalar_one()
         assert after_public.deadline is None  # 未被强行重置为未来时间！
         assert bool(after_backfill.reference_solution and after_backfill.reference_solution.strip())
@@ -1030,7 +1044,12 @@ async def test_iss05_seed_database_persists_reference_solution_and_preserves_dea
         # 显式 overwrite_existing=True 时可强制恢复种子未来截止时间
         await seed_database(db, app_env="development", overwrite_existing=True)
         reset_public = (
-            await db.execute(select(Assignment).where(Assignment.title == public_title))
+            await db.execute(
+                select(Assignment).where(
+                    Assignment.title == public_title,
+                    Assignment.scope == "public",
+                )
+            )
         ).scalar_one()
         assert reset_public.deadline is not None
 

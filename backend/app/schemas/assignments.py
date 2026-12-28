@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
+    SetSubmissionStatus,
     StudentAssignmentViewStatus,
 )
 from review_engine.schemas import (
@@ -70,6 +71,30 @@ class AssignmentListItemResponse(BaseModel):
     updated_at: datetime
 
 
+class StudentSetSiblingNavDTO(BaseModel):
+    """工作台顶部切题导航用的同套题姐妹题简要信息。"""
+
+    assignment_id: UUID
+    title: str
+    weight_percent: float
+    is_ai_passed: bool = False
+    needs_revision: bool = False
+
+
+class StudentAssignmentSetContextDTO(BaseModel):
+    """若当前作业属于某个作业套题，则附加套题上下文与锁定状态。"""
+
+    set_id: UUID
+    set_title: str
+    weight_percent: float
+    set_status: SetSubmissionStatus
+    is_set_locked: bool = False
+    is_ai_passed: bool = False
+    needs_revision: bool = False
+    best_ai_passed_score: float | None = None
+    siblings: list[StudentSetSiblingNavDTO] = Field(default_factory=list)
+
+
 class StudentAssignmentDetailResponse(BaseModel):
     """GET /api/v1/assignments/{id} 学生端作业详情（隐藏用例已彻底剥离）。"""
 
@@ -99,6 +124,7 @@ class StudentAssignmentDetailResponse(BaseModel):
     my_latest_ai_score: float | None = None
     my_final_score: float | None = None
     is_locked_correct: bool = False
+    set_context: StudentAssignmentSetContextDTO | None = None
     created_at: datetime
     updated_at: datetime
 

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.assignment import Assignment
+from app.models.assignment_set import AssignmentSet, AssignmentSetItem, SetSubmission
 from app.models.submission import Submission
 from app.models.user import User
 from app.schemas.assignments import (
@@ -19,11 +20,15 @@ from app.schemas.assignments import (
     AssignmentUpdateRequest,
     PublicTestCaseDTO,
     StudentAssignmentDetailResponse,
+    StudentAssignmentSetContextDTO,
+    StudentSetSiblingNavDTO,
     TeacherAssignmentDetailResponse,
 )
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
+    AssignmentScope,
+    SetSubmissionStatus,
     StudentAssignmentViewStatus,
     SubmissionStatus,
     UserRole,
@@ -150,8 +155,13 @@ async def list_assignments_for_user(
     db: AsyncSession,
     current_user: User,
 ) -> list[AssignmentListItemResponse]:
-    """查询作业大厅列表（学生仅看已发布作业，教师仅看本人创建的作业）。"""
-    stmt = select(Assignment).order_by(Assignment.created_at.desc(), Assignment.id.asc())
+    """查询作业列表（自动隔离私有题库与套题快照副本：学生仅看公开/独立已发布作业，教师仅看本人公开/独立作业）。"""
+    visible_scopes = (AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)
+    stmt = (
+        select(Assignment)
+        .where(Assignment.scope.in_(visible_scopes))
+        .order_by(Assignment.created_at.desc(), Assignment.id.asc())
+    )
     if current_user.role == UserRole.STUDENT.value:
         stmt = stmt.where(Assignment.is_published.is_(True))
     elif current_user.role == UserRole.TEACHER.value:
@@ -279,13 +289,128 @@ async def get_assignment_detail_for_user(
         (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
     )
 
-    is_deadline_passed = (asg.deadline is not None) and (
-        datetime.now(UTC) >= _ensure_utc(asg.deadline)
+    # 若本题为套题快照项，装配套题上下文（权重、锁定状态、历次最高 AI 达标分、同套切题导航）
+    set_context: StudentAssignmentSetContextDTO | None = None
+    effective_deadline = asg.deadline
+    if asg.scope == AssignmentScope.SET_ITEM.value:
+        item_row = (
+            await db.execute(
+                select(AssignmentSetItem)
+                .options(
+                    selectinload(AssignmentSetItem.assignment_set)
+                    .selectinload(AssignmentSet.items)
+                    .selectinload(AssignmentSetItem.assignment)
+                )
+                .where(AssignmentSetItem.assignment_id == asg.id)
+            )
+        ).scalar_one_or_none()
+        if item_row is not None and item_row.assignment_set is not None:
+            aset = item_row.assignment_set
+            effective_deadline = aset.deadline
+            ss = (
+                await db.execute(
+                    select(SetSubmission).where(
+                        SetSubmission.set_id == aset.id,
+                        SetSubmission.student_id == current_user.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            set_st = (
+                SetSubmissionStatus(ss.status)
+                if ss is not None
+                else SetSubmissionStatus.IN_PROGRESS
+            )
+            is_set_locked = set_st in (
+                SetSubmissionStatus.PENDING_TEACHER,
+                SetSubmissionStatus.CORRECT,
+            )
+            snap_by_asg: dict[str, dict[str, Any]] = {}
+            if ss is not None and isinstance(ss.item_snapshots, list):
+                for entry in ss.item_snapshots:
+                    if isinstance(entry, dict) and entry.get("assignment_id"):
+                        snap_by_asg[str(entry["assignment_id"])] = entry
+
+            sib_ids = [it.assignment_id for it in aset.items]
+            sib_subs = list(
+                (
+                    await db.execute(
+                        select(Submission)
+                        .options(selectinload(Submission.review_report))
+                        .where(
+                            Submission.student_id == current_user.id,
+                            Submission.assignment_id.in_(sib_ids),
+                            Submission.status.in_(
+                                [SubmissionStatus.AI_PASSED.value, SubmissionStatus.CORRECT.value]
+                            ),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            best_score_by_asg: dict[UUID, float] = {}
+            for s in sib_subs:
+                if s.review_report is None:
+                    continue
+                sc = float(s.review_report.ai_score)
+                prev_best = best_score_by_asg.get(s.assignment_id)
+                if prev_best is None or sc > prev_best:
+                    best_score_by_asg[s.assignment_id] = sc
+
+            siblings_nav: list[StudentSetSiblingNavDTO] = []
+            for sib in sorted(aset.items, key=lambda x: x.sort_order):
+                snap = snap_by_asg.get(str(sib.assignment_id))
+                sib_passed = is_set_locked or (sib.assignment_id in best_score_by_asg)
+                sib_rev = (
+                    set_st == SetSubmissionStatus.RETURNED
+                    and not sib_passed
+                    and bool(snap.get("needs_revision", False))
+                    if snap
+                    else False
+                )
+                siblings_nav.append(
+                    StudentSetSiblingNavDTO(
+                        assignment_id=sib.assignment_id,
+                        title=sib.assignment.title,
+                        weight_percent=float(sib.weight_percent),
+                        is_ai_passed=sib_passed,
+                        needs_revision=sib_rev,
+                    )
+                )
+
+            cur_snap = snap_by_asg.get(str(asg.id))
+            cur_passed = is_set_locked or (asg.id in best_score_by_asg)
+            cur_best_score = (
+                float(cur_snap["ai_score"])
+                if (is_set_locked and cur_snap and cur_snap.get("ai_score") is not None)
+                else best_score_by_asg.get(asg.id)
+            )
+            cur_rev = (
+                set_st == SetSubmissionStatus.RETURNED
+                and not cur_passed
+                and bool(cur_snap.get("needs_revision", False))
+                if cur_snap
+                else False
+            )
+            set_context = StudentAssignmentSetContextDTO(
+                set_id=aset.id,
+                set_title=aset.title,
+                weight_percent=float(item_row.weight_percent),
+                set_status=set_st,
+                is_set_locked=is_set_locked,
+                is_ai_passed=cur_passed,
+                needs_revision=cur_rev,
+                best_ai_passed_score=cur_best_score,
+                siblings=siblings_nav,
+            )
+
+    is_deadline_passed = (effective_deadline is not None) and (
+        datetime.now(UTC) >= _ensure_utc(effective_deadline)
     )
     raw_ref = (asg.reference_solution or "").strip()
     has_ref = bool(raw_ref)
     can_view_ref = has_ref and (
-        is_deadline_passed or (asg.deadline is None and is_locked_correct)
+        is_deadline_passed or (effective_deadline is None and is_locked_correct)
     )
 
     return StudentAssignmentDetailResponse(
@@ -302,7 +427,7 @@ async def get_assignment_detail_for_user(
         ai_pass_threshold=float(asg.ai_pass_threshold),
         max_score=float(asg.max_score),
         policy_level=AssignmentPolicyLevel(asg.policy_level),
-        deadline=asg.deadline,
+        deadline=effective_deadline,
         is_published=asg.is_published,
         is_deadline_passed=is_deadline_passed,
         has_reference_solution=has_ref,
@@ -313,6 +438,7 @@ async def get_assignment_detail_for_user(
         my_latest_ai_score=my_ai_score,
         my_final_score=my_final_score,
         is_locked_correct=is_locked_correct,
+        set_context=set_context,
         created_at=asg.created_at,
         updated_at=asg.updated_at,
     )

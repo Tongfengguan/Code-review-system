@@ -113,9 +113,31 @@ const deadlineExpired = computed<boolean>(() =>
 
 const isLockedCorrect = computed<boolean>(() =>
   Boolean(
-    assignment.value?.is_locked_correct || assignment.value?.my_latest_status === "correct"
+    assignment.value?.is_locked_correct ||
+      assignment.value?.my_latest_status === "correct" ||
+      assignment.value?.set_context?.is_set_locked
   )
 );
+
+const setContext = computed(() => assignment.value?.set_context ?? null);
+
+interface SwitcherOptionItem {
+  id: string;
+  label: string;
+}
+
+const navItems = computed<SwitcherOptionItem[]>(() => {
+  if (setContext.value && setContext.value.siblings.length > 0) {
+    return setContext.value.siblings.map((s, idx) => {
+      const mark = s.needs_revision ? " [需修改]" : s.is_ai_passed ? " ✓" : "";
+      return {
+        id: s.assignment_id,
+        label: `题${idx + 1}: ${s.title} (${s.weight_percent}%)${mark}`,
+      };
+    });
+  }
+  return hallAssignments.value.map((a) => ({ id: a.id, label: a.title }));
+});
 
 const isViewingSnapshot = computed<boolean>(() => viewingSubmissionId.value !== null);
 
@@ -137,8 +159,12 @@ const monaco = useMonacoBridge(editorHostRef, {
 const editorTheme = monaco.editorTheme;
 
 async function refreshHistoryList(targetAssignmentId: string): Promise<void> {
-  const mySubs = await listMySubmissionsApi(targetAssignmentId);
+  const [mySubs, latestDetail] = await Promise.all([
+    listMySubmissionsApi(targetAssignmentId),
+    getStudentAssignmentDetailApi(targetAssignmentId),
+  ]);
   historyList.value = [...mySubs].sort((a, b) => b.version_no - a.version_no);
+  assignment.value = latestDetail;
 }
 
 const review = useWorkbenchReviewStream({
@@ -192,6 +218,16 @@ const lockOrDeadlineBanner = computed<{
       text: `正在回看历史提交版本 v${hit?.version_no ?? "?"}（只读快照模式）`,
     };
   }
+  if (setContext.value?.is_set_locked) {
+    return {
+      type: "correct",
+      icon: "lock",
+      text:
+        setContext.value.set_status === "correct"
+          ? `所属套题《${setContext.value.set_title}》已通过教师人工终审，本题代码已锁定归档`
+          : `所属套题《${setContext.value.set_title}》已整组提交待教师终审，审核完成前不可修改提交`,
+    };
+  }
   if (isLockedCorrect.value) {
     const fs = assignment.value?.my_final_score ?? review.activeFinalScore.value;
     return {
@@ -211,7 +247,7 @@ const lockOrDeadlineBanner = computed<{
 });
 
 const currentNavIndex = computed<number>(() =>
-  hallAssignments.value.findIndex((a) => a.id === assignmentId.value)
+  navItems.value.findIndex((a) => a.id === assignmentId.value)
 );
 
 async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
@@ -291,8 +327,16 @@ function handleSwitchAssignment(nextId: string): void {
 function stepNeighborAssignment(delta: number): void {
   const idx = currentNavIndex.value;
   if (idx < 0) return;
-  const target = hallAssignments.value[idx + delta];
+  const target = navItems.value[idx + delta];
   if (target) handleSwitchAssignment(target.id);
+}
+
+function goBackParent(): void {
+  if (setContext.value) {
+    void router.push(`/sets/${encodeURIComponent(setContext.value.set_id)}`);
+  } else {
+    void router.push("/hall");
+  }
 }
 
 async function handleResetStarter(): Promise<void> {
@@ -373,8 +417,8 @@ onMounted(() => {
     <!-- 顶部工作台导航栏 -->
     <header class="wb-topbar">
       <div class="wb-top-l">
-        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="router.push('/hall')">
-          ← 作业大厅
+        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="goBackParent">
+          {{ setContext ? `← 返回套题` : "← 作业大厅" }}
         </button>
 
         <button
@@ -395,9 +439,9 @@ onMounted(() => {
           @change="handleSwitchAssignment"
         >
           <el-option
-            v-for="item in hallAssignments"
+            v-for="item in navItems"
             :key="item.id"
-            :label="item.title"
+            :label="item.label"
             :value="item.id"
           />
         </el-select>
@@ -405,7 +449,7 @@ onMounted(() => {
         <button
           type="button"
           class="nav-arrow"
-          :disabled="currentNavIndex < 0 || currentNavIndex >= hallAssignments.length - 1"
+          :disabled="currentNavIndex < 0 || currentNavIndex >= navItems.length - 1"
           title="下一题"
           @click="stepNeighborAssignment(1)"
         >
@@ -477,6 +521,21 @@ onMounted(() => {
         <span v-if="draftSavedHint" class="draft-tip">
           <AppIcon name="dot" :size="10" />
           {{ draftSavedHint }}
+        </span>
+        <span
+          v-if="setContext"
+          class="ec-badge"
+          :class="setContext.needs_revision ? 'b-amber' : setContext.is_ai_passed ? 'b-green' : 'b-blue'"
+          :title="`所属套题：${setContext.set_title}（权重 ${setContext.weight_percent}%）`"
+        >
+          权重 {{ setContext.weight_percent }}% ·
+          {{
+            setContext.needs_revision
+              ? "需修改"
+              : setContext.is_ai_passed && setContext.best_ai_passed_score != null
+                ? `最高 ${setContext.best_ai_passed_score.toFixed(1)} 分`
+                : "未达标"
+          }}
         </span>
         <span
           v-if="assignment"
@@ -697,15 +756,17 @@ onMounted(() => {
 }
 
 .wb-topbar {
-  height: 50px;
+  min-height: 50px;
+  height: auto;
   background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1.5px solid var(--border);
-  padding: 0 14px;
+  padding: 6px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   flex-shrink: 0;
   z-index: 20;
 }
@@ -713,12 +774,13 @@ onMounted(() => {
 .wb-top-l {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
 
 .prob-switcher {
-  width: 228px;
+  width: clamp(148px, 16vw, 228px);
 }
 
 .nav-arrow {
@@ -750,7 +812,9 @@ onMounted(() => {
 .wb-top-c {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
 }
 
 .kbd-hint {
@@ -765,8 +829,11 @@ onMounted(() => {
 .wb-top-r {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 12.8px;
+  min-width: 0;
+  margin-left: auto;
 }
 
 .draft-tip {
@@ -781,20 +848,27 @@ onMounted(() => {
   min-height: 0;
   padding: 10px;
   display: grid;
-  grid-template-columns: minmax(290px, 29%) minmax(360px, 39%) minmax(330px, 32%);
+  grid-template-columns: minmax(260px, 29%) minmax(340px, 39%) minmax(300px, 32%);
   gap: 10px;
 }
 
 .wb-main.collapsed-left {
-  grid-template-columns: minmax(420px, 56%) minmax(360px, 44%);
+  grid-template-columns: minmax(380px, 56%) minmax(320px, 44%);
 }
 
 .wb-main.collapsed-right {
-  grid-template-columns: minmax(340px, 38%) minmax(460px, 62%);
+  grid-template-columns: minmax(300px, 38%) minmax(420px, 62%);
 }
 
 .wb-main.collapsed-both {
   grid-template-columns: 1fr;
+}
+
+@media (max-width: 1360px) {
+  .kbd-hint,
+  .draft-tip {
+    display: none;
+  }
 }
 
 /* 中栏：暗色代码编辑器 */

@@ -28,6 +28,14 @@ class Assignment(Base):
             "policy_level IN ('strict_socratic', 'guided_hint')",
             name="ck_assignments_policy_level",
         ),
+        CheckConstraint(
+            "scope IN ('bank', 'set_item', 'public', 'standalone')",
+            name="ck_assignments_scope",
+        ),
+        CheckConstraint(
+            "bank_status IN ('draft', 'ready')",
+            name="ck_assignments_bank_status",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -83,6 +91,23 @@ class Assignment(Base):
         nullable=False,
         default=True,
         server_default=text("true"),
+    )
+    scope: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="public",
+        server_default=text("'public'"),
+    )
+    bank_status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="ready",
+        server_default=text("'ready'"),
+    )
+    source_problem_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("assignments.id", ondelete="SET NULL"),
+        nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),

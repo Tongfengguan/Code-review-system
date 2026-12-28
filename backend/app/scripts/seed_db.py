@@ -16,9 +16,15 @@ from app.core.config import DEV_ENV_NAME, REPO_ROOT, settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password, verify_password
 from app.models.assignment import Assignment
+from app.models.assignment_set import (
+    AssignmentSet,
+    AssignmentSetClass,
+    AssignmentSetItem,
+)
+from app.models.course_class import ClassStudent, CourseClass
 from app.models.user import User
 from app.schemas.assignments import AssignmentCreateRequest
-from app.schemas.enums import UserRole
+from app.schemas.enums import AssignmentScope, BankProblemStatus, UserRole
 
 DEFAULT_FUTURE_DEADLINE = datetime(2027, 6, 30, 23, 59, 59, tzinfo=UTC)
 PUBLIC_PROBLEMS_JSON_PATH = REPO_ROOT / "datasets" / "public_problems.json"
@@ -300,7 +306,14 @@ async def seed_database(
         )
 
         res = await session.execute(
-            select(Assignment).where(Assignment.title == spec.title).limit(1)
+            select(Assignment)
+            .where(
+                Assignment.title == spec.title,
+                Assignment.scope.in_(
+                    (AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)
+                ),
+            )
+            .limit(1)
         )
         existing_asg = res.scalar_one_or_none()
 
@@ -318,6 +331,8 @@ async def seed_database(
             "policy_level": spec.policy_level.value,
             "deadline": deadline_utc,
             "is_published": spec.is_published,
+            "scope": AssignmentScope.PUBLIC.value,
+            "bank_status": BankProblemStatus.READY.value,
             "updated_at": now,
         }
 
@@ -337,12 +352,269 @@ async def seed_database(
                 existing_asg.updated_at = now
                 assignments_updated += 1
 
+    # 幂等初始化演示班级、教师私有题库（含草稿与已完成题）以及分班作业套题
+    classes_created = 0
+    bank_problems_created = 0
+    sets_created = 0
+
+    if assignments_json_path is None:
+        # 1. 初始化 2 个演示班级并分配学生（体现多对多关系与分班隔离）
+        stu_rows = list(
+            (
+                await session.execute(
+                    select(User).where(
+                        User.username.in_(["2023300057", "2023300058", "2023300059"])
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        stu_by_no = {u.username: u for u in stu_rows}
+
+        class_specs = [
+            (
+                "SE2023-01",
+                "2023级软件工程1班",
+                "数据结构与算法实践（主修班），包含全部基础与进阶作业套题",
+                ["2023300057", "2023300058"],
+            ),
+            (
+                "CS2023-02",
+                "2023级计算机科学2班",
+                "程序设计基础强化班（选修/分班演示，分配不同套题）",
+                ["2023300058", "2023300059"],
+            ),
+        ]
+        seeded_classes: dict[str, CourseClass] = {}
+        for code, cname, desc, member_nos in class_specs:
+            cls = (
+                await session.execute(
+                    select(CourseClass).where(CourseClass.class_code == code).limit(1)
+                )
+            ).scalar_one_or_none()
+            if cls is None:
+                cls = CourseClass(
+                    teacher_id=teacher_user.id,
+                    name=cname,
+                    class_code=code,
+                    description=desc,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(cls)
+                await session.flush()
+                classes_created += 1
+            seeded_classes[code] = cls
+
+            existing_mems = set(
+                (
+                    await session.execute(
+                        select(ClassStudent.student_id).where(ClassStudent.class_id == cls.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for sno in member_nos:
+                u = stu_by_no.get(sno)
+                if u is not None and u.id not in existing_mems:
+                    session.add(ClassStudent(class_id=cls.id, student_id=u.id, joined_at=now))
+
+        # 2. 初始化教师私有题库（4 道「已完成」+ 1 道「编辑中草稿」，学生均绝对不可见）
+        course_specs = _load_specs_from_json_file(REPO_ROOT / "datasets" / "seed_assignments.json")
+        bank_ready_list: list[Assignment] = []
+        for spec in course_specs:
+            bank_title = f"[题库] {spec.title}"
+            existing_bank = (
+                await session.execute(
+                    select(Assignment)
+                    .where(
+                        Assignment.teacher_id == teacher_user.id,
+                        Assignment.scope == AssignmentScope.BANK.value,
+                        Assignment.title == bank_title,
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if existing_bank is None:
+                entry_sig_json = (
+                    spec.entry_signature.model_dump(mode="json")
+                    if hasattr(spec.entry_signature, "model_dump")
+                    else dict(spec.entry_signature or {})
+                )
+                existing_bank = Assignment(
+                    teacher_id=teacher_user.id,
+                    title=bank_title,
+                    description_md=spec.description_md,
+                    language=spec.language.value,
+                    starter_code=spec.starter_code,
+                    reference_solution=spec.reference_solution,
+                    entry_signature=entry_sig_json,
+                    rubric_config=[r.model_dump(mode="json") for r in spec.rubric_config],
+                    test_cases_config=[c.model_dump(mode="json") for c in spec.test_cases_config],
+                    ai_pass_threshold=spec.ai_pass_threshold,
+                    max_score=spec.max_score,
+                    policy_level=spec.policy_level.value,
+                    deadline=None,
+                    is_published=False,
+                    scope=AssignmentScope.BANK.value,
+                    bank_status=BankProblemStatus.READY.value,
+                    source_problem_id=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(existing_bank)
+                await session.flush()
+                bank_problems_created += 1
+            bank_ready_list.append(existing_bank)
+
+        draft_title = "【草稿】递归汉诺塔移动步数统计（编辑中）"
+        existing_draft = (
+            await session.execute(
+                select(Assignment)
+                .where(
+                    Assignment.teacher_id == teacher_user.id,
+                    Assignment.scope == AssignmentScope.BANK.value,
+                    Assignment.title == draft_title,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_draft is None:
+            session.add(
+                Assignment(
+                    teacher_id=teacher_user.id,
+                    title=draft_title,
+                    description_md=(
+                        "### 题目草稿\n\n"
+                        "给定盘子数量 `n`，请编写函数返回移动步数（待补充边界用例与 Rubric）。"
+                    ),
+                    language="python",
+                    starter_code="def hanoi_steps(n: int) -> int:\n    # TODO\n    return 0\n",
+                    reference_solution=None,
+                    entry_signature={"name": "hanoi_steps", "required_args": 1, "total_args": 1},
+                    rubric_config=[],
+                    test_cases_config=[],
+                    ai_pass_threshold=60.0,
+                    max_score=100.0,
+                    policy_level="strict_socratic",
+                    deadline=None,
+                    is_published=False,
+                    scope=AssignmentScope.BANK.value,
+                    bank_status=BankProblemStatus.DRAFT.value,
+                    source_problem_id=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            bank_problems_created += 1
+
+        # 3. 组卷并发布 2 套演示作业套题（展示多班发布与分班差异）
+        if len(bank_ready_list) >= 2:
+            set_defs: list[tuple[str, str, list[str], list[tuple[Assignment, float]]]] = [
+                (
+                    "第 1 周：程序设计基础综合套题",
+                    (
+                        "本套题包含 2 道基础编程题，按 40% / 60% 权重计算总分；"
+                        "需全部题目通过测试且达到 AI 初审门槛分后方可整组提交。"
+                    ),
+                    ["SE2023-01", "CS2023-02"],
+                    [(bank_ready_list[0], 40.0), (bank_ready_list[1], 60.0)],
+                ),
+            ]
+            if len(bank_ready_list) >= 4:
+                set_defs.append(
+                    (
+                        "第 2 周：C/C++ 与算法进阶套题（软工1班专属）",
+                        "软件工程1班进阶训练套题，包含 2 道题目各占 50% 权重；2 班学生不可见。",
+                        ["SE2023-01"],
+                        [(bank_ready_list[2], 50.0), (bank_ready_list[3], 50.0)],
+                    )
+                )
+
+            for s_title, s_desc, cls_codes, s_items in set_defs:
+                existing_set = (
+                    await session.execute(
+                        select(AssignmentSet)
+                        .where(
+                            AssignmentSet.teacher_id == teacher_user.id,
+                            AssignmentSet.title == s_title,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing_set is not None:
+                    continue
+
+                new_set = AssignmentSet(
+                    teacher_id=teacher_user.id,
+                    title=s_title,
+                    description_md=s_desc,
+                    deadline=DEFAULT_FUTURE_DEADLINE,
+                    is_published=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(new_set)
+                await session.flush()
+
+                for code in cls_codes:
+                    c_obj = seeded_classes.get(code)
+                    if c_obj is not None:
+                        session.add(
+                            AssignmentSetClass(
+                                set_id=new_set.id,
+                                class_id=c_obj.id,
+                                assigned_at=now,
+                            )
+                        )
+
+                for sort_idx, (src_prob, weight_pct) in enumerate(s_items):
+                    clean_title = src_prob.title.removeprefix("[题库] ").strip()
+                    snap_asg = Assignment(
+                        teacher_id=teacher_user.id,
+                        title=clean_title,
+                        description_md=src_prob.description_md,
+                        language=src_prob.language,
+                        starter_code=src_prob.starter_code,
+                        reference_solution=src_prob.reference_solution,
+                        entry_signature=dict(src_prob.entry_signature or {}),
+                        rubric_config=list(src_prob.rubric_config or []),
+                        test_cases_config=list(src_prob.test_cases_config or []),
+                        ai_pass_threshold=float(src_prob.ai_pass_threshold),
+                        max_score=float(src_prob.max_score),
+                        policy_level=src_prob.policy_level,
+                        deadline=DEFAULT_FUTURE_DEADLINE,
+                        is_published=True,
+                        scope=AssignmentScope.SET_ITEM.value,
+                        bank_status=BankProblemStatus.READY.value,
+                        source_problem_id=src_prob.id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(snap_asg)
+                    await session.flush()
+                    session.add(
+                        AssignmentSetItem(
+                            set_id=new_set.id,
+                            assignment_id=snap_asg.id,
+                            source_problem_id=src_prob.id,
+                            weight_percent=weight_pct,
+                            sort_order=sort_idx,
+                        )
+                    )
+                sets_created += 1
+
     await session.commit()
     return {
         "users_created": users_created,
         "users_updated": users_updated,
         "assignments_created": assignments_created,
         "assignments_updated": assignments_updated,
+        "classes_created": classes_created,
+        "bank_problems_created": bank_problems_created,
+        "sets_created": sets_created,
         "assignments_source": source_label,
     }
 

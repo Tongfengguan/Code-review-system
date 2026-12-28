@@ -22,14 +22,26 @@ import { ApiHttpError } from "@/api/http";
 import { getApiErrorMessage } from "@/utils/browser";
 import VersionDiffModal from "@/components/VersionDiffModal.vue";
 import ReviewWorkspacePanel from "@/components/teacher/ReviewWorkspacePanel.vue";
+import TeacherSetReviewPanel from "@/components/teacher/TeacherSetReviewPanel.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
 import AppIcon from "@/components/AppIcon.vue";
 import { formatLanguageLabel, formatShortDateTime } from "@/utils/format";
 
 type QueueStatusTab = "pending_teacher" | "correct" | "returned";
+type ReviewModeKey = "sets" | "single";
 
 const route = useRoute();
 const router = useRouter();
+
+const reviewMode = ref<ReviewModeKey>(
+  route.query.mode === "single" ||
+    Boolean(route.query.assignment_id) ||
+    Boolean(route.query.submission_id)
+    ? "single"
+    : "sets"
+);
+const setPendingTotalCount = ref<number>(0);
+const setReviewPanelRef = ref<InstanceType<typeof TeacherSetReviewPanel> | null>(null);
 
 const assignments = ref<AssignmentListItemResponse[]>([]);
 const assignmentDetailCache = new Map<string, TeacherAssignmentDetailResponse>();
@@ -455,20 +467,50 @@ onMounted(async () => {
 
 <template>
   <div class="queue-page">
-    <TeacherTopbar active-tab="queue" :pending-count="pendingTotalCount">
+    <TeacherTopbar
+      active-tab="queue"
+      :pending-count="pendingTotalCount + setPendingTotalCount"
+    >
       <template #actions>
+        <div class="mode-switch" role="tablist" aria-label="核验模式切换">
+          <button
+            type="button"
+            class="ms-btn"
+            :class="{ active: reviewMode === 'sets' }"
+            @click="reviewMode = 'sets'"
+          >
+            套题整组核验
+            <span v-if="setPendingTotalCount > 0" class="ms-cnt">{{ setPendingTotalCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="ms-btn"
+            :class="{ active: reviewMode === 'single' }"
+            @click="reviewMode = 'single'"
+          >
+            单题/公开题核验
+            <span v-if="pendingTotalCount > 0" class="ms-cnt">{{ pendingTotalCount }}</span>
+          </button>
+        </div>
+
         <button
           type="button"
           class="ec-btn ec-btn-ghost ec-btn-sm"
           :disabled="loadingQueue"
-          @click="fetchQueue()"
+          @click="reviewMode === 'sets' ? setReviewPanelRef?.refresh() : fetchQueue()"
         >
           刷新队列
         </button>
       </template>
     </TeacherTopbar>
 
-    <main class="review-layout">
+    <TeacherSetReviewPanel
+      v-if="reviewMode === 'sets'"
+      ref="setReviewPanelRef"
+      @pending-count-change="setPendingTotalCount = $event"
+    />
+
+    <main v-else class="review-layout">
       <!-- ==================== 左列：待审 / 已审提交队列面板 ==================== -->
       <aside class="col-list">
         <div class="list-filter">
@@ -982,6 +1024,46 @@ onMounted(async () => {
   background: var(--surface);
   display: flex;
   justify-content: center;
+}
+
+.mode-switch {
+  display: inline-flex;
+  background: var(--subtle);
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+
+.ms-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.2px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ms-btn.active {
+  background: var(--surface);
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+.ms-cnt {
+  background: var(--primary);
+  color: #fff;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 15px;
 }
 
 @media (max-width: 1100px) {

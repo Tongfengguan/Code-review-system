@@ -49,6 +49,7 @@ const diffContainerRef = ref<HTMLDivElement | null>(null);
 let diffEditorInstance: MonacoApi.editor.IStandaloneDiffEditor | null = null;
 let originalModel: MonacoApi.editor.ITextModel | null = null;
 let modifiedModel: MonacoApi.editor.ITextModel | null = null;
+let loadedMonaco: typeof MonacoApi | null = null;
 let activeFetchSeq = 0;
 
 const dialogVisible = computed<boolean>({
@@ -63,6 +64,7 @@ const hasVersionSelectors = computed<boolean>(() => props.versions.length >= 2);
  */
 function disposeDiffResources(): void {
   if (diffEditorInstance) {
+    diffEditorInstance.setModel(null);
     diffEditorInstance.dispose();
     diffEditorInstance = null;
   }
@@ -124,6 +126,7 @@ async function fetchAndRenderDiff(): Promise<void> {
     if (!container || !dialogVisible.value) return;
 
     const monaco = await loadMonaco();
+    loadedMonaco = monaco;
     if (seq !== activeFetchSeq || !dialogVisible.value) return;
 
     // 重建前先彻底释放上一组 DiffEditor 与两个临时 ITextModel
@@ -145,6 +148,9 @@ async function fetchAndRenderDiff(): Promise<void> {
       theme: props.theme,
       readOnly: true,
       renderSideBySide: true,
+      useInlineViewWhenSpaceIsLimited: false,
+      enableSplitViewResizing: true,
+      hideUnchangedRegions: { enabled: false },
       automaticLayout: true,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
@@ -158,6 +164,7 @@ async function fetchAndRenderDiff(): Promise<void> {
       original: originalModel,
       modified: modifiedModel,
     });
+    diffEditorInstance.layout();
   } catch (err: unknown) {
     if (seq !== activeFetchSeq) return;
     disposeDiffResources();
@@ -169,12 +176,29 @@ async function fetchAndRenderDiff(): Promise<void> {
   }
 }
 
+function handleModalOpened(): void {
+  if (diffEditorInstance) {
+    diffEditorInstance.layout();
+  } else if (dialogVisible.value && !loading.value && !errorMsg.value && selectedBaseId.value && selectedTargetId.value) {
+    void fetchAndRenderDiff();
+  }
+}
+
 function handleModalClosed(): void {
   activeFetchSeq += 1;
   diffData.value = null;
   errorMsg.value = "";
   disposeDiffResources();
 }
+
+watch(
+  () => props.theme,
+  (nextTheme) => {
+    if (dialogVisible.value && loadedMonaco) {
+      loadedMonaco.editor.setTheme(nextTheme);
+    }
+  }
+);
 
 watch(
   () => props.modelValue,
@@ -201,10 +225,11 @@ onBeforeUnmount(() => {
 <template>
   <el-dialog
     v-model="dialogVisible"
-    width="940px"
+    width="min(1120px, 92vw)"
     top="6vh"
     :destroy-on-close="false"
     append-to-body
+    @opened="handleModalOpened"
     @closed="handleModalClosed"
   >
     <template #header>
@@ -265,6 +290,7 @@ onBeforeUnmount(() => {
         v-loading="loading"
         element-loading-text="正在加载双栏代码对比..."
         class="diff-editor-stage"
+        :class="{ 'ed-theme-light': theme === 'vs' }"
       >
         <div ref="diffContainerRef" class="diff-monaco-host"></div>
       </div>

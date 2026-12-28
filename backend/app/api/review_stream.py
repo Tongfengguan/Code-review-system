@@ -79,7 +79,7 @@ async def get_stream_student(
 async def dry_run_assignment_public_cases(
     assignment_id: UUID,
     payload: DryRunRequest,
-    _current_student: Annotated[User, Depends(get_current_student)],
+    current_student: Annotated[User, Depends(get_current_student)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DryRunResponse:
     """接口 9：学生端 0 LLM 一键试运行公开测试用例（不创建 submissions 记录）。"""
@@ -87,6 +87,7 @@ async def dry_run_assignment_public_cases(
         db=db,
         assignment_id=assignment_id,
         req=payload,
+        student=current_student,
     )
 
 

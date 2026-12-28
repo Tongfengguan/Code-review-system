@@ -520,7 +520,19 @@ code {
 .ec-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+@media (max-width: 1220px) {
+  .ec-table {
+    --ec-tbl-fs: 12.8px;
+    --ec-th-px: 10px;
+    --ec-td-px: 10px;
+    --ec-th-py: 10px;
+    --ec-td-py: 11px;
+  }
 }
 
 /* ============================================================================

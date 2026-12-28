@@ -2,7 +2,21 @@ import type {
   AssignmentCreateRequest,
   AssignmentLanguage,
   AssignmentListItemResponse,
+  AssignmentSetCreateRequest,
+  AssignmentSetUpdateRequest,
   AssignmentUpdateRequest,
+  AvailableStudentDTO,
+  BankProblemDetailResponse,
+  BankProblemListItemResponse,
+  BankProblemStatus,
+  BankProblemUpsertRequest,
+  ClassAddStudentIdsRequest,
+  ClassCreateRequest,
+  ClassDetailResponse,
+  ClassListItemResponse,
+  ClassStudentBatchAddRequest,
+  ClassStudentBatchAddResponse,
+  ClassUpdateRequest,
   DryRunRequest,
   DryRunResponse,
   LeaderboardResponse,
@@ -14,6 +28,7 @@ import type {
   PublicProblemListResponse,
   PublicProblemSortBy,
   PublicProblemStatusFilter,
+  SetSubmissionStatus,
   SolutionListResponse,
   SolutionPostCreateRequest,
   SolutionPostItemResponse,
@@ -22,6 +37,9 @@ import type {
   StudentBatchImportRequest,
   StudentBatchImportResponse,
   StudentReviewReportDetailResponse,
+  StudentSetDetailResponse,
+  StudentSetListItemResponse,
+  StudentSetSubmitResponse,
   SubmissionDiffResponse,
   SubmissionHistoryItemResponse,
   SubmissionStatus,
@@ -34,6 +52,13 @@ import type {
   TeacherReviewDecisionResponse,
   TeacherReviewQueueResponse,
   TeacherReviewReportDetailResponse,
+  TeacherSetDetailResponse,
+  TeacherSetListItemResponse,
+  TeacherSetReviewDecisionRequest,
+  TeacherSetReviewDecisionResponse,
+  TeacherSetReviewDetailResponse,
+  TeacherSetReviewQueueResponse,
+  TeacherSetStatsResponse,
   TokenResponse,
   UserProfileResponse,
   ZipTestCaseParseResponse,
@@ -303,4 +328,215 @@ export function listProfileSubmissionsApi(query?: {
   page_size?: number;
 }): Promise<ProfileSubmissionListResponse> {
   return httpGet<ProfileSubmissionListResponse>("/api/v1/profile/submissions", query);
+}
+
+// ============================================================================
+// 班级管理 API（教师端）
+// ============================================================================
+
+export function listTeacherClassesApi(): Promise<ClassListItemResponse[]> {
+  return httpGet<ClassListItemResponse[]>("/api/v1/teacher/classes");
+}
+
+export function createTeacherClassApi(
+  payload: ClassCreateRequest
+): Promise<ClassListItemResponse> {
+  return httpPost<ClassListItemResponse, ClassCreateRequest>("/api/v1/teacher/classes", payload);
+}
+
+export function getTeacherClassDetailApi(classId: string): Promise<ClassDetailResponse> {
+  return httpGet<ClassDetailResponse>(`/api/v1/teacher/classes/${encodeURIComponent(classId)}`);
+}
+
+export function updateTeacherClassApi(
+  classId: string,
+  payload: ClassUpdateRequest
+): Promise<ClassListItemResponse> {
+  return httpPut<ClassListItemResponse, ClassUpdateRequest>(
+    `/api/v1/teacher/classes/${encodeURIComponent(classId)}`,
+    payload
+  );
+}
+
+export function deleteTeacherClassApi(classId: string): Promise<void> {
+  return httpDelete<void>(`/api/v1/teacher/classes/${encodeURIComponent(classId)}`);
+}
+
+export function batchAddStudentsToClassApi(
+  classId: string,
+  payload: ClassStudentBatchAddRequest
+): Promise<ClassStudentBatchAddResponse> {
+  return httpPost<ClassStudentBatchAddResponse, ClassStudentBatchAddRequest>(
+    `/api/v1/teacher/classes/${encodeURIComponent(classId)}/students`,
+    payload
+  );
+}
+
+export function addStudentIdsToClassApi(
+  classId: string,
+  payload: ClassAddStudentIdsRequest
+): Promise<ClassStudentBatchAddResponse> {
+  return httpPost<ClassStudentBatchAddResponse, ClassAddStudentIdsRequest>(
+    `/api/v1/teacher/classes/${encodeURIComponent(classId)}/students/by-ids`,
+    payload
+  );
+}
+
+export function removeStudentFromClassApi(classId: string, studentId: string): Promise<void> {
+  return httpDelete<void>(
+    `/api/v1/teacher/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}`
+  );
+}
+
+export function listAvailableStudentsForClassApi(
+  classId: string,
+  query?: { keyword?: string; limit?: number }
+): Promise<AvailableStudentDTO[]> {
+  return httpGet<AvailableStudentDTO[]>(
+    `/api/v1/teacher/classes/${encodeURIComponent(classId)}/available-students`,
+    query
+  );
+}
+
+// ============================================================================
+// 教师私有题库 API（仅教师可见，学生不可见）
+// ============================================================================
+
+export function listTeacherBankProblemsApi(query?: {
+  bank_status?: BankProblemStatus | "all" | "";
+  language?: AssignmentLanguage | "";
+  keyword?: string;
+}): Promise<BankProblemListItemResponse[]> {
+  return httpGet<BankProblemListItemResponse[]>("/api/v1/teacher/bank", query);
+}
+
+export function createTeacherBankProblemApi(
+  payload: BankProblemUpsertRequest
+): Promise<BankProblemDetailResponse> {
+  return httpPost<BankProblemDetailResponse, BankProblemUpsertRequest>(
+    "/api/v1/teacher/bank",
+    payload
+  );
+}
+
+export function getTeacherBankProblemDetailApi(
+  problemId: string
+): Promise<BankProblemDetailResponse> {
+  return httpGet<BankProblemDetailResponse>(
+    `/api/v1/teacher/bank/${encodeURIComponent(problemId)}`
+  );
+}
+
+export function updateTeacherBankProblemApi(
+  problemId: string,
+  payload: BankProblemUpsertRequest
+): Promise<BankProblemDetailResponse> {
+  return httpPut<BankProblemDetailResponse, BankProblemUpsertRequest>(
+    `/api/v1/teacher/bank/${encodeURIComponent(problemId)}`,
+    payload
+  );
+}
+
+export function deleteTeacherBankProblemApi(problemId: string): Promise<void> {
+  return httpDelete<void>(`/api/v1/teacher/bank/${encodeURIComponent(problemId)}`);
+}
+
+// ============================================================================
+// 作业组卷 / 套题管理与分班学情 API（教师端）
+// ============================================================================
+
+export function listTeacherSetsApi(query?: {
+  class_id?: string;
+  is_published?: boolean;
+  keyword?: string;
+}): Promise<TeacherSetListItemResponse[]> {
+  return httpGet<TeacherSetListItemResponse[]>("/api/v1/teacher/sets", query);
+}
+
+export function createTeacherSetApi(
+  payload: AssignmentSetCreateRequest
+): Promise<TeacherSetDetailResponse> {
+  return httpPost<TeacherSetDetailResponse, AssignmentSetCreateRequest>(
+    "/api/v1/teacher/sets",
+    payload
+  );
+}
+
+export function getTeacherSetDetailApi(setId: string): Promise<TeacherSetDetailResponse> {
+  return httpGet<TeacherSetDetailResponse>(`/api/v1/teacher/sets/${encodeURIComponent(setId)}`);
+}
+
+export function updateTeacherSetApi(
+  setId: string,
+  payload: AssignmentSetUpdateRequest
+): Promise<TeacherSetDetailResponse> {
+  return httpPut<TeacherSetDetailResponse, AssignmentSetUpdateRequest>(
+    `/api/v1/teacher/sets/${encodeURIComponent(setId)}`,
+    payload
+  );
+}
+
+export function deleteTeacherSetApi(setId: string): Promise<void> {
+  return httpDelete<void>(`/api/v1/teacher/sets/${encodeURIComponent(setId)}`);
+}
+
+export function getTeacherSetStatsApi(
+  setId: string,
+  query?: { class_id?: string; status?: string; keyword?: string }
+): Promise<TeacherSetStatsResponse> {
+  return httpGet<TeacherSetStatsResponse>(
+    `/api/v1/teacher/sets/${encodeURIComponent(setId)}/stats`,
+    query
+  );
+}
+
+// ============================================================================
+// 教师端套题整组核验台 API
+// ============================================================================
+
+export function getTeacherSetReviewQueueApi(query?: {
+  class_id?: string;
+  set_id?: string;
+  status?: SetSubmissionStatus | "reviewed" | "all";
+  page?: number;
+  page_size?: number;
+}): Promise<TeacherSetReviewQueueResponse> {
+  return httpGet<TeacherSetReviewQueueResponse>("/api/v1/teacher/set-reviews/queue", query);
+}
+
+export function getTeacherSetReviewDetailApi(
+  setSubmissionId: string
+): Promise<TeacherSetReviewDetailResponse> {
+  return httpGet<TeacherSetReviewDetailResponse>(
+    `/api/v1/teacher/set-reviews/${encodeURIComponent(setSubmissionId)}`
+  );
+}
+
+export function submitTeacherSetReviewDecisionApi(
+  setSubmissionId: string,
+  payload: TeacherSetReviewDecisionRequest
+): Promise<TeacherSetReviewDecisionResponse> {
+  return httpPost<TeacherSetReviewDecisionResponse, TeacherSetReviewDecisionRequest>(
+    `/api/v1/teacher/set-reviews/${encodeURIComponent(setSubmissionId)}`,
+    payload
+  );
+}
+
+// ============================================================================
+// 学生端班级作业套题与整组提交 API
+// ============================================================================
+
+export function listStudentSetsApi(): Promise<StudentSetListItemResponse[]> {
+  return httpGet<StudentSetListItemResponse[]>("/api/v1/sets");
+}
+
+export function getStudentSetDetailApi(setId: string): Promise<StudentSetDetailResponse> {
+  return httpGet<StudentSetDetailResponse>(`/api/v1/sets/${encodeURIComponent(setId)}`);
+}
+
+export function submitStudentSetApi(setId: string): Promise<StudentSetSubmitResponse> {
+  return httpPost<StudentSetSubmitResponse, Record<string, never>>(
+    `/api/v1/sets/${encodeURIComponent(setId)}/submit`,
+    {}
+  );
 }

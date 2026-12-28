@@ -359,16 +359,27 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
 }
 
 .grade-actions {
-  display: grid;
-  grid-template-columns: 1fr 1.48fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .btn-return,
 .btn-approve {
-  height: 35px;
-  font-size: 12.6px;
+  min-height: 35px;
+  height: auto;
+  padding: 6px 10px;
+  font-size: 12.5px;
   border-radius: 8px;
+  min-width: 0;
+}
+
+.btn-return {
+  flex: 1 1 155px;
+}
+
+.btn-approve {
+  flex: 1.45 1 205px;
 }
 
 .kbd-tag {
@@ -378,6 +389,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
   background: rgba(255, 255, 255, 0.22);
   padding: 1px 5px;
   border-radius: 4px;
+}
+
+@media (max-width: 1360px) {
+  .kbd-tag {
+    display: none;
+  }
 }
 
 .archived-grade-card {

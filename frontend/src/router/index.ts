@@ -36,7 +36,17 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       role: "student",
-      title: "作业大厅 · EduCode 代码作业平台",
+      title: "班级作业大厅 · EduCode 代码作业平台",
+    },
+  },
+  {
+    path: "/sets/:setId",
+    name: "student-set-detail",
+    component: () => import("@/views/StudentSetDetailView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "student",
+      title: "套题作答与提交 · EduCode 代码作业平台",
     },
   },
   {
@@ -76,6 +86,46 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       role: "teacher",
       title: "人工核验台 · EduCode 教师工作台",
+    },
+  },
+  {
+    path: "/teacher/classes",
+    name: "teacher-classes",
+    component: () => import("@/views/TeacherClassesView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "teacher",
+      title: "班级管理 · EduCode 教师工作台",
+    },
+  },
+  {
+    path: "/teacher/bank",
+    name: "teacher-bank",
+    component: () => import("@/views/TeacherProblemBankView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "teacher",
+      title: "私有题库 · EduCode 教师工作台",
+    },
+  },
+  {
+    path: "/teacher/sets",
+    name: "teacher-sets",
+    component: () => import("@/views/TeacherSetsView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "teacher",
+      title: "作业组卷与发布 · EduCode 教师工作台",
+    },
+  },
+  {
+    path: "/teacher/sets/:setId/stats",
+    name: "teacher-set-stats",
+    component: () => import("@/views/TeacherSetStatsView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "teacher",
+      title: "套题分班学情 · EduCode 教师工作台",
     },
   },
   {

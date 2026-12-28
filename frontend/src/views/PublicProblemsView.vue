@@ -256,14 +256,14 @@ onMounted(() => {
           <table class="ec-table prob-data-table">
             <thead>
               <tr>
-                <th v-if="!isTeacher" style="width: 56px; text-align: center">状态</th>
-                <th style="width: 76px">题号</th>
+                <th v-if="!isTeacher" style="width: 50px; text-align: center">状态</th>
+                <th style="width: 68px">题号</th>
                 <th>题目名称</th>
-                <th style="width: 108px">编程语言</th>
-                <th style="width: 106px">初审门槛</th>
-                <th style="width: 168px">通过 / 参与 (通过率)</th>
-                <th style="width: 126px">出题教师</th>
-                <th style="width: 168px; text-align: right">操作</th>
+                <th style="width: 92px">编程语言</th>
+                <th style="width: 88px">初审门槛</th>
+                <th style="width: 144px">通过 / 参与</th>
+                <th style="width: 98px">出题教师</th>
+                <th style="width: 142px; text-align: right">操作</th>
               </tr>
             </thead>
             <tbody>

@@ -31,10 +31,6 @@ const editingAssignmentId = ref<string | null>(null);
 const solutionDrawerOpen = ref<boolean>(false);
 const activeSolutionAssignment = ref<AssignmentListItemResponse | null>(null);
 
-const totalPendingCount = computed<number>(() =>
-  assignments.value.reduce((sum, item) => sum + item.pending_teacher_count, 0)
-);
-
 const publishedCount = computed<number>(
   () => assignments.value.filter((a) => a.is_published).length
 );
@@ -125,7 +121,7 @@ onMounted(() => {
 
 <template>
   <div class="manage-page">
-    <TeacherTopbar active-tab="assignments" :pending-count="totalPendingCount">
+    <TeacherTopbar active-tab="assignments">
       <template #actions>
         <button
           type="button"
@@ -141,14 +137,14 @@ onMounted(() => {
     <main class="page-wrap">
       <div class="page-top">
         <div>
-          <h1>课程作业发布与学情管理</h1>
+          <h1>公开题与独立作业管理</h1>
           <p class="page-subtitle">
-            支持 Python 3 函数模式与 C 11 / C++ 17 标准输入输出模式；点击题名或「提交统计」可查看全班学情与高频失败用例 Top 3
+            管理面向全平台「公开题库」自由练习的题目；如需分班出题与加权组卷，请使用「私有题库」与「作业组卷」
           </p>
         </div>
 
         <button type="button" class="ec-btn ec-btn-primary create-btn" @click="openCreateDrawer">
-          + 新建课程作业
+          + 新建公开练习题
         </button>
       </div>
 
@@ -184,13 +180,13 @@ onMounted(() => {
           <thead>
             <tr>
               <th>题目名称与评测规格</th>
-              <th style="width: 106px">编程语言</th>
-              <th style="width: 96px">发布状态</th>
-              <th style="width: 126px">AI 门槛 / 满分</th>
-              <th style="width: 116px">待终审</th>
-              <th style="width: 136px">已通过 / 参与</th>
-              <th style="width: 142px">截止时间</th>
-              <th style="width: 286px; text-align: right">操作</th>
+              <th style="width: 92px">语言</th>
+              <th style="width: 80px">状态</th>
+              <th style="width: 112px">门槛 / 满分</th>
+              <th style="width: 102px">待终审</th>
+              <th style="width: 112px">通过 / 参与</th>
+              <th style="width: 118px">截止时间</th>
+              <th style="width: 230px; text-align: right">操作</th>
             </tr>
           </thead>
 

@@ -38,6 +38,7 @@ const props = withDefaults(
     submittingDecision?: boolean;
     canPrev?: boolean;
     canNext?: boolean;
+    hideGradingBar?: boolean;
   }>(),
   {
     assignmentDetail: null,
@@ -46,6 +47,7 @@ const props = withDefaults(
     submittingDecision: false,
     canPrev: false,
     canNext: false,
+    hideGradingBar: false,
   }
 );
 
@@ -515,6 +517,7 @@ function handleOpenVersionDiff(): void {
         </div>
 
         <TeacherGradingBar
+          v-if="!hideGradingBar"
           :submission-id="activeSubmissionId"
           :status="effectiveStatus"
           :ai-score="report?.ai_score ?? queueItem?.ai_score ?? 0"

@@ -65,6 +65,7 @@ const emit = defineEmits<{
         >
           <option value="">全部状态</option>
           <option value="correct">已通过 (correct)</option>
+          <option value="ai_passed">AI 已达标 (ai_passed)</option>
           <option value="pending_teacher">待教师终审 (pending_teacher)</option>
           <option value="returned">教师退回 (returned)</option>
           <option value="ai_rejected">AI 需修改 (ai_rejected)</option>
@@ -101,15 +102,15 @@ const emit = defineEmits<{
         <table class="ec-table prof-tbl">
           <thead>
             <tr>
-              <th style="width: 118px">提交编号</th>
+              <th style="width: 102px">提交编号</th>
               <th>题目</th>
-              <th style="width: 142px">状态</th>
-              <th style="width: 96px">公开用例</th>
-              <th style="width: 96px">AI 初审分</th>
-              <th style="width: 96px">教师终审分</th>
-              <th style="width: 96px">语言</th>
-              <th style="width: 142px">提交时间</th>
-              <th style="width: 86px; text-align: right">详情</th>
+              <th style="width: 118px">状态</th>
+              <th style="width: 76px">公开用例</th>
+              <th style="width: 78px">AI 初审分</th>
+              <th style="width: 80px">教师终审分</th>
+              <th style="width: 82px">语言</th>
+              <th style="width: 122px">提交时间</th>
+              <th style="width: 68px; text-align: right">详情</th>
             </tr>
           </thead>
           <tbody>

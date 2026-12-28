@@ -28,6 +28,7 @@ export type PolicyLevel = AssignmentPolicyLevel;
 export type SubmissionStatus =
   | "ai_reviewing"
   | "ai_rejected"
+  | "ai_passed"
   | "pending_teacher"
   | "superseded"
   | "correct"
@@ -35,6 +36,10 @@ export type SubmissionStatus =
   | "failed";
 
 export type StudentAssignmentViewStatus = "unsubmitted" | SubmissionStatus;
+
+export type AssignmentScope = "bank" | "set_item" | "public" | "standalone";
+export type BankProblemStatus = "draft" | "ready";
+export type SetSubmissionStatus = "in_progress" | "pending_teacher" | "correct" | "returned";
 
 export type TeacherDecision = "correct" | "returned";
 
@@ -434,6 +439,26 @@ export interface AssignmentListItemResponse {
   updated_at: string;
 }
 
+export interface StudentSetSiblingNavDTO {
+  assignment_id: string;
+  title: string;
+  weight_percent: number;
+  is_ai_passed: boolean;
+  needs_revision: boolean;
+}
+
+export interface StudentAssignmentSetContextDTO {
+  set_id: string;
+  set_title: string;
+  weight_percent: number;
+  set_status: SetSubmissionStatus;
+  is_set_locked: boolean;
+  is_ai_passed: boolean;
+  needs_revision: boolean;
+  best_ai_passed_score?: number | null;
+  siblings: StudentSetSiblingNavDTO[];
+}
+
 /** 接口 4 (学生视角): GET /api/v1/assignments/{id} */
 export interface StudentAssignmentDetailResponse {
   id: string;
@@ -460,6 +485,7 @@ export interface StudentAssignmentDetailResponse {
   my_latest_ai_score?: number | null;
   my_final_score?: number | null;
   is_locked_correct: boolean;
+  set_context?: StudentAssignmentSetContextDTO | null;
   created_at: string;
   updated_at: string;
 }
@@ -986,6 +1012,437 @@ export interface TeacherReviewDecisionResponse {
   status: SubmissionStatus;
   decision: TeacherDecision;
   final_score?: number | null;
+  teacher_comment: string;
+  reviewed_at: string;
+}
+
+// ============================================================================
+// 5. 班级管理、教师私有题库、作业组卷与套题整组核验契约
+// ============================================================================
+
+export interface ClassCreateRequest {
+  name: string;
+  class_code?: string | null;
+  description?: string;
+}
+
+export interface ClassUpdateRequest {
+  name: string;
+  class_code?: string | null;
+  description?: string;
+}
+
+export interface ClassStudentItemDTO {
+  student_id: string;
+  username: string;
+  display_name: string;
+  student_no?: string | null;
+  joined_at: string;
+}
+
+export interface ClassAssignedSetSummaryDTO {
+  set_id: string;
+  title: string;
+  deadline?: string | null;
+  is_published: boolean;
+  item_count: number;
+  total_students: number;
+  submitted_count: number;
+  pending_teacher_count: number;
+  correct_count: number;
+  assigned_at: string;
+}
+
+export interface ClassListItemResponse {
+  id: string;
+  teacher_id: string;
+  name: string;
+  class_code: string;
+  description: string;
+  student_count: number;
+  set_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClassDetailResponse extends ClassListItemResponse {
+  students: ClassStudentItemDTO[];
+  assigned_sets: ClassAssignedSetSummaryDTO[];
+}
+
+export interface ClassStudentBatchAddRequest {
+  students: StudentImportItem[];
+}
+
+export interface ClassStudentBatchAddResponse {
+  created_accounts_count: number;
+  added_to_class_count: number;
+  already_in_class_count: number;
+  invalid_count: number;
+  created_student_nos: string[];
+  added_student_nos: string[];
+  already_in_class_nos: string[];
+  invalid_items: StudentImportInvalidItem[];
+}
+
+export interface ClassAddStudentIdsRequest {
+  student_ids: string[];
+}
+
+export interface AvailableStudentDTO {
+  id: string;
+  username: string;
+  display_name: string;
+  student_no?: string | null;
+}
+
+export interface BankProblemListItemResponse {
+  id: string;
+  teacher_id: string;
+  title: string;
+  language: AssignmentLanguage;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  bank_status: BankProblemStatus;
+  public_case_count: number;
+  hidden_case_count: number;
+  used_in_sets_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BankProblemDetailResponse {
+  id: string;
+  teacher_id: string;
+  title: string;
+  description_md: string;
+  language: AssignmentLanguage;
+  starter_code: string;
+  reference_solution?: string | null;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  rubric_config: RubricDimensionSpec[];
+  test_cases_config: SandboxTestCaseSpec[];
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  bank_status: BankProblemStatus;
+  used_in_sets_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BankProblemUpsertRequest {
+  title: string;
+  description_md: string;
+  language: AssignmentLanguage;
+  starter_code: string;
+  reference_solution?: string | null;
+  entry_signature?: EntrySignatureSpec | Record<string, never> | null;
+  rubric_config: RubricDimensionSpec[];
+  test_cases_config: SandboxTestCaseSpec[];
+  ai_pass_threshold: number;
+  max_score: number;
+  policy_level: AssignmentPolicyLevel;
+  bank_status: BankProblemStatus;
+}
+
+export interface SetClassBriefDTO {
+  id: string;
+  name: string;
+  class_code: string;
+}
+
+export interface SetItemInputDTO {
+  source_problem_id: string;
+  weight_percent: number;
+  sort_order: number;
+}
+
+export interface SetItemWeightPatchDTO {
+  set_item_id?: string | null;
+  source_problem_id?: string | null;
+  weight_percent: number;
+  sort_order: number;
+}
+
+export interface AssignmentSetCreateRequest {
+  title: string;
+  description_md?: string;
+  deadline?: string | null;
+  is_published: boolean;
+  class_ids: string[];
+  items: SetItemInputDTO[];
+}
+
+export interface AssignmentSetUpdateRequest {
+  title: string;
+  description_md?: string;
+  deadline?: string | null;
+  is_published: boolean;
+  class_ids: string[];
+  items?: SetItemWeightPatchDTO[] | null;
+}
+
+export interface TeacherSetItemDetailDTO {
+  id: string;
+  assignment_id: string;
+  source_problem_id?: string | null;
+  title: string;
+  language: AssignmentLanguage;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  weight_percent: number;
+  sort_order: number;
+  ai_pass_threshold: number;
+  max_score: number;
+  public_case_count: number;
+  hidden_case_count: number;
+}
+
+export interface TeacherSetListItemResponse {
+  id: string;
+  teacher_id: string;
+  title: string;
+  description_md: string;
+  deadline?: string | null;
+  is_published: boolean;
+  classes: SetClassBriefDTO[];
+  item_count: number;
+  total_students: number;
+  submitted_count: number;
+  pending_teacher_count: number;
+  correct_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeacherSetDetailResponse {
+  id: string;
+  teacher_id: string;
+  title: string;
+  description_md: string;
+  deadline?: string | null;
+  is_published: boolean;
+  classes: SetClassBriefDTO[];
+  items: TeacherSetItemDetailDTO[];
+  has_student_submissions: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentSetListItemResponse {
+  id: string;
+  title: string;
+  description_md: string;
+  teacher_display_name: string;
+  classes: SetClassBriefDTO[];
+  deadline?: string | null;
+  is_deadline_passed: boolean;
+  item_count: number;
+  ai_passed_count: number;
+  status: SetSubmissionStatus;
+  current_ai_weighted_score: number;
+  final_weighted_score?: number | null;
+  can_submit: boolean;
+  submitted_at?: string | null;
+  reviewed_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentSetItemProgressDTO {
+  set_item_id: string;
+  assignment_id: string;
+  title: string;
+  language: AssignmentLanguage;
+  entry_signature: EntrySignatureSpec | Record<string, never>;
+  weight_percent: number;
+  sort_order: number;
+  ai_pass_threshold: number;
+  max_score: number;
+  is_ai_passed: boolean;
+  needs_revision: boolean;
+  best_submission_id?: string | null;
+  best_version_no?: number | null;
+  best_ai_score?: number | null;
+  weighted_ai_score: number;
+  final_score?: number | null;
+  weighted_final_score?: number | null;
+  latest_status: StudentAssignmentViewStatus;
+  latest_ai_score?: number | null;
+  attempt_count: number;
+}
+
+export interface StudentSetDetailResponse {
+  id: string;
+  title: string;
+  description_md: string;
+  teacher_display_name: string;
+  classes: SetClassBriefDTO[];
+  deadline?: string | null;
+  is_deadline_passed: boolean;
+  status: SetSubmissionStatus;
+  attempt_count: number;
+  item_count: number;
+  ai_passed_count: number;
+  current_ai_weighted_score: number;
+  submitted_ai_weighted_score?: number | null;
+  final_weighted_score?: number | null;
+  can_submit: boolean;
+  missing_requirements: string[];
+  teacher_comment: string;
+  submitted_at?: string | null;
+  reviewed_at?: string | null;
+  items: StudentSetItemProgressDTO[];
+}
+
+export interface StudentSetSubmitResponse {
+  set_submission_id: string;
+  set_id: string;
+  status: SetSubmissionStatus;
+  attempt_count: number;
+  ai_weighted_score: number;
+  submitted_at: string;
+  message: string;
+}
+
+export interface TeacherSetStatsItemHeaderDTO {
+  set_item_id: string;
+  assignment_id: string;
+  title: string;
+  language: AssignmentLanguage;
+  weight_percent: number;
+  ai_pass_threshold: number;
+  max_score: number;
+}
+
+export interface TeacherSetStudentItemScoreDTO {
+  assignment_id: string;
+  is_ai_passed: boolean;
+  best_ai_score?: number | null;
+  final_score?: number | null;
+  weighted_score: number;
+  latest_status: StudentAssignmentViewStatus;
+}
+
+export interface TeacherSetStudentRowDTO {
+  student_id: string;
+  display_name: string;
+  student_no?: string | null;
+  class_names: string[];
+  set_submission_id?: string | null;
+  status: SetSubmissionStatus;
+  ai_passed_count: number;
+  item_count: number;
+  ai_weighted_score: number;
+  final_weighted_score?: number | null;
+  submitted_at?: string | null;
+  reviewed_at?: string | null;
+  item_scores: TeacherSetStudentItemScoreDTO[];
+}
+
+export interface TeacherSetStatsResponse {
+  set_id: string;
+  title: string;
+  deadline?: string | null;
+  is_published: boolean;
+  classes: SetClassBriefDTO[];
+  selected_class_id?: string | null;
+  items: TeacherSetStatsItemHeaderDTO[];
+  total_students: number;
+  submitted_count: number;
+  pending_teacher_count: number;
+  correct_count: number;
+  returned_count: number;
+  in_progress_count: number;
+  avg_ai_weighted_score?: number | null;
+  avg_final_weighted_score?: number | null;
+  students: TeacherSetStudentRowDTO[];
+}
+
+export interface TeacherSetReviewQueueItemDTO {
+  set_submission_id: string;
+  set_id: string;
+  set_title: string;
+  student_id: string;
+  student_display_name: string;
+  student_no?: string | null;
+  class_names: string[];
+  status: SetSubmissionStatus;
+  attempt_count: number;
+  item_count: number;
+  ai_weighted_score: number;
+  final_weighted_score?: number | null;
+  teacher_comment: string;
+  submitted_at?: string | null;
+  reviewed_at?: string | null;
+}
+
+export interface TeacherSetReviewQueueResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  pending_total_count: number;
+  items: TeacherSetReviewQueueItemDTO[];
+}
+
+export interface TeacherSetReviewItemDetailDTO {
+  set_item_id: string;
+  assignment_id: string;
+  title: string;
+  language: AssignmentLanguage;
+  weight_percent: number;
+  sort_order: number;
+  ai_pass_threshold: number;
+  max_score: number;
+  submission_id?: string | null;
+  version_no?: number | null;
+  ai_score: number;
+  final_score?: number | null;
+  weighted_ai_score: number;
+  needs_revision: boolean;
+  prev_submission_id?: string | null;
+}
+
+export interface TeacherSetReviewDetailResponse {
+  set_submission_id: string;
+  set_id: string;
+  set_title: string;
+  student_id: string;
+  student_display_name: string;
+  student_no?: string | null;
+  class_names: string[];
+  status: SetSubmissionStatus;
+  attempt_count: number;
+  ai_weighted_score: number;
+  final_weighted_score?: number | null;
+  teacher_comment: string;
+  submitted_at?: string | null;
+  reviewed_at?: string | null;
+  items: TeacherSetReviewItemDetailDTO[];
+}
+
+export interface TeacherSetReviewItemScoreInput {
+  assignment_id: string;
+  final_score: number;
+}
+
+export interface TeacherSetReviewDecisionRequest {
+  decision: TeacherDecision;
+  item_scores?: TeacherSetReviewItemScoreInput[];
+  revision_assignment_ids?: string[];
+  teacher_comment: string;
+}
+
+export interface TeacherSetReviewDecisionResponse {
+  set_submission_id: string;
+  set_id: string;
+  student_id: string;
+  status: SetSubmissionStatus;
+  decision: TeacherDecision;
+  ai_weighted_score: number;
+  final_weighted_score?: number | null;
   teacher_comment: string;
   reviewed_at: string;
 }

@@ -26,7 +26,7 @@ class Submission(Base):
     __table_args__ = (
         CheckConstraint("version_no >= 1", name="ck_submissions_version_no"),
         CheckConstraint(
-            "status IN ('ai_reviewing', 'ai_rejected', 'pending_teacher', "
+            "status IN ('ai_reviewing', 'ai_rejected', 'ai_passed', 'pending_teacher', "
             "'superseded', 'correct', 'returned', 'failed')",
             name="ck_submissions_status",
         ),

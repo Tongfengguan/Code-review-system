@@ -628,7 +628,7 @@ def test_assignment_create_request_validates_language_and_rubric() -> None:
 
 def test_teacher_review_decision_request_rules() -> None:
     assert UserRole.STUDENT.value == "student"
-    assert len(list(SubmissionStatus)) == 7
+    assert len(list(SubmissionStatus)) == 8
 
     # correct 缺少 final_score 报错
     with pytest.raises(ValidationError):

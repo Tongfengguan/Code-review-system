@@ -5,14 +5,21 @@ import type {
   AssignmentCreateRequest,
   AssignmentLanguage,
   AssignmentPolicyLevel,
+  BankProblemDetailResponse,
+  BankProblemStatus,
+  BankProblemUpsertRequest,
+  EntrySignatureSpec,
   RubricDimensionSpec,
   SandboxTestCaseSpec,
   TeacherAssignmentDetailResponse,
 } from "@/types/api";
 import {
   createTeacherAssignmentApi,
+  createTeacherBankProblemApi,
   getTeacherAssignmentDetailApi,
+  getTeacherBankProblemDetailApi,
   updateTeacherAssignmentApi,
+  updateTeacherBankProblemApi,
 } from "@/api/endpoints";
 import { getApiErrorMessage } from "@/utils/browser";
 import { serializeCaseValueForLanguage } from "@/utils/evidence";
@@ -27,15 +34,23 @@ import AssignmentRubricStep, {
   type EditableRubricRow,
 } from "@/components/teacher/AssignmentRubricStep.vue";
 
-const props = defineProps<{
-  modelValue: boolean;
-  editingAssignmentId: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    modelValue: boolean;
+    editingAssignmentId: string | null;
+    mode?: "assignment" | "bank";
+  }>(),
+  {
+    mode: "assignment",
+  }
+);
 
 const emit = defineEmits<{
   (e: "update:modelValue", val: boolean): void;
-  (e: "saved", detail: TeacherAssignmentDetailResponse): void;
+  (e: "saved", detail: TeacherAssignmentDetailResponse | BankProblemDetailResponse): void;
 }>();
+
+const isBankMode = computed<boolean>(() => props.mode === "bank");
 
 const STARTER_TEMPLATES: Record<AssignmentLanguage, string> = {
   python: "def solve(nums):\n    # 请在此处实现函数逻辑\n    pass\n",
@@ -85,6 +100,7 @@ const language = ref<AssignmentLanguage>("python");
 const noDeadline = ref<boolean>(false);
 const deadlineLocal = ref<string>("");
 const isPublished = ref<boolean>(true);
+const bankStatus = ref<BankProblemStatus>("draft");
 const problemStatement = ref<string>("");
 const inputDesc = ref<string>("");
 const outputDesc = ref<string>("");
@@ -191,6 +207,7 @@ function initCreateDefaults(): void {
   noDeadline.value = false;
   deadlineLocal.value = defaultFutureDeadlineLocal(14);
   isPublished.value = true;
+  bankStatus.value = "draft";
   problemStatement.value = "";
   inputDesc.value = "";
   outputDesc.value = "";
@@ -260,12 +277,21 @@ async function loadAssignmentForEdit(assignmentId: string): Promise<void> {
   loadingDetail.value = true;
 
   try {
-    const detail = await getTeacherAssignmentDetailApi(assignmentId);
+    const detail = isBankMode.value
+      ? await getTeacherBankProblemDetailApi(assignmentId)
+      : await getTeacherAssignmentDetailApi(assignmentId);
     title.value = detail.title;
     language.value = detail.language;
-    noDeadline.value = !detail.deadline;
-    deadlineLocal.value = detail.deadline ? isoToDatetimeLocal(detail.deadline) : "";
-    isPublished.value = detail.is_published;
+    if ("bank_status" in detail) {
+      bankStatus.value = detail.bank_status;
+      noDeadline.value = true;
+      deadlineLocal.value = "";
+      isPublished.value = false;
+    } else {
+      noDeadline.value = !detail.deadline;
+      deadlineLocal.value = detail.deadline ? isoToDatetimeLocal(detail.deadline) : "";
+      isPublished.value = detail.is_published;
+    }
     const parsedDesc = parseStructuredDescription(detail.description_md);
     problemStatement.value = parsedDesc.statement;
     inputDesc.value = parsedDesc.input;
@@ -461,7 +487,130 @@ function buildValidatedPayload(): AssignmentCreateRequest | null {
   };
 }
 
+function buildBankDraftPayload(): BankProblemUpsertRequest | null {
+  formError.value = "";
+  const trimmedTitle = title.value.trim();
+  if (!trimmedTitle) return failValidation(1, "请至少填写题目标题再存为草稿（步骤 1）");
+
+  const maxScoreNum = Number(maxScore.value || 100);
+  const thresholdNum = Number(aiPassThreshold.value || 60);
+  if (thresholdNum > maxScoreNum) {
+    return failValidation(3, `AI 初审门槛分不得超过题目满分（${maxScoreNum} 分）`);
+  }
+
+  const seenCaseIds = new Set<string>();
+  const compiledCases: SandboxTestCaseSpec[] = [];
+  for (const row of caseRows.value) {
+    const cid = row.case_id.trim();
+    if (!cid) continue;
+    if (seenCaseIds.has(cid)) {
+      return failValidation(2, `测试用例 case_id "${cid}" 存在重复（步骤 2）`);
+    }
+    seenCaseIds.add(cid);
+    compiledCases.push({
+      case_id: cid,
+      name: row.name.trim() || null,
+      is_public: row.is_public,
+      input: parseCaseInputForLanguage(row.raw_input, language.value),
+      expected: parseCaseInputForLanguage(row.raw_expected, language.value),
+      description: row.description.trim() || null,
+    });
+  }
+
+  const compiledRubrics: RubricDimensionSpec[] = rubricRows.value
+    .filter((r) => r.item_id.trim() && r.title.trim() && r.criteria.trim() && Number(r.max_score) > 0)
+    .map((r) => ({
+      item_id: r.item_id.trim(),
+      title: r.title.trim(),
+      max_score: Number(r.max_score),
+      criteria: r.criteria.trim(),
+    }));
+
+  const fnName = entryFnName.value.trim();
+  const entrySig: EntrySignatureSpec | Record<string, never> =
+    language.value === "python" && fnName && PYTHON_IDENTIFIER_RE.test(fnName)
+      ? {
+          name: fnName,
+          required_args: Math.max(0, Math.floor(Number(entryRequiredArgs.value || 0))),
+          total_args: Math.max(
+            Math.max(0, Math.floor(Number(entryRequiredArgs.value || 0))),
+            Math.floor(Number(entryTotalArgs.value || 0))
+          ),
+        }
+      : {};
+
+  return {
+    title: trimmedTitle,
+    description_md: composedDescriptionMd.value.trim(),
+    language: language.value,
+    starter_code: starterCode.value.replace(/\r\n/g, "\n"),
+    reference_solution: referenceSolution.value.trim()
+      ? referenceSolution.value.replace(/\r\n/g, "\n")
+      : null,
+    entry_signature: entrySig,
+    rubric_config: compiledRubrics,
+    test_cases_config: compiledCases,
+    ai_pass_threshold: thresholdNum,
+    max_score: maxScoreNum,
+    policy_level: policyLevel.value,
+    bank_status: "draft",
+  };
+}
+
+async function handleSaveBank(targetStatus: BankProblemStatus): Promise<void> {
+  if (saving.value || loadingDetail.value) return;
+  let bankPayload: BankProblemUpsertRequest | null = null;
+
+  if (targetStatus === "draft") {
+    bankPayload = buildBankDraftPayload();
+  } else {
+    // 标记为「已完成」时复用完整校验，确保可直接被拉入作业套题
+    const prevNoDeadline = noDeadline.value;
+    noDeadline.value = true;
+    const full = buildValidatedPayload();
+    noDeadline.value = prevNoDeadline;
+    if (!full) return;
+    bankPayload = {
+      title: full.title,
+      description_md: full.description_md,
+      language: full.language,
+      starter_code: full.starter_code,
+      reference_solution: full.reference_solution,
+      entry_signature: full.entry_signature,
+      rubric_config: full.rubric_config,
+      test_cases_config: full.test_cases_config,
+      ai_pass_threshold: full.ai_pass_threshold,
+      max_score: full.max_score,
+      policy_level: full.policy_level,
+      bank_status: "ready",
+    };
+  }
+  if (!bankPayload) return;
+
+  saving.value = true;
+  try {
+    const saved = props.editingAssignmentId
+      ? await updateTeacherBankProblemApi(props.editingAssignmentId, bankPayload)
+      : await createTeacherBankProblemApi(bankPayload);
+    ElMessage.success(
+      targetStatus === "ready"
+        ? "私有题库题目已保存并标记为「已完成」，现在可用于作业组卷"
+        : "已暂存到私有题库（编辑中草稿，学生不可见）"
+    );
+    emit("saved", saved);
+    visible.value = false;
+  } catch (err: unknown) {
+    formError.value = getApiErrorMessage(err, "保存题库题目失败，请检查表单字段后重试");
+  } finally {
+    saving.value = false;
+  }
+}
+
 async function handleSave(): Promise<void> {
+  if (isBankMode.value) {
+    await handleSaveBank(bankStatus.value);
+    return;
+  }
   if (saving.value || loadingDetail.value) return;
   const payload = buildValidatedPayload();
   if (!payload) return;
@@ -490,7 +639,15 @@ async function handleSave(): Promise<void> {
     v-model="visible"
     size="min(1080px, 92vw)"
     append-to-body
-    :title="isEditMode ? '编辑课程作业配置' : '发布新课程作业'"
+    :title="
+      isBankMode
+        ? isEditMode
+          ? '编辑私有题库题目（仅教师可见）'
+          : '新建私有题库题目（仅教师可见）'
+        : isEditMode
+          ? '编辑公开题/课程作业配置'
+          : '新建公开题/课程作业'
+    "
   >
     <div v-loading="loadingDetail" class="drawer-shell">
       <div class="drawer-steps">
@@ -565,7 +722,35 @@ async function handleSave(): Promise<void> {
             </div>
           </div>
 
-          <div class="meta-sub-grid">
+          <div v-if="isBankMode" class="meta-sub-grid">
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>题库编辑状态</span>
+                </span>
+              </label>
+              <select v-model="bankStatus">
+                <option value="draft">编辑中（草稿：可随时暂存，暂不可被组卷拉取）</option>
+                <option value="ready">已完成（就绪：通过完整校验后可在组题时拉取）</option>
+              </select>
+            </div>
+
+            <div class="fg">
+              <label class="sec-label">
+                <span class="sec-label-main">
+                  <span class="label-bar"></span>
+                  <span>可见范围</span>
+                </span>
+              </label>
+              <div class="sandbox-locked-spec">
+                <AppIcon name="lock" :size="12" />
+                <span>教师私有题库（学生端物理隔离不可见，组题时按快照复制）</span>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="meta-sub-grid">
             <div class="fg">
               <label class="sec-label">
                 <span class="sec-label-main">
@@ -723,8 +908,27 @@ async function handleSave(): Promise<void> {
           >
             下一步 →
           </button>
+          <template v-if="isBankMode">
+            <button
+              type="button"
+              class="ec-btn"
+              :disabled="saving"
+              @click="handleSaveBank('draft')"
+            >
+              {{ saving ? "正在保存..." : "暂存为草稿（编辑中）" }}
+            </button>
+            <button
+              type="button"
+              class="ec-btn ec-btn-green"
+              :disabled="saving"
+              @click="handleSaveBank('ready')"
+            >
+              <AppIcon v-if="!saving" name="check" :size="14" />
+              {{ saving ? "正在保存..." : "保存并标为已完成" }}
+            </button>
+          </template>
           <button
-            v-if="activeStep === 3 || isEditMode"
+            v-else-if="activeStep === 3 || isEditMode"
             type="button"
             class="ec-btn ec-btn-green"
             :disabled="saving"
@@ -884,7 +1088,7 @@ async function handleSave(): Promise<void> {
 
 .meta-top-grid {
   display: grid;
-  grid-template-columns: minmax(180px, 1.25fr) minmax(176px, 1fr) minmax(186px, 1.05fr) minmax(210px, 1.35fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   align-items: end;
 }
@@ -893,17 +1097,15 @@ async function handleSave(): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 11px;
+  min-height: 36px;
+  padding: 4px 11px;
   border: 1px dashed var(--border-strong);
   border-radius: 8px;
   background: #fafbfd;
   color: var(--text-2);
-  font-size: 12.2px;
+  font-size: 12.4px;
   font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
   user-select: none;
 }
 

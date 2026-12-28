@@ -41,10 +41,16 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.models.assignment import Assignment
+from app.models.assignment_set import AssignmentSetItem, SetSubmission
 from app.models.review_report import ReviewReport
 from app.models.submission import Submission
 from app.models.user import User
-from app.schemas.enums import AssignmentLanguage, SubmissionStatus
+from app.schemas.enums import (
+    AssignmentLanguage,
+    AssignmentScope,
+    SetSubmissionStatus,
+    SubmissionStatus,
+)
 from app.schemas.submissions import (
     DryRunRequest,
     DryRunResponse,
@@ -131,6 +137,8 @@ class PreparedStreamReview:
     ai_pass_threshold: float
     review_context: ReviewContext
     code_sha256: str = ""
+    is_set_item: bool = False
+    set_id: UUID | None = None
 
 
 def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -282,9 +290,11 @@ async def run_assignment_dry_run(
     db: AsyncSession,
     assignment_id: UUID,
     req: DryRunRequest,
+    *,
+    student: User | None = None,
 ) -> DryRunResponse:
     """执行 0 LLM 公开用例一键试运行（不写 submissions 表，过截止时间但已发布仍允许自测）。"""
-    asg = await get_published_assignment(db, assignment_id)
+    asg = await get_published_assignment(db, assignment_id, student=student)
 
     lang_str = asg.language
     _validate_filename_matches_language(req.filename, lang_str)
@@ -450,12 +460,50 @@ async def create_reviewing_submission_tx1(
 ) -> PreparedStreamReview:
     """短事务 1：校验作业截止与状态锁，写入 submissions(status='ai_reviewing') 后立即关闭连接。"""
     async with session_factory() as db:
-        asg = await get_published_assignment(db, assignment_id)
+        asg = await get_published_assignment(db, assignment_id, student=student)
 
         _validate_filename_matches_language(req.filename, asg.language)
 
         now_utc = datetime.now(UTC)
-        if asg.deadline is not None and now_utc > _ensure_utc(asg.deadline):
+        is_set_item = asg.scope == AssignmentScope.SET_ITEM.value
+        owning_set_id: UUID | None = None
+        effective_deadline = asg.deadline
+
+        if is_set_item:
+            item_row = (
+                await db.execute(
+                    select(AssignmentSetItem)
+                    .options(selectinload(AssignmentSetItem.assignment_set))
+                    .where(AssignmentSetItem.assignment_id == asg.id)
+                )
+            ).scalar_one_or_none()
+            if item_row is None or item_row.assignment_set is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="作业套题不存在或已被移除",
+                )
+            owning_set = item_row.assignment_set
+            owning_set_id = owning_set.id
+            effective_deadline = owning_set.deadline
+
+            existing_set_sub = (
+                await db.execute(
+                    select(SetSubmission).where(
+                        SetSubmission.set_id == owning_set.id,
+                        SetSubmission.student_id == student.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_set_sub is not None and existing_set_sub.status in (
+                SetSubmissionStatus.PENDING_TEACHER.value,
+                SetSubmissionStatus.CORRECT.value,
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="当前作业套题已提交待教师终审或已通过，暂不可重复提交本题",
+                )
+
+        if effective_deadline is not None and now_utc > _ensure_utc(effective_deadline):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="作业已过截止时间，现仅支持试运行公开用例",
@@ -530,14 +578,22 @@ async def create_reviewing_submission_tx1(
             ai_pass_threshold=float(asg.ai_pass_threshold),
             review_context=review_ctx,
             code_sha256=code_sha256,
+            is_set_item=is_set_item,
+            set_id=owning_set_id,
         )
 
 
 _REUSABLE_CACHE_STATUSES: tuple[str, ...] = (
     SubmissionStatus.AI_REJECTED.value,
+    SubmissionStatus.AI_PASSED.value,
     SubmissionStatus.PENDING_TEACHER.value,
     SubmissionStatus.SUPERSEDED.value,
     SubmissionStatus.RETURNED.value,
+)
+
+_SET_ITEM_REUSABLE_CACHE_STATUSES: tuple[str, ...] = (
+    SubmissionStatus.AI_REJECTED.value,
+    SubmissionStatus.AI_PASSED.value,
 )
 
 
@@ -571,7 +627,11 @@ async def _find_reusable_cached_review_output(
                 Submission.filename == prepared.review_context.filename,
                 Submission.code_sha256 == target_sha,
                 Submission.id != prepared.submission_id,
-                Submission.status.in_(_REUSABLE_CACHE_STATUSES),
+                Submission.status.in_(
+                    _SET_ITEM_REUSABLE_CACHE_STATUSES
+                    if prepared.is_set_item
+                    else _REUSABLE_CACHE_STATUSES
+                ),
                 ReviewReport.is_degraded.is_(False),
                 ReviewReport.created_at >= Assignment.updated_at,
             )
@@ -857,20 +917,47 @@ async def finalize_submission_review_tx2(
             )
 
             if effective_passed_ai_gate:
-                old_pending_subs = [
-                    s
-                    for s in group_subs
-                    if s.status == SubmissionStatus.PENDING_TEACHER.value
-                    and s.version_no < sub.version_no
-                ]
-                for old_sub in old_pending_subs:
-                    old_sub.status = SubmissionStatus.SUPERSEDED.value
-                    old_sub.updated_at = now_utc
-                    superseded_submission_id = old_sub.id
-                if old_pending_subs:
-                    # 先 flush 释放部分唯一索引 uq_sub_one_pending_per_stu 槽位
-                    await db.flush()
-                final_status = SubmissionStatus.PENDING_TEACHER
+                if prepared.is_set_item:
+                    # 套题单题 AI 达标后暂存为 ai_passed（不覆盖旧 ai_passed，以保留历次最高分；
+                    # 也不直接进入单题教师队列，待整组达标后由学生统一提交整套进核验台）
+                    final_status = SubmissionStatus.AI_PASSED
+                    if prepared.set_id is not None:
+                        existing_ss = (
+                            await db.execute(
+                                select(SetSubmission.id).where(
+                                    SetSubmission.set_id == prepared.set_id,
+                                    SetSubmission.student_id == prepared.student_id,
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        if existing_ss is None:
+                            db.add(
+                                SetSubmission(
+                                    set_id=prepared.set_id,
+                                    student_id=prepared.student_id,
+                                    status=SetSubmissionStatus.IN_PROGRESS.value,
+                                    attempt_count=0,
+                                    item_snapshots=[],
+                                    teacher_comment="",
+                                    created_at=now_utc,
+                                    updated_at=now_utc,
+                                )
+                            )
+                else:
+                    old_pending_subs = [
+                        s
+                        for s in group_subs
+                        if s.status == SubmissionStatus.PENDING_TEACHER.value
+                        and s.version_no < sub.version_no
+                    ]
+                    for old_sub in old_pending_subs:
+                        old_sub.status = SubmissionStatus.SUPERSEDED.value
+                        old_sub.updated_at = now_utc
+                        superseded_submission_id = old_sub.id
+                    if old_pending_subs:
+                        # 先 flush 释放部分唯一索引 uq_sub_one_pending_per_stu 槽位
+                        await db.flush()
+                    final_status = SubmissionStatus.PENDING_TEACHER
             elif (
                 correct_exists is not None or newer_active_exists is not None
             ) and raw_passed_ai_gate:
@@ -887,11 +974,19 @@ async def finalize_submission_review_tx2(
     if stale_status_preserved:
         done_msg = "本次提交在评审完成前已超时中止或状态已变更，保持原状态不变且未覆盖后续提交"
     elif effective_passed_ai_gate:
-        done_msg = (
-            f"全量确定性测试通过且 AI 初审建议分达标"
-            f"（{report.overall_score:.1f} >= {prepared.ai_pass_threshold:.1f}），"
-            "已自动流转至教师人工终审队列"
-        )
+        if prepared.is_set_item:
+            done_msg = (
+                f"全量确定性测试通过且 AI 初审建议分达标"
+                f"（{report.overall_score:.1f} >= {prepared.ai_pass_threshold:.1f}），"
+                "本题已标为「AI 已达标」（套题计分自动取本题历次达标最高分）。"
+                "完成套题内全部题目后即可在套题页提交整组作业"
+            )
+        else:
+            done_msg = (
+                f"全量确定性测试通过且 AI 初审建议分达标"
+                f"（{report.overall_score:.1f} >= {prepared.ai_pass_threshold:.1f}），"
+                "已自动流转至教师人工终审队列"
+            )
     elif (correct_exists is not None or newer_active_exists is not None) and raw_passed_ai_gate:
         done_msg = (
             "本题在评审期间已存在更新待审版本或已通过教师终审锁定，当前提交已归档为被覆盖版本"

@@ -235,7 +235,8 @@ const emit = defineEmits<{
             'v-red':
               activeReportStatus === 'ai_rejected' || activeReportStatus === 'failed',
             'v-amber': activeReportStatus === 'returned',
-            'v-green': activeReportStatus === 'correct',
+            'v-green':
+              activeReportStatus === 'correct' || activeReportStatus === 'ai_passed',
           }"
         >
           <div>
@@ -251,6 +252,9 @@ const emit = defineEmits<{
               </template>
               <template v-else-if="activeReportStatus === 'ai_rejected'">
                 AI 初审未达门槛，请按引导修改后重交
+              </template>
+              <template v-else-if="activeReportStatus === 'ai_passed'">
+                AI 初审已达标！套题内全部题目达标后可返回套题页整组提交
               </template>
               <template v-else-if="activeReportStatus === 'pending_teacher'">
                 AI 初审已达门槛，已自动流转教师待审队列

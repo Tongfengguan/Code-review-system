@@ -11,12 +11,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.assignment import Assignment
+from app.models.assignment_set import (
+    AssignmentSet,
+    AssignmentSetClass,
+    AssignmentSetItem,
+    SetSubmission,
+)
+from app.models.course_class import ClassStudent, CourseClass
 from app.models.submission import Submission
 from app.models.user import User
 from app.schemas.auth import UserProfileResponse
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
+    AssignmentScope,
+    SetSubmissionStatus,
     StudentAssignmentViewStatus,
     SubmissionStatus,
     TeacherDecision,
@@ -101,11 +110,14 @@ async def list_public_problems(
     page: int = 1,
     page_size: int = 15,
 ) -> PublicProblemListResponse:
-    """查询全平台已发布的公开题目列表（学生/教师均可浏览，服务端筛选、排序与分页）。"""
+    """查询全平台已发布的公开题目列表（严格隔离教师私有题库与班级套题快照副本）。"""
     stmt = (
         select(Assignment)
         .options(selectinload(Assignment.teacher))
-        .where(Assignment.is_published.is_(True))
+        .where(
+            Assignment.is_published.is_(True),
+            Assignment.scope.in_((AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)),
+        )
         .order_by(Assignment.created_at.desc(), Assignment.id.asc())
     )
     assignments = (await db.execute(stmt)).scalars().all()
@@ -251,19 +263,50 @@ async def get_profile_overview(
     current_user: User,
 ) -> ProfileOverviewResponse:
     """一次请求聚合个人中心总览：个人信息、学习统计、真实课程班级、得分走势与最近提交。"""
+    # 1. 加载学生真实加入的班级及该班已发布套题内的快照题目
+    enrolled_memberships = list(
+        (
+            await db.execute(
+                select(ClassStudent)
+                .options(
+                    selectinload(ClassStudent.course_class).selectinload(CourseClass.teacher),
+                    selectinload(ClassStudent.course_class)
+                    .selectinload(CourseClass.set_links)
+                    .selectinload(AssignmentSetClass.assignment_set)
+                    .selectinload(AssignmentSet.items),
+                )
+                .where(ClassStudent.student_id == current_user.id)
+                .order_by(ClassStudent.joined_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    enrolled_set_asg_ids: set[UUID] = set()
+    enrolled_set_ids: set[UUID] = set()
+    for mem in enrolled_memberships:
+        for lk in mem.course_class.set_links:
+            if lk.assignment_set.is_published:
+                enrolled_set_ids.add(lk.assignment_set.id)
+                for it in lk.assignment_set.items:
+                    enrolled_set_asg_ids.add(it.assignment_id)
+
     asg_stmt = (
         select(Assignment)
         .options(selectinload(Assignment.teacher))
-        .where(Assignment.is_published.is_(True))
+        .where(
+            Assignment.is_published.is_(True),
+            Assignment.scope.in_((AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)),
+        )
         .order_by(Assignment.created_at.desc(), Assignment.id.asc())
     )
     published_asgs = list((await db.execute(asg_stmt)).scalars().all())
     asg_ids = [a.id for a in published_asgs]
+    visible_asg_id_set = set(asg_ids) | enrolled_set_asg_ids
 
     stu_progress = await _fetch_student_latest_progress(db, current_user.id, asg_ids)
     all_subs = await _load_student_all_submissions(db, current_user.id)
-    published_id_set = set(asg_ids)
-    visible_subs = [s for s in all_subs if s.assignment_id in published_id_set]
+    visible_subs = [s for s in all_subs if s.assignment_id in visible_asg_id_set]
 
     submitted_asg_cnt = 0
     passed_asg_cnt = 0
@@ -305,38 +348,81 @@ async def get_profile_overview(
     if top_cnt > 0:
         dominant_lang = top_lang
 
-    # 按真实授课教师聚合「我的班级」
-    teacher_groups: dict[UUID, list[Assignment]] = {}
-    for asg in published_asgs:
-        teacher_groups.setdefault(asg.teacher_id, []).append(asg)
-
+    # 优先展示真实加入的教学班级；无真实入班记录时兼容回退至按授课教师聚合
     classes: list[StudentClassSummaryDTO] = []
-    for idx, (tid, t_asgs) in enumerate(teacher_groups.items(), start=1):
-        teacher_name = t_asgs[0].teacher.display_name if t_asgs[0].teacher else "任课教师"
-        langs_used = sorted({AssignmentLanguage(a.language).value.upper() for a in t_asgs})
-        lang_tag = " / ".join(langs_used)
-        t_passed = sum(
-            1
-            for a in t_asgs
-            if stu_progress.get(a.id, (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False))[
-                0
-            ]
-            == StudentAssignmentViewStatus.CORRECT
-        )
-        latest_upd = max((_ensure_utc(a.updated_at) for a in t_asgs), default=None)
-        classes.append(
-            StudentClassSummaryDTO(
-                class_no=f"CS-2026-{idx:02d}",
-                class_type="课程教学班",
-                class_name=f"程序设计课程实践（{lang_tag}）",
-                teacher_id=tid,
-                creator=teacher_name,
-                assignment_count=len(t_asgs),
-                passed_count=t_passed,
-                submission_count=sub_count_by_teacher.get(tid, 0),
-                updated_at=latest_upd,
+    if enrolled_memberships:
+        ss_rows = list(
+            (
+                await db.execute(
+                    select(SetSubmission).where(
+                        SetSubmission.student_id == current_user.id,
+                        SetSubmission.set_id.in_(enrolled_set_ids) if enrolled_set_ids else False,
+                    )
+                )
             )
+            .scalars()
+            .all()
         )
+        ss_by_set = {ss.set_id: ss for ss in ss_rows}
+        sub_cnt_by_asg: dict[UUID, int] = {}
+        for s in visible_subs:
+            sub_cnt_by_asg[s.assignment_id] = sub_cnt_by_asg.get(s.assignment_id, 0) + 1
+
+        for mem in enrolled_memberships:
+            cls = mem.course_class
+            pub_sets = [lk.assignment_set for lk in cls.set_links if lk.assignment_set.is_published]
+            cls_asg_ids = {it.assignment_id for s in pub_sets for it in s.items}
+            passed_sets = sum(
+                1
+                for s in pub_sets
+                if s.id in ss_by_set
+                and ss_by_set[s.id].status == SetSubmissionStatus.CORRECT.value
+            )
+            cls_sub_cnt = sum(sub_cnt_by_asg.get(aid, 0) for aid in cls_asg_ids)
+            classes.append(
+                StudentClassSummaryDTO(
+                    class_no=cls.class_code,
+                    class_type="课程教学班",
+                    class_name=cls.name,
+                    teacher_id=cls.teacher_id,
+                    creator=cls.teacher.display_name if cls.teacher else "任课教师",
+                    assignment_count=len(pub_sets),
+                    passed_count=passed_sets,
+                    submission_count=cls_sub_cnt,
+                    updated_at=cls.updated_at,
+                )
+            )
+    else:
+        teacher_groups: dict[UUID, list[Assignment]] = {}
+        for asg in published_asgs:
+            teacher_groups.setdefault(asg.teacher_id, []).append(asg)
+
+        for idx, (tid, t_asgs) in enumerate(teacher_groups.items(), start=1):
+            teacher_name = t_asgs[0].teacher.display_name if t_asgs[0].teacher else "任课教师"
+            langs_used = sorted({AssignmentLanguage(a.language).value.upper() for a in t_asgs})
+            lang_tag = " / ".join(langs_used)
+            t_passed = sum(
+                1
+                for a in t_asgs
+                if stu_progress.get(
+                    a.id, (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False)
+                )[0]
+                == StudentAssignmentViewStatus.CORRECT
+            )
+            latest_upd = max((_ensure_utc(a.updated_at) for a in t_asgs), default=None)
+            classes.append(
+                StudentClassSummaryDTO(
+                    class_no=f"CS-2026-{idx:02d}",
+                    class_type="课程教学班",
+                    class_name=f"程序设计课程实践（{lang_tag}）",
+                    teacher_id=tid,
+                    creator=teacher_name,
+                    assignment_count=len(t_asgs),
+                    passed_count=t_passed,
+                    submission_count=sub_count_by_teacher.get(tid, 0),
+                    updated_at=latest_upd,
+                )
+            )
 
     # 得分走势（最近 16 次含评分提交，按时间正序）
     scored_subs = [
@@ -405,13 +491,38 @@ async def list_profile_problems(
     language: AssignmentLanguage | None = None,
     keyword: str | None = None,
 ) -> ProfileProblemListResponse:
-    """查询个人中心「我的题目」（按已提交/已通过/未通过/全部筛选，附带每题提交次数）。"""
+    """查询个人中心「我的题目」（公开题 + 本人所属班级已发布套题内题目，严格隔离私有题库）。"""
+    enrolled_set_asg_ids = set(
+        (
+            await db.execute(
+                select(AssignmentSetItem.assignment_id)
+                .join(AssignmentSet, AssignmentSetItem.set_id == AssignmentSet.id)
+                .join(AssignmentSetClass, AssignmentSetClass.set_id == AssignmentSet.id)
+                .join(ClassStudent, ClassStudent.class_id == AssignmentSetClass.class_id)
+                .where(
+                    AssignmentSet.is_published.is_(True),
+                    ClassStudent.student_id == current_user.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     stmt = (
         select(Assignment)
-        .where(Assignment.is_published.is_(True))
+        .where(
+            Assignment.is_published.is_(True),
+            Assignment.scope != AssignmentScope.BANK.value,
+        )
         .order_by(Assignment.created_at.desc(), Assignment.id.asc())
     )
-    published_asgs = list((await db.execute(stmt)).scalars().all())
+    all_candidates = list((await db.execute(stmt)).scalars().all())
+    published_asgs = [
+        a
+        for a in all_candidates
+        if a.scope in (AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)
+        or a.id in enrolled_set_asg_ids
+    ]
     asg_ids = [a.id for a in published_asgs]
 
     agg_map = await _fetch_assignment_aggregates(db, asg_ids)
@@ -503,7 +614,13 @@ async def list_profile_submissions(
 ) -> ProfileSubmissionListResponse:
     """单次查询返回当前学生跨作业的全局提交记录（支持按关键词/状态/语言筛选与分页）。"""
     all_subs = await _load_student_all_submissions(db, current_user.id)
-    visible_subs = [s for s in all_subs if s.assignment is not None and s.assignment.is_published]
+    visible_subs = [
+        s
+        for s in all_subs
+        if s.assignment is not None
+        and s.assignment.is_published
+        and s.assignment.scope != AssignmentScope.BANK.value
+    ]
 
     kw = (keyword or "").strip().lower()
     filtered: list[Submission] = []

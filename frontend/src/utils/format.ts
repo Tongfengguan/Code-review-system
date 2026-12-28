@@ -3,6 +3,7 @@ import type {
   AssignmentLanguage,
   EntrySignatureSpec,
   JsonValue,
+  SetSubmissionStatus,
   StudentAssignmentViewStatus,
   SubmissionStatus,
 } from "@/types/api";
@@ -72,6 +73,8 @@ export function getStudentStatusBadge(
       return { label: "AI 评审中", icon: "ellipsis", badgeClass: "b-blue", actionText: "查看进度" };
     case "ai_rejected":
       return { label: "AI 需修改", icon: "alert-circle", badgeClass: "b-red", actionText: "继续修改" };
+    case "ai_passed":
+      return { label: "AI 已达标", icon: "check", badgeClass: "b-green", actionText: "优化刷分" };
     case "pending_teacher":
       return { label: "待教师终审", icon: "clock", badgeClass: "b-blue", actionText: "查看提交" };
     case "returned":
@@ -82,6 +85,19 @@ export function getStudentStatusBadge(
       return { label: "已被新版覆盖", icon: "diff", badgeClass: "b-gray", actionText: "查看快照" };
     case "failed":
       return { label: "评审异常", icon: "x", badgeClass: "b-red", actionText: "重新提交" };
+  }
+}
+
+export function getSetStatusBadge(status: SetSubmissionStatus): StatusBadgeMeta {
+  switch (status) {
+    case "in_progress":
+      return { label: "作答中", icon: "circle", badgeClass: "b-gray", actionText: "继续作答" };
+    case "pending_teacher":
+      return { label: "待教师终审", icon: "clock", badgeClass: "b-blue", actionText: "查看提交" };
+    case "returned":
+      return { label: "教师退回", icon: "undo", badgeClass: "b-amber", actionText: "修改重交" };
+    case "correct":
+      return { label: "已通过", icon: "check", badgeClass: "b-green", actionText: "查看成绩" };
   }
 }
 

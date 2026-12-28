@@ -2,20 +2,30 @@
 import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import type {
+  ClassStudentBatchAddResponse,
   StudentBatchImportResponse,
   StudentImportItem,
 } from "@/types/api";
-import { batchImportStudentsApi } from "@/api/endpoints";
+import { batchAddStudentsToClassApi, batchImportStudentsApi } from "@/api/endpoints";
 import { downloadCsvFile, getApiErrorMessage } from "@/utils/browser";
 import ErrorBanner from "@/components/common/ErrorBanner.vue";
 
-const props = defineProps<{
-  modelValue: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    modelValue: boolean;
+    classId?: string | null;
+    className?: string;
+  }>(),
+  {
+    classId: null,
+    className: "",
+  }
+);
 
 const emit = defineEmits<{
   (e: "update:modelValue", val: boolean): void;
   (e: "imported", res: StudentBatchImportResponse): void;
+  (e: "class-imported", res: ClassStudentBatchAddResponse): void;
 }>();
 
 const visible = computed<boolean>({
@@ -23,11 +33,19 @@ const visible = computed<boolean>({
   set: (v) => emit("update:modelValue", v),
 });
 
+const isClassMode = computed<boolean>(() => Boolean(props.classId));
+const dialogTitle = computed<string>(() =>
+  isClassMode.value
+    ? `一键导入学生到班级${props.className ? ` · ${props.className}` : ""}`
+    : "一键导入学生账号"
+);
+
 const rawInputText = ref<string>("");
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const importing = ref<boolean>(false);
 const errorMsg = ref<string>("");
 const resultData = ref<StudentBatchImportResponse | null>(null);
+const classResultData = ref<ClassStudentBatchAddResponse | null>(null);
 
 watch(
   () => props.modelValue,
@@ -35,6 +53,7 @@ watch(
     if (isOpen) {
       errorMsg.value = "";
       resultData.value = null;
+      classResultData.value = null;
     }
   }
 );
@@ -121,22 +140,38 @@ async function handleBatchImport(): Promise<void> {
   importing.value = true;
   errorMsg.value = "";
   resultData.value = null;
+  classResultData.value = null;
 
   try {
-    const res = await batchImportStudentsApi({ students });
-    resultData.value = res;
-    emit("imported", res);
-    if (res.created_count > 0) {
-      ElMessage.success(
-        `成功导入 ${res.created_count} 个学生账号（初始密码与学号一致）`
-      );
-    } else if (res.skipped_count > 0 && res.invalid_count === 0) {
-      ElMessage.info(`全部 ${res.skipped_count} 个学号已存在，未重复创建`);
+    if (props.classId) {
+      const res = await batchAddStudentsToClassApi(props.classId, { students });
+      classResultData.value = res;
+      emit("class-imported", res);
+      if (res.added_to_class_count > 0) {
+        ElMessage.success(
+          `成功将 ${res.added_to_class_count} 名学生加入班级（其中新创建账号 ${res.created_accounts_count} 个）`
+        );
+      } else if (res.already_in_class_count > 0 && res.invalid_count === 0) {
+        ElMessage.info(`全部 ${res.already_in_class_count} 名学生已在本班名单中`);
+      } else {
+        ElMessage.warning("未能添加有效学生，请检查下方提示");
+      }
     } else {
-      ElMessage.warning("未能导入有效学生账号，请检查下方提示");
+      const res = await batchImportStudentsApi({ students });
+      resultData.value = res;
+      emit("imported", res);
+      if (res.created_count > 0) {
+        ElMessage.success(
+          `成功导入 ${res.created_count} 个学生账号（初始密码与学号一致）`
+        );
+      } else if (res.skipped_count > 0 && res.invalid_count === 0) {
+        ElMessage.info(`全部 ${res.skipped_count} 个学号已存在，未重复创建`);
+      } else {
+        ElMessage.warning("未能导入有效学生账号，请检查下方提示");
+      }
     }
   } catch (err: unknown) {
-    errorMsg.value = getApiErrorMessage(err, "批量导入学生账号失败，请稍后重试");
+    errorMsg.value = getApiErrorMessage(err, "批量导入学生失败，请稍后重试");
   } finally {
     importing.value = false;
   }
@@ -146,13 +181,19 @@ async function handleBatchImport(): Promise<void> {
 <template>
   <el-dialog
     v-model="visible"
-    title="一键导入学生账号"
+    :title="dialogTitle"
     width="560px"
     append-to-body
   >
     <div class="imp-shell">
       <div class="imp-tip-banner">
-        <strong>导入规则：</strong>学生登录账号自动设为<strong>学号</strong>，初始登录密码自动设置为<strong>学号</strong>；数据库中已存在的学号将自动跳过，单次最多导入 200 人。
+        <strong>导入规则：</strong>
+        <template v-if="isClassMode">
+          未注册的学号会自动创建学生账号（账号与初始密码均为<strong>学号</strong>）并加入当前班级；系统中已存在的学生账号会直接加入本班，单次最多 200 人。
+        </template>
+        <template v-else>
+          学生登录账号自动设为<strong>学号</strong>，初始登录密码自动设置为<strong>学号</strong>；数据库中已存在的学号将自动跳过，单次最多导入 200 人。
+        </template>
       </div>
 
       <div class="imp-toolbar">
@@ -193,6 +234,36 @@ async function handleBatchImport(): Promise<void> {
       </div>
 
       <ErrorBanner :message="errorMsg" />
+
+      <div v-if="classResultData" class="imp-result-card">
+        <div class="res-stats">
+          <span class="ec-badge b-green">新入班 {{ classResultData.added_to_class_count }} 人</span>
+          <span class="ec-badge b-blue">新建账号 {{ classResultData.created_accounts_count }} 人</span>
+          <span class="ec-badge b-gray">已在班 {{ classResultData.already_in_class_count }} 人</span>
+          <span v-if="classResultData.invalid_count > 0" class="ec-badge b-red">
+            异常 {{ classResultData.invalid_count }} 条
+          </span>
+        </div>
+
+        <div v-if="classResultData.added_student_nos.length > 0" class="res-line">
+          <strong>已加入本班：</strong>
+          <span class="ec-mono">{{ classResultData.added_student_nos.join(", ") }}</span>
+        </div>
+
+        <div v-if="classResultData.already_in_class_nos.length > 0" class="res-line muted">
+          <strong>已在班内（自动跳过）：</strong>
+          <span class="ec-mono">{{ classResultData.already_in_class_nos.join(", ") }}</span>
+        </div>
+
+        <div v-if="classResultData.invalid_items.length > 0" class="res-line err">
+          <strong>异常明细：</strong>
+          <ul>
+            <li v-for="(inv, idx) in classResultData.invalid_items" :key="idx">
+              <span class="ec-mono">{{ inv.student_no }}</span>：{{ inv.reason }}
+            </li>
+          </ul>
+        </div>
+      </div>
 
       <div v-if="resultData" class="imp-result-card">
         <div class="res-stats">
@@ -240,8 +311,10 @@ async function handleBatchImport(): Promise<void> {
         >
           {{
             importing
-              ? "正在批量创建账号..."
-              : `一键导入 ${parsedPreviewList.length} 个学生账号`
+              ? "正在处理导入..."
+              : isClassMode
+                ? `一键导入 ${parsedPreviewList.length} 名学生入班`
+                : `一键导入 ${parsedPreviewList.length} 个学生账号`
           }}
         </button>
       </div>

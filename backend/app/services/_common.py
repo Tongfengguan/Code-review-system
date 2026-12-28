@@ -1,4 +1,4 @@
-"""服务层公共基础工具：UTC 归一化、统一作业权限加载、组级行锁与隐藏用例状态计算。"""
+"""服务层公共工具：UTC 归一化、作业与班级套题隔离校验、组级行锁与隐藏用例状态计算。"""
 
 from __future__ import annotations
 
@@ -11,10 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.assignment import Assignment
+from app.models.assignment_set import AssignmentSet, AssignmentSetClass, AssignmentSetItem
+from app.models.course_class import ClassStudent
 from app.models.review_report import ReviewReport
 from app.models.submission import Submission
 from app.models.user import User
-from app.schemas.enums import UserRole
+from app.schemas.enums import AssignmentScope, UserRole
 from review_engine.schemas import HiddenTestCoarseStatus, compute_hidden_test_status
 
 
@@ -25,18 +27,48 @@ def ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+async def is_student_allowed_set_item(
+    db: AsyncSession,
+    assignment_id: UUID,
+    student_id: UUID,
+) -> bool:
+    """校验学生是否有权访问套题内的某道快照题目（套题已发布且学生属于套题关联的至少一个班级）。"""
+    stmt = (
+        select(AssignmentSetItem.id)
+        .join(AssignmentSet, AssignmentSetItem.set_id == AssignmentSet.id)
+        .join(AssignmentSetClass, AssignmentSetClass.set_id == AssignmentSet.id)
+        .join(ClassStudent, ClassStudent.class_id == AssignmentSetClass.class_id)
+        .where(
+            AssignmentSetItem.assignment_id == assignment_id,
+            AssignmentSet.is_published.is_(True),
+            ClassStudent.student_id == student_id,
+        )
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
 async def get_published_assignment(
     db: AsyncSession,
     assignment_id: UUID,
     *,
+    student: User | None = None,
     not_found_detail: str = "作业不存在或尚未发布",
 ) -> Assignment:
-    """加载已发布作业，不存在或未发布时统一返回 404。"""
+    """加载学生可访问的已发布作业（严格拦截私有题库题与非本班套题）。"""
     asg = (
         await db.execute(select(Assignment).where(Assignment.id == assignment_id))
     ).scalar_one_or_none()
-    if asg is None or not asg.is_published:
+    if asg is None or not asg.is_published or asg.scope == AssignmentScope.BANK.value:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found_detail)
+    if (
+        asg.scope == AssignmentScope.SET_ITEM.value
+        and student is not None
+        and student.role == UserRole.STUDENT.value
+    ):
+        allowed = await is_student_allowed_set_item(db, asg.id, student.id)
+        if not allowed:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found_detail)
     return asg
 
 
@@ -68,14 +100,22 @@ async def get_assignment_for_user_access(
     unpublished_detail: str = "作业不存在或尚未发布",
     teacher_forbidden_detail: str = "权限不足：无权访问其他教师创建的作业",
 ) -> Assignment:
-    """按师生角色统一加载作业并执行可见性/归属校验。"""
+    """按师生角色统一加载作业并执行私有题库隔离、班级归属与教师归属校验。"""
     asg = (
         await db.execute(select(Assignment).where(Assignment.id == assignment_id))
     ).scalar_one_or_none()
     if asg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=missing_detail)
-    if current_user.role == UserRole.STUDENT.value and not asg.is_published:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=unpublished_detail)
+    if current_user.role == UserRole.STUDENT.value:
+        if asg.scope == AssignmentScope.BANK.value or not asg.is_published:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=unpublished_detail)
+        if asg.scope == AssignmentScope.SET_ITEM.value:
+            allowed = await is_student_allowed_set_item(db, asg.id, current_user.id)
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=unpublished_detail,
+                )
     if current_user.role == UserRole.TEACHER.value and asg.teacher_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

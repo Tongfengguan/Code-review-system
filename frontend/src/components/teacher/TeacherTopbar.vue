@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { getTeacherReviewQueueApi } from "@/api/endpoints";
+import { getTeacherReviewQueueApi, getTeacherSetReviewQueueApi } from "@/api/endpoints";
 import { useAuthStore } from "@/stores/auth";
 import { useLogout } from "@/composables/useLogout";
 import StudentImportDialog from "@/components/teacher/StudentImportDialog.vue";
 
+export type TeacherTopbarTab = "queue" | "classes" | "bank" | "sets" | "assignments";
+
 const props = withDefaults(
   defineProps<{
-    activeTab: "queue" | "assignments";
+    activeTab: TeacherTopbarTab;
     pendingCount?: number | null;
   }>(),
   {
@@ -34,20 +36,35 @@ async function loadPendingBadgeCount(): Promise<void> {
     return;
   }
   try {
-    const res = await getTeacherReviewQueueApi({
-      status: "pending_teacher",
-      page: 1,
-      page_size: 1,
-    });
-    fetchedPendingCount.value = res.pending_total_count;
+    const [setRes, singleRes] = await Promise.all([
+      getTeacherSetReviewQueueApi({
+        status: "pending_teacher",
+        page: 1,
+        page_size: 1,
+      }),
+      getTeacherReviewQueueApi({
+        status: "pending_teacher",
+        page: 1,
+        page_size: 1,
+      }),
+    ]);
+    fetchedPendingCount.value =
+      (setRes.pending_total_count || 0) + (singleRes.pending_total_count || 0);
   } catch {
     // 顶栏计数加载失败时不阻断主页面渲染
   }
 }
 
-function goTab(tab: "queue" | "assignments"): void {
-  const target = tab === "queue" ? "/teacher/queue" : "/teacher/assignments";
-  void router.push(target);
+const TAB_ROUTES: Record<TeacherTopbarTab, string> = {
+  queue: "/teacher/queue",
+  classes: "/teacher/classes",
+  bank: "/teacher/bank",
+  sets: "/teacher/sets",
+  assignments: "/teacher/assignments",
+};
+
+function goTab(tab: TeacherTopbarTab): void {
+  void router.push(TAB_ROUTES[tab]);
 }
 
 onMounted(() => {
@@ -83,10 +100,37 @@ onMounted(() => {
         <button
           type="button"
           class="nav-btn"
+          :class="{ active: activeTab === 'classes' }"
+          @click="goTab('classes')"
+        >
+          <span>班级管理</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-btn"
+          :class="{ active: activeTab === 'bank' }"
+          @click="goTab('bank')"
+        >
+          <span>私有题库</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-btn"
+          :class="{ active: activeTab === 'sets' }"
+          @click="goTab('sets')"
+        >
+          <span>作业组卷</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-btn"
           :class="{ active: activeTab === 'assignments' }"
           @click="goTab('assignments')"
         >
-          <span>作业发布与学情</span>
+          <span>公开题管理</span>
         </button>
       </nav>
     </div>
@@ -118,14 +162,17 @@ onMounted(() => {
 
 <style scoped>
 .teacher-topbar {
-  height: 56px;
+  min-height: 56px;
+  height: auto;
   background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1.5px solid var(--border);
-  padding: 0 24px;
+  padding: 6px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   position: sticky;
   top: 0;
   z-index: 40;
@@ -134,7 +181,10 @@ onMounted(() => {
 .top-left {
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 14px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .brand {
@@ -142,11 +192,13 @@ onMounted(() => {
   align-items: center;
   gap: 9px;
   font-weight: 700;
-  font-size: 15.5px;
+  font-size: 15px;
   color: var(--text);
   letter-spacing: -0.015em;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .logo {
@@ -164,7 +216,15 @@ onMounted(() => {
 
 .nav-tabs {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.nav-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .nav-btn {
@@ -172,14 +232,16 @@ onMounted(() => {
   background: transparent;
   color: var(--text-2);
   height: 35px;
-  padding: 0 13px;
+  padding: 0 11px;
   border-radius: 8px;
-  font-size: 13.6px;
+  font-size: 13.4px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
@@ -213,9 +275,14 @@ onMounted(() => {
 .top-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
   font-size: 13px;
   color: var(--text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .teacher-chip {
@@ -231,5 +298,38 @@ onMounted(() => {
   color: var(--muted);
   font-size: 11.8px;
   font-family: var(--mono);
+}
+
+@media (max-width: 1380px) {
+  .teacher-topbar {
+    padding: 6px 14px;
+    gap: 6px 10px;
+  }
+
+  .top-left {
+    gap: 10px;
+  }
+
+  .nav-btn {
+    padding: 0 9px;
+    font-size: 12.8px;
+  }
+
+  .teacher-id {
+    display: none;
+  }
+}
+
+@media (max-width: 1120px) {
+  .top-left {
+    flex-basis: 100%;
+  }
+
+  .top-right {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 2px;
+    border-top: 1px solid var(--border-subtle);
+  }
 }
 </style>

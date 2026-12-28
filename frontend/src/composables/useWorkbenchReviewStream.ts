@@ -447,15 +447,27 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
             }
 
             if (ev.payload.passed_ai_gate) {
-              ElMessage.success(
-                `AI 初审达标（${ev.payload.overall_score} 分），已自动流转至教师终审队列`
-              );
-              options.onTriggerMascot(
-                "pass",
-                "AI 初审过关啦！",
-                "成绩达标，已自动流转至任课教师终审队列~",
-                `${ev.payload.overall_score} 分`
-              );
+              if (ev.payload.status === "ai_passed") {
+                ElMessage.success(
+                  `本题 AI 初审达标（${ev.payload.overall_score} 分）！套题自动取本题历次最高分，完成全套后可整组提交`
+                );
+                options.onTriggerMascot(
+                  "pass",
+                  "本题 AI 达标啦！",
+                  "已记录本题达标成绩（自动取历史最高分），完成套题所有题后即可整组提交~",
+                  `${ev.payload.overall_score} 分`
+                );
+              } else {
+                ElMessage.success(
+                  `AI 初审达标（${ev.payload.overall_score} 分），已自动流转至教师终审队列`
+                );
+                options.onTriggerMascot(
+                  "pass",
+                  "AI 初审过关啦！",
+                  "成绩达标，已自动流转至任课教师终审队列~",
+                  `${ev.payload.overall_score} 分`
+                );
+              }
             } else if (ev.payload.short_circuited || ev.payload.signature_gated) {
               ElMessage.warning("命中语法或签名门控，0 Token 秒级返回诊断");
               options.onTriggerMascot(
