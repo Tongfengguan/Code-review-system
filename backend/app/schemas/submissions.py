@@ -9,12 +9,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.enums import AssignmentLanguage, SubmissionStatus, TeacherDecision
 from review_engine.schemas import (
@@ -27,6 +28,7 @@ from review_engine.schemas import (
     PipelineStepName,
     RubricItemScore,
     SandboxRunResult,
+    SandboxStatus,
     StageEventType,
     StaticAnalysisResult,
     StudentSandboxSummary,
@@ -78,6 +80,53 @@ class DryRunResponse(BaseModel):
     language: AssignmentLanguage
     static_check: StaticAnalysisResult
     sandbox_result: SandboxRunResult | None = None
+    short_circuited: bool = False
+    signature_gated: bool = False
+    total_tokens: Literal[0] = 0
+
+
+MAX_STUDENT_CUSTOM_INPUT_BYTES = 262_144  # 256 KB 学生自定义调试输入载荷上限
+
+
+class StudentCustomRunRequest(_SourceSubmissionRequest):
+    """POST /api/v1/assignments/{id}/custom-run 学生自定义输入自测请求体（0 LLM）。"""
+
+    custom_input: Any
+    expected_output: Any = None
+
+    @model_validator(mode="after")
+    def validate_custom_input_size(self) -> StudentCustomRunRequest:
+        payload_obj: dict[str, Any] = {
+            "custom_input": self.custom_input,
+            "expected_output": self.expected_output,
+        }
+        try:
+            serialized = json.dumps(payload_obj, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"自定义输入无法序列化为合法 JSON: {exc}") from exc
+        byte_len = len(serialized.encode("utf-8"))
+        if byte_len > MAX_STUDENT_CUSTOM_INPUT_BYTES:
+            raise ValueError(
+                f"自定义测试输入体积 ({byte_len} 字节) 超过上限 "
+                f"{MAX_STUDENT_CUSTOM_INPUT_BYTES} 字节 (256 KB)"
+            )
+        return self
+
+
+class StudentCustomRunResponse(BaseModel):
+    """POST /api/v1/assignments/{id}/custom-run 学生自定义输入自测响应体（0 LLM、不写库）。"""
+
+    assignment_id: UUID
+    language: AssignmentLanguage
+    static_check: StaticAnalysisResult
+    status: SandboxStatus | None = None
+    duration_ms: int = Field(default=0, ge=0)
+    matched_expected: bool | None = None
+    actual: Any = None
+    stdout: str = ""
+    stderr: str = ""
+    error: str | None = None
+    error_line: int | None = None
     short_circuited: bool = False
     signature_gated: bool = False
     total_tokens: Literal[0] = 0
@@ -258,6 +307,7 @@ class _ReviewReportDetailBase(BaseModel):
     version_no: int = Field(..., ge=1)
     filename: str
     language: AssignmentLanguage
+    is_public_training: bool = False
     source_code: str
     code_sha256: str = Field(..., min_length=64, max_length=64)
     status: SubmissionStatus

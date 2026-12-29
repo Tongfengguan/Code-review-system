@@ -2,12 +2,29 @@ import { nextTick, onBeforeUnmount, ref, type Ref } from "vue";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
 import type { AssignmentLanguage, CodeAnnotation } from "@/types/api";
 
+const PREF_THEME_KEY = "educode_monaco_editor_theme";
+const PREF_FONT_SIZE_KEY = "educode_monaco_editor_font_size";
+
+function readSavedTheme(fallback: "vs-dark" | "vs"): "vs-dark" | "vs" {
+  if (typeof window === "undefined") return fallback;
+  const saved = window.localStorage.getItem(PREF_THEME_KEY);
+  return saved === "vs" || saved === "vs-dark" ? saved : fallback;
+}
+
+function readSavedFontSize(fallback: number, min: number, max: number): number {
+  if (typeof window === "undefined") return fallback;
+  const raw = Number(window.localStorage.getItem(PREF_FONT_SIZE_KEY));
+  if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  return fallback;
+}
+
 export interface UseMonacoBridgeOptions {
   readOnly?: boolean;
   initialTheme?: "vs-dark" | "vs";
   initialFontSize?: number;
   minFontSize?: number;
   maxFontSize?: number;
+  persistPreferences?: boolean;
   onChange?: (value: string) => void;
   onCtrlEnter?: () => void;
 }
@@ -16,10 +33,18 @@ export function useMonacoBridge(
   hostRef: Ref<HTMLElement | null>,
   options: UseMonacoBridgeOptions = {}
 ) {
-  const editorTheme = ref<"vs-dark" | "vs">(options.initialTheme ?? "vs-dark");
-  const editorFontSize = ref<number>(options.initialFontSize ?? 13.5);
   const minFont = options.minFontSize ?? 12;
   const maxFont = options.maxFontSize ?? 18;
+  const persist = options.persistPreferences ?? true;
+
+  const editorTheme = ref<"vs-dark" | "vs">(
+    persist ? readSavedTheme(options.initialTheme ?? "vs-dark") : (options.initialTheme ?? "vs-dark")
+  );
+  const editorFontSize = ref<number>(
+    persist
+      ? readSavedFontSize(options.initialFontSize ?? 13.5, minFont, maxFont)
+      : (options.initialFontSize ?? 13.5)
+  );
 
   let bridge: MonacoAnnotationBridge | null = null;
   let mountSeq = 0;
@@ -71,6 +96,9 @@ export function useMonacoBridge(
   function toggleTheme(): "vs-dark" | "vs" {
     editorTheme.value = editorTheme.value === "vs-dark" ? "vs" : "vs-dark";
     bridge?.setTheme(editorTheme.value);
+    if (persist && typeof window !== "undefined") {
+      window.localStorage.setItem(PREF_THEME_KEY, editorTheme.value);
+    }
     return editorTheme.value;
   }
 
@@ -78,17 +106,26 @@ export function useMonacoBridge(
     const next = Math.min(maxFont, Math.max(minFont, editorFontSize.value + delta));
     editorFontSize.value = next;
     bridge?.setFontSize(next);
+    if (persist && typeof window !== "undefined") {
+      window.localStorage.setItem(PREF_FONT_SIZE_KEY, String(next));
+    }
     return next;
   }
 
   function setTheme(theme: "vs-dark" | "vs"): void {
     editorTheme.value = theme;
     bridge?.setTheme(theme);
+    if (persist && typeof window !== "undefined") {
+      window.localStorage.setItem(PREF_THEME_KEY, theme);
+    }
   }
 
   function setFontSize(size: number): void {
     editorFontSize.value = size;
     bridge?.setFontSize(size);
+    if (persist && typeof window !== "undefined") {
+      window.localStorage.setItem(PREF_FONT_SIZE_KEY, String(size));
+    }
   }
 
   function setValue(code: string, silent = true): void {

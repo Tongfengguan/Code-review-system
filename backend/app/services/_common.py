@@ -27,6 +27,14 @@ def ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+def is_public_training_assignment(asg: Assignment) -> bool:
+    """判定是否为公开日常训练题：公开/独立作用域且不设截止时间（仅 AC/WA，免教师核验）。"""
+    return (
+        asg.scope in (AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)
+        and asg.deadline is None
+    )
+
+
 async def is_student_allowed_set_item(
     db: AsyncSession,
     assignment_id: UUID,

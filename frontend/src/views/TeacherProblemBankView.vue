@@ -2,7 +2,12 @@
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { AssignmentLanguage, BankProblemListItemResponse } from "@/types/api";
-import { deleteTeacherBankProblemApi, listTeacherBankProblemsApi } from "@/api/endpoints";
+import {
+  cloneTeacherBankProblemApi,
+  deleteTeacherBankProblemApi,
+  listTeacherBankProblemsApi,
+  publishTeacherBankProblemToPublicApi,
+} from "@/api/endpoints";
 import { getApiErrorMessage } from "@/utils/browser";
 import {
   formatEntryModeHint,
@@ -72,6 +77,32 @@ function openCreateDrawer(): void {
 function openEditDrawer(problemId: string): void {
   editingProblemId.value = problemId;
   drawerOpen.value = true;
+}
+
+async function handleClone(item: BankProblemListItemResponse): Promise<void> {
+  try {
+    const cloned = await cloneTeacherBankProblemApi(item.id);
+    ElMessage.success(`已复制为草稿「${cloned.title}」`);
+    await fetchBankProblems();
+  } catch (err: unknown) {
+    ElMessage.error(getApiErrorMessage(err, "复制题目失败"));
+  }
+}
+
+async function handlePublishToPublic(item: BankProblemListItemResponse): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确定将「${item.title}」生成一份独立快照并发布至「公开题库」（日常训练模式：仅判 AC/WA、免教师核验）吗？不会影响你的私有题库原题。`,
+      "发布至公开日常训练题库",
+      { confirmButtonText: "确认发布", cancelButtonText: "取消", type: "info" }
+    );
+    const pub = await publishTeacherBankProblemToPublicApi(item.id);
+    ElMessage.success(`已成功发布至公开日常训练题库：「${pub.title}」`);
+  } catch (err: unknown) {
+    if (err !== "cancel") {
+      ElMessage.error(getApiErrorMessage(err, "发布至公开题库失败"));
+    }
+  }
 }
 
 async function handleDelete(item: BankProblemListItemResponse): Promise<void> {
@@ -182,7 +213,7 @@ onMounted(() => {
               <th style="width: 112px">AI 门槛 / 满分</th>
               <th style="width: 96px">已组卷引用</th>
               <th style="width: 118px">最近编辑</th>
-              <th style="width: 132px; text-align: right">操作</th>
+              <th style="width: 248px; text-align: right">操作</th>
             </tr>
           </thead>
 
@@ -236,6 +267,23 @@ onMounted(() => {
                     @click="openEditDrawer(item.id)"
                   >
                     编辑
+                  </button>
+                  <button
+                    type="button"
+                    class="ec-btn ec-btn-ghost ec-btn-sm"
+                    title="复制一份草稿副本"
+                    @click="handleClone(item)"
+                  >
+                    复制
+                  </button>
+                  <button
+                    v-if="item.bank_status === 'ready'"
+                    type="button"
+                    class="ec-btn ec-btn-ghost ec-btn-sm"
+                    title="发布一份独立副本至公开日常训练题库（AC/WA 模式）"
+                    @click="handlePublishToPublic(item)"
+                  >
+                    发公开题
                   </button>
                   <button
                     type="button"

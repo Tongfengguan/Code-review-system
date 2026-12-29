@@ -50,6 +50,7 @@ const loading = ref<boolean>(false);
 const errorMsg = ref<string>("");
 const stats = ref<TeacherAssignmentStatsResponse | null>(null);
 
+const selectedClassId = ref<string>("");
 const activeFilter = ref<StatsFilterKey>("all");
 const searchKeyword = ref<string>("");
 const sortField = ref<SortField>(null);
@@ -180,13 +181,19 @@ async function fetchStats(): Promise<void> {
   loading.value = true;
   errorMsg.value = "";
   try {
-    stats.value = await getTeacherAssignmentStatsApi(assignmentId.value);
+    stats.value = await getTeacherAssignmentStatsApi(assignmentId.value, {
+      class_id: selectedClassId.value || undefined,
+    });
   } catch (err: unknown) {
     errorMsg.value = getApiErrorMessage(err, "加载单题学情统计数据失败，请稍后再试");
   } finally {
     loading.value = false;
   }
 }
+
+watch(selectedClassId, () => {
+  void fetchStats();
+});
 
 function toggleSort(field: Exclude<SortField, null>): void {
   if (sortField.value === field) {
@@ -322,13 +329,27 @@ onMounted(() => {
             <span class="ec-badge b-gray ec-mono">
               {{ formatLanguageLabel(stats.language) }}
             </span>
-            <span class="ec-badge b-blue">
+            <span v-if="stats.is_public_training" class="ec-badge b-green">
+              日常训练 · AC / WA（免核验）
+            </span>
+            <span v-else class="ec-badge b-blue">
               AI 门槛 ≥ {{ stats.ai_pass_threshold }} 分
             </span>
           </template>
         </div>
 
         <div class="top-actions">
+          <select
+            v-if="stats?.classes && stats.classes.length > 0"
+            v-model="selectedClassId"
+            class="cls-filter-select"
+            aria-label="按教学班级筛选学情"
+          >
+            <option value="">全部学生（不限班级）</option>
+            <option v-for="c in stats.classes" :key="c.id" :value="c.id">
+              {{ c.name }} ({{ c.class_code }})
+            </option>
+          </select>
           <button
             type="button"
             class="ec-btn ec-btn-sm"
@@ -347,6 +368,7 @@ onMounted(() => {
             编辑配置
           </button>
           <button
+            v-if="!stats?.is_public_training"
             type="button"
             class="ec-btn ec-btn-primary ec-btn-sm"
             :disabled="!stats"
@@ -1012,5 +1034,14 @@ onMounted(() => {
   .ft-grid {
     grid-template-columns: 1fr;
   }
+}
+.cls-filter-select {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.4px;
 }
 </style>

@@ -10,12 +10,15 @@ import type {
   BankProblemListItemResponse,
   BankProblemStatus,
   BankProblemUpsertRequest,
+  ChangePasswordRequest,
+  ChangePasswordResponse,
   ClassAddStudentIdsRequest,
   ClassCreateRequest,
   ClassDetailResponse,
   ClassListItemResponse,
   ClassStudentBatchAddRequest,
   ClassStudentBatchAddResponse,
+  ClassStudentResetPasswordResponse,
   ClassUpdateRequest,
   DryRunRequest,
   DryRunResponse,
@@ -36,6 +39,8 @@ import type {
   StudentAssignmentDetailResponse,
   StudentBatchImportRequest,
   StudentBatchImportResponse,
+  StudentCustomRunRequest,
+  StudentCustomRunResponse,
   StudentReviewReportDetailResponse,
   StudentSetDetailResponse,
   StudentSetListItemResponse,
@@ -45,6 +50,8 @@ import type {
   SubmissionStatus,
   TeacherAssignmentDetailResponse,
   TeacherAssignmentStatsResponse,
+  TeacherBatchApproveRequest,
+  TeacherBatchApproveResponse,
   TeacherCustomRunRequest,
   TeacherCustomRunResponse,
   TeacherRegisterRequest,
@@ -59,6 +66,8 @@ import type {
   TeacherSetReviewDetailResponse,
   TeacherSetReviewQueueResponse,
   TeacherSetStatsResponse,
+  TeacherVerifyCasesRequest,
+  TeacherVerifyCasesResponse,
   TokenResponse,
   UserProfileResponse,
   ZipTestCaseParseResponse,
@@ -100,6 +109,16 @@ export function batchImportStudentsApi(
 /** 接口 2: GET /api/v1/auth/me */
 export function getMeApi(): Promise<UserProfileResponse> {
   return httpGet<UserProfileResponse>("/api/v1/auth/me");
+}
+
+/** 已登录用户自助修改密码：POST /api/v1/auth/change-password */
+export function changePasswordApi(
+  payload: ChangePasswordRequest
+): Promise<ChangePasswordResponse> {
+  return httpPost<ChangePasswordResponse, ChangePasswordRequest>(
+    "/api/v1/auth/change-password",
+    payload
+  );
 }
 
 /** 接口 3: GET /api/v1/assignments */
@@ -158,11 +177,21 @@ export function updateTeacherAssignmentApi(
 /** 接口 8: GET /api/v1/teacher/assignments/{id}/stats */
 export function getTeacherAssignmentStatsApi(
   assignmentId: string,
-  query?: { status?: string; keyword?: string }
+  query?: { class_id?: string; status?: string; keyword?: string }
 ): Promise<TeacherAssignmentStatsResponse> {
   return httpGet<TeacherAssignmentStatsResponse>(
     `/api/v1/teacher/assignments/${encodeURIComponent(assignmentId)}/stats`,
     query
+  );
+}
+
+/** 教师出题阶段参考答案 (std) 一键验题：POST /api/v1/teacher/assignments/verify-cases */
+export function verifyTeacherCasesApi(
+  payload: TeacherVerifyCasesRequest
+): Promise<TeacherVerifyCasesResponse> {
+  return httpPost<TeacherVerifyCasesResponse, TeacherVerifyCasesRequest>(
+    "/api/v1/teacher/assignments/verify-cases",
+    payload
   );
 }
 
@@ -173,6 +202,17 @@ export function dryRunAssignmentApi(
 ): Promise<DryRunResponse> {
   return httpPost<DryRunResponse, DryRunRequest>(
     `/api/v1/assignments/${encodeURIComponent(assignmentId)}/dry-run`,
+    payload
+  );
+}
+
+/** 学生端自定义输入沙箱自测（0 AI）：POST /api/v1/assignments/{id}/custom-run */
+export function customRunAssignmentApi(
+  assignmentId: string,
+  payload: StudentCustomRunRequest
+): Promise<StudentCustomRunResponse> {
+  return httpPost<StudentCustomRunResponse, StudentCustomRunRequest>(
+    `/api/v1/assignments/${encodeURIComponent(assignmentId)}/custom-run`,
     payload
   );
 }
@@ -221,11 +261,22 @@ export function getTeacherSubmissionReportApi(
 /** 接口 14: GET /api/v1/teacher/reviews/queue */
 export function getTeacherReviewQueueApi(query?: {
   assignment_id?: string;
+  class_id?: string;
   status?: SubmissionStatus;
   page?: number;
   page_size?: number;
 }): Promise<TeacherReviewQueueResponse> {
   return httpGet<TeacherReviewQueueResponse>("/api/v1/teacher/reviews/queue", query);
+}
+
+/** 教师批量终审通过：POST /api/v1/teacher/reviews/batch-approve */
+export function batchApproveTeacherReviewsApi(
+  payload: TeacherBatchApproveRequest
+): Promise<TeacherBatchApproveResponse> {
+  return httpPost<TeacherBatchApproveResponse, TeacherBatchApproveRequest>(
+    "/api/v1/teacher/reviews/batch-approve",
+    payload
+  );
 }
 
 /** 接口 15: POST /api/v1/teacher/reviews/{submission_id} */
@@ -407,6 +458,16 @@ export function removeStudentFromClassApi(classId: string, studentId: string): P
   );
 }
 
+export function resetClassStudentPasswordApi(
+  classId: string,
+  studentId: string
+): Promise<ClassStudentResetPasswordResponse> {
+  return httpPost<ClassStudentResetPasswordResponse, Record<string, never>>(
+    `/api/v1/teacher/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/reset-password`,
+    {}
+  );
+}
+
 export function listAvailableStudentsForClassApi(
   classId: string,
   query?: { keyword?: string; limit?: number },
@@ -460,6 +521,22 @@ export function updateTeacherBankProblemApi(
 
 export function deleteTeacherBankProblemApi(problemId: string): Promise<void> {
   return httpDelete<void>(`/api/v1/teacher/bank/${encodeURIComponent(problemId)}`);
+}
+
+export function cloneTeacherBankProblemApi(problemId: string): Promise<BankProblemDetailResponse> {
+  return httpPost<BankProblemDetailResponse, Record<string, never>>(
+    `/api/v1/teacher/bank/${encodeURIComponent(problemId)}/clone`,
+    {}
+  );
+}
+
+export function publishTeacherBankProblemToPublicApi(
+  problemId: string
+): Promise<TeacherAssignmentDetailResponse> {
+  return httpPost<TeacherAssignmentDetailResponse, Record<string, never>>(
+    `/api/v1/teacher/bank/${encodeURIComponent(problemId)}/publish-public`,
+    {}
+  );
 }
 
 // ============================================================================

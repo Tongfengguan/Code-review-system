@@ -28,8 +28,13 @@ from app.schemas.assignments import (
     ZipTestCaseParseResponse,
 )
 from app.schemas.enums import AssignmentLanguage, StudentAssignmentViewStatus
-from app.schemas.teacher import TeacherAssignmentStatsResponse
+from app.schemas.teacher import (
+    TeacherAssignmentStatsResponse,
+    TeacherVerifyCasesRequest,
+    TeacherVerifyCasesResponse,
+)
 from app.services.assignment_service import create_assignment, update_assignment
+from app.services.review_service import run_teacher_verify_cases
 from app.services.teacher_service import get_teacher_assignment_stats
 from app.services.testcase_zip_service import (
     MAX_ZIP_BYTES,
@@ -86,6 +91,16 @@ async def parse_teacher_testcases_zip(
     )
 
 
+@router.post("/verify-cases", response_model=TeacherVerifyCasesResponse)
+async def verify_teacher_cases_with_reference_solution(
+    payload: TeacherVerifyCasesRequest,
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+) -> TeacherVerifyCasesResponse:
+    """教师出题阶段：用标准参考答案 (std) 在加固沙箱中试跑全部公开与隐藏用例（0 AI）。"""
+    _ = current_teacher
+    return await run_teacher_verify_cases(req=payload)
+
+
 @router.post(
     "",
     response_model=TeacherAssignmentDetailResponse,
@@ -121,10 +136,11 @@ async def get_assignment_stats(
     assignment_id: UUID,
     current_teacher: Annotated[User, Depends(get_current_teacher)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    class_id: Annotated[UUID | None, Query()] = None,
     status_param: Annotated[str | None, Query(alias="status")] = None,
     keyword: Annotated[str | None, Query(max_length=64)] = None,
 ) -> TeacherAssignmentStatsResponse:
-    """接口 8：教师查询本人作业的单题学情统计、状态分布、高频失败用例 Top 3 与可筛选学生明细。"""
+    """接口 8：教师查询本人作业的单题学情统计（支持按教学班级筛选）、状态分布与失败用例 Top 3。"""
     parsed_status: StudentAssignmentViewStatus | None = None
     if status_param is not None:
         clean = status_param.strip()
@@ -141,6 +157,7 @@ async def get_assignment_stats(
         db=db,
         assignment_id=assignment_id,
         teacher=current_teacher,
+        class_id=class_id,
         status_filter=parsed_status,
         keyword=keyword,
     )

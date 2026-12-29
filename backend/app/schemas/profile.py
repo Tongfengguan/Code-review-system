@@ -40,6 +40,7 @@ class PublicProblemItemDTO(BaseModel):
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
     deadline: datetime | None = None
     is_published: bool = True
+    is_public_training: bool = False
     passed_count: int = Field(default=0, ge=0)
     participant_count: int = Field(default=0, ge=0)
     pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -118,6 +119,10 @@ class ProfileSubmissionItemDTO(BaseModel):
     id: UUID
     assignment_id: UUID
     assignment_title: str
+    source_type: Literal["public", "set"] = "public"
+    is_public_training: bool = False
+    set_id: UUID | None = None
+    set_title: str | None = None
     language: AssignmentLanguage
     max_score: float = Field(default=100.0, gt=0, le=100)
     version_no: int = Field(..., ge=1)
@@ -149,12 +154,16 @@ class ProfileOverviewResponse(BaseModel):
 
 
 class ProfileProblemItemDTO(BaseModel):
-    """GET /api/v1/profile/problems 我的题目列表单项（含本人提交次数）。"""
+    """GET /api/v1/profile/problems 我的题目列表单项（含本人提交次数与来源）。"""
 
     id: UUID
     problem_code: str = Field(default="")
     teacher_id: UUID
     title: str
+    source_type: Literal["public", "set"] = "public"
+    is_public_training: bool = False
+    set_id: UUID | None = None
+    set_title: str | None = None
     language: AssignmentLanguage
     ai_pass_threshold: float = Field(..., ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)

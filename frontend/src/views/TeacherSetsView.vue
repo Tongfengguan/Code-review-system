@@ -9,7 +9,7 @@ import {
   listTeacherSetsApi,
 } from "@/api/endpoints";
 import { getApiErrorMessage } from "@/utils/browser";
-import { formatShortDateTime, getDeadlineCountdown } from "@/utils/format";
+import { formatPercent, formatShortDateTime, getDeadlineCountdown } from "@/utils/format";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
 import SetComposeDrawer from "@/components/teacher/SetComposeDrawer.vue";
 import ErrorBanner from "@/components/common/ErrorBanner.vue";
@@ -196,19 +196,20 @@ onMounted(() => {
           <thead>
             <tr>
               <th>作业套题名称</th>
-              <th style="width: 168px">发布班级</th>
-              <th style="width: 64px">题数</th>
-              <th style="width: 76px">状态</th>
-              <th style="width: 82px">待终审</th>
-              <th style="width: 118px">通过/提交/总人</th>
-              <th style="width: 116px">截止时间</th>
-              <th style="width: 224px; text-align: right">操作</th>
+              <th style="width: 150px">发布班级</th>
+              <th style="width: 245px">单题通过率极值（最高 / 最低）</th>
+              <th style="width: 60px">题数</th>
+              <th style="width: 72px">状态</th>
+              <th style="width: 78px">待终审</th>
+              <th style="width: 110px">通过/提交/总人</th>
+              <th style="width: 112px">截止时间</th>
+              <th style="width: 214px; text-align: right">操作</th>
             </tr>
           </thead>
 
           <tbody>
             <tr v-if="!loading && filteredSets.length === 0">
-              <td colspan="8" class="ec-empty-td">
+              <td colspan="9" class="ec-empty-td">
                 暂无匹配的作业套题，点击右上角「+ 新建作业组卷」从私有题库拉题组卷
               </td>
             </tr>
@@ -229,6 +230,33 @@ onMounted(() => {
                     {{ c.name }}
                   </span>
                 </div>
+              </td>
+              <td>
+                <div v-if="item.highest_pass_rate_item || item.lowest_pass_rate_item" class="rate-extremes">
+                  <div
+                    v-if="item.highest_pass_rate_item"
+                    class="re-line re-high"
+                    :title="`最高通过率：${item.highest_pass_rate_item.title} (${item.highest_pass_rate_item.passed_count}/${item.highest_pass_rate_item.total_students})`"
+                  >
+                    <span class="re-tag">最高</span>
+                    <span class="re-name">{{ item.highest_pass_rate_item.title }}</span>
+                    <strong class="re-pct ec-mono">
+                      {{ formatPercent(item.highest_pass_rate_item.pass_rate, 0) }}
+                    </strong>
+                  </div>
+                  <div
+                    v-if="item.lowest_pass_rate_item"
+                    class="re-line re-low"
+                    :title="`最低通过率：${item.lowest_pass_rate_item.title} (${item.lowest_pass_rate_item.passed_count}/${item.lowest_pass_rate_item.total_students})`"
+                  >
+                    <span class="re-tag">最低</span>
+                    <span class="re-name">{{ item.lowest_pass_rate_item.title }}</span>
+                    <strong class="re-pct ec-mono">
+                      {{ formatPercent(item.lowest_pass_rate_item.pass_rate, 0) }}
+                    </strong>
+                  </div>
+                </div>
+                <span v-else class="muted">—</span>
               </td>
               <td class="ec-mono">{{ item.item_count }} 题</td>
               <td>
@@ -408,5 +436,61 @@ onMounted(() => {
 
 .danger-text {
   color: #dc2626;
+}
+.rate-extremes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.re-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.8px;
+  min-width: 0;
+}
+
+.re-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.8px;
+  font-weight: 700;
+  line-height: 17px;
+}
+
+.re-high .re-tag {
+  background: var(--green-soft);
+  color: var(--green-text);
+  border: 1px solid var(--green-border);
+}
+
+.re-low .re-tag {
+  background: var(--red-soft);
+  color: var(--red-text);
+  border: 1px solid var(--red-border);
+}
+
+.re-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.re-pct {
+  flex-shrink: 0;
+  font-size: 11.6px;
+}
+
+.re-high .re-pct {
+  color: var(--green-text);
+}
+
+.re-low .re-pct {
+  color: var(--red-text);
 }
 </style>

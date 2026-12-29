@@ -99,3 +99,16 @@ class StudentBatchImportResponse(BaseModel):
     created_student_nos: list[str] = Field(default_factory=list)
     skipped_student_nos: list[str] = Field(default_factory=list)
     invalid_items: list[StudentImportInvalidItem] = Field(default_factory=list)
+
+
+class ChangePasswordRequest(BaseModel):
+    """POST /api/v1/auth/change-password 登录用户自助修改密码请求体。"""
+
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChangePasswordResponse(BaseModel):
+    """POST /api/v1/auth/change-password 修改密码响应体。"""
+
+    message: str

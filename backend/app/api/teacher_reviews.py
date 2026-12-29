@@ -11,6 +11,8 @@ from app.core.security import get_current_teacher
 from app.models.user import User
 from app.schemas.enums import SubmissionStatus
 from app.schemas.teacher import (
+    TeacherBatchApproveRequest,
+    TeacherBatchApproveResponse,
     TeacherCustomRunRequest,
     TeacherCustomRunResponse,
     TeacherReviewDecisionRequest,
@@ -19,6 +21,7 @@ from app.schemas.teacher import (
 )
 from app.services.review_service import run_teacher_custom_test
 from app.services.teacher_service import (
+    batch_approve_teacher_reviews,
     get_teacher_review_queue,
     submit_teacher_review_decision,
 )
@@ -31,20 +34,36 @@ async def list_review_queue(
     current_teacher: Annotated[User, Depends(get_current_teacher)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     assignment_id: Annotated[UUID | None, Query()] = None,
+    class_id: Annotated[UUID | None, Query()] = None,
     status_param: Annotated[str | None, Query(alias="status")] = (
         SubmissionStatus.PENDING_TEACHER.value
     ),
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> TeacherReviewQueueResponse:
-    """接口 14：分页拉取当前教师归属作业的核验队列（默认 pending_teacher 且排除 superseded）。"""
+    """接口 14：分页拉取当前教师归属作业的核验队列（支持按题目、班级筛选，默认排除 superseded）。"""
     return await get_teacher_review_queue(
         db=db,
         teacher=current_teacher,
         assignment_id=assignment_id,
+        class_id=class_id,
         status_param=status_param,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.post("/batch-approve", response_model=TeacherBatchApproveResponse)
+async def batch_approve_reviews(
+    payload: TeacherBatchApproveRequest,
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> TeacherBatchApproveResponse:
+    """教师批量采纳 AI 建议分并将勾选的待终审提交一键审核通过。"""
+    return await batch_approve_teacher_reviews(
+        db=db,
+        teacher=current_teacher,
+        req=payload,
     )
 
 

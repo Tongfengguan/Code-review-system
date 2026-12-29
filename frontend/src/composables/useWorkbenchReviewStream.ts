@@ -311,25 +311,30 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
       activeSignatureGated.value = res.signature_gated;
 
       if (res.static_check.issues.length > 0) {
-        const staticAnns: CodeAnnotation[] = res.static_check.issues.map((iss, idx) => ({
-          annotation_id: `dryrun-static-${idx}`,
-          line_start: Math.max(1, iss.line || 1),
-          line_end: Math.max(1, iss.end_line || iss.line || 1),
-          col_start: Math.max(1, iss.col || 1),
-          col_end: iss.end_col || 0,
-          severity:
-            iss.severity === "error"
-              ? "error"
-              : iss.severity === "warning"
-                ? "warning"
-                : "info",
-          category: "runtime",
-          rubric_item_id: "",
-          evidence_source: iss.source,
-          title: `${iss.source.toUpperCase()} ${iss.code}`,
-          diagnosis: iss.message,
-          socratic_hint: "请先修复该处语法、类型或签名问题后再正式提交 AI 初审。",
-        }));
+        const staticAnns: CodeAnnotation[] = res.static_check.issues.map((iss, idx) => {
+          const isBlocking = iss.severity === "error" || res.short_circuited || res.signature_gated;
+          return {
+            annotation_id: `dryrun-static-${idx}`,
+            line_start: Math.max(1, iss.line || 1),
+            line_end: Math.max(1, iss.end_line || iss.line || 1),
+            col_start: Math.max(1, iss.col || 1),
+            col_end: iss.end_col || 0,
+            severity:
+              iss.severity === "error"
+                ? "error"
+                : iss.severity === "warning"
+                  ? "warning"
+                  : "info",
+            category: isBlocking ? "runtime" : "style",
+            rubric_item_id: "",
+            evidence_source: iss.source,
+            title: `${iss.source.toUpperCase()} ${iss.code}`,
+            diagnosis: iss.message,
+            socratic_hint: isBlocking
+              ? "请先修复该处语法、类型或签名错误后再正式提交。"
+              : "代码风格建议（不影响用例运行结果，建议按规范整理格式）。",
+          };
+        });
         activeAnnotations.value = staticAnns;
         options.syncAnnotations(staticAnns);
       } else {
@@ -467,7 +472,28 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
               };
             }
 
-            if (ev.payload.passed_ai_gate) {
+            const isPubTrain = Boolean(options.assignment.value?.is_public_training);
+            if (isPubTrain) {
+              if (ev.payload.status === "correct") {
+                ElMessage.success("AC · 全部测试用例通过！本题已直接判定通过（免教师核验）");
+                options.onTriggerMascot(
+                  "pass",
+                  "AC！全部样例通过！",
+                  "公开日常训练直接通过，已自动解锁参考答案与题解区~",
+                  "AC"
+                );
+              } else if (ev.payload.status === "failed") {
+                ElMessage.error("沙箱评测暂时异常，请稍后重试");
+              } else {
+                ElMessage.warning("WA · 存在未通过的测试用例，请排查后重试");
+                options.onTriggerMascot(
+                  "reject",
+                  "WA！未通过全部样例",
+                  "查看右侧输出或展开下方「自定义输入自测」排查边界吧~",
+                  "WA"
+                );
+              }
+            } else if (ev.payload.passed_ai_gate) {
               if (ev.payload.status === "ai_passed") {
                 ElMessage.success(
                   `本题 AI 初审达标（${ev.payload.overall_score} 分）！套题自动取本题历次最高分，完成全套后可整组提交`

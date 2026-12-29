@@ -30,6 +30,7 @@ from app.schemas.classes import (
     ClassStudentBatchAddRequest,
     ClassStudentBatchAddResponse,
     ClassStudentItemDTO,
+    ClassStudentResetPasswordResponse,
     ClassUpdateRequest,
 )
 from app.schemas.enums import SetSubmissionStatus, UserRole
@@ -610,3 +611,47 @@ async def list_available_students_for_class(
         )
         for u in students
     ]
+
+
+async def reset_class_student_password(
+    db: AsyncSession,
+    class_id: UUID,
+    student_id: UUID,
+    teacher: User,
+) -> ClassStudentResetPasswordResponse:
+    """任课教师将本班指定学生的登录密码重置为初始学号/账号。"""
+    cls = await get_teacher_owned_class(db, class_id, teacher)
+    membership = (
+        await db.execute(
+            select(ClassStudent)
+            .options(selectinload(ClassStudent.student))
+            .where(
+                ClassStudent.class_id == cls.id,
+                ClassStudent.student_id == student_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if membership is None or membership.student is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该学生不在此班级中")
+
+    student = membership.student
+    if student.role != UserRole.STUDENT.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="仅允许对学生账号执行密码重置",
+        )
+
+    reset_plain = (student.student_no or student.username).strip()
+    student.password_hash = await asyncio.to_thread(hash_password, reset_plain)
+    student.updated_at = datetime.now(UTC)
+    await db.commit()
+    return ClassStudentResetPasswordResponse(
+        student_id=student.id,
+        username=student.username,
+        display_name=student.display_name,
+        reset_password_hint=reset_plain,
+        message=(
+            f"已将 {student.display_name}（{student.username}）的登录密码"
+            f"重置为初始学号 {reset_plain}"
+        ),
+    )

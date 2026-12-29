@@ -122,7 +122,7 @@ const accountPlaceholder = computed<string>(() =>
 
 const submitButtonText = computed<string>(() => {
   if (submitting.value) return "正在验证身份...";
-  return activeRole.value === "student" ? "进入学生题库" : "进入教师工作台";
+  return activeRole.value === "student" ? "进入课程作业大厅" : "进入教师工作台";
 });
 
 function switchRole(nextRole: UserRole): void {
@@ -314,7 +314,9 @@ async function handleLoginSubmit(): Promise<void> {
             <input v-model="rememberMe" type="checkbox" />
             <span>记住登录状态</span>
           </label>
-          <span class="forgot-hint">忘记密码请联系任课教师</span>
+          <span class="forgot-hint">
+            {{ activeRole === "student" ? "忘记密码请联系任课教师" : "忘记密码请联系教务管理员" }}
+          </span>
         </div>
 
         <button type="submit" class="submit-btn" :disabled="submitting">

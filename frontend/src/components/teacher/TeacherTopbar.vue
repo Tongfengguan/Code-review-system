@@ -302,37 +302,35 @@ onMounted(() => {
 }
 
 @media (max-width: 1460px) {
-  .teacher-id {
-    display: none;
-  }
-}
-
-@media (max-width: 1360px) {
-  .teacher-topbar {
-    padding: 6px 12px;
-    gap: 6px 8px;
-  }
-
+  .teacher-id,
   .brand-sub {
     display: none;
   }
 
-  .top-left {
-    gap: 8px;
+  .teacher-topbar {
+    padding: 5px 12px;
+    gap: 6px;
   }
 
   .nav-btn {
     padding: 0 8px;
-    font-size: 12.5px;
+    font-size: 12.6px;
+    height: 32px;
+  }
+
+  .teacher-chip {
+    padding: 3px 8px;
+    font-size: 12px;
   }
 
   .top-right :deep(.ec-btn-sm) {
-    padding: 0 8px;
-    font-size: 12px;
+    padding: 0 7px;
+    font-size: 11.8px;
+    height: 28px;
   }
 }
 
-@media (max-width: 1060px) {
+@media (max-width: 1120px) {
   .teacher-topbar {
     flex-wrap: wrap;
   }

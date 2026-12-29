@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type {
@@ -33,6 +33,7 @@ import AppIcon, { type AppIconName } from "@/components/AppIcon.vue";
 import ErrorBanner from "@/components/common/ErrorBanner.vue";
 import EditorToolbar from "@/components/review/EditorToolbar.vue";
 import ProblemStatementPane from "@/components/workbench/ProblemStatementPane.vue";
+import StudentCustomRunnerDock from "@/components/workbench/StudentCustomRunnerDock.vue";
 import WorkbenchFeedbackPane from "@/components/workbench/WorkbenchFeedbackPane.vue";
 
 const route = useRoute();
@@ -111,15 +112,118 @@ const deadlineExpired = computed<boolean>(() =>
   assignment.value ? isPastDeadline(assignment.value.deadline) : false
 );
 
-const isLockedCorrect = computed<boolean>(() =>
-  Boolean(
+const isPublicTraining = computed<boolean>(() => Boolean(assignment.value?.is_public_training));
+
+const isLockedCorrect = computed<boolean>(() => {
+  if (isPublicTraining.value) return false;
+  return Boolean(
     assignment.value?.is_locked_correct ||
       assignment.value?.my_latest_status === "correct" ||
       assignment.value?.set_context?.is_set_locked
-  )
+  );
+});
+
+const isPublicTrainingAC = computed<boolean>(
+  () =>
+    isPublicTraining.value &&
+    Boolean(assignment.value?.is_locked_correct || assignment.value?.my_latest_status === "correct")
 );
 
 const setContext = computed(() => assignment.value?.set_context ?? null);
+
+// 可拖拽三栏宽度持久化（默认左 28% / 右 32%，收起时自动让渡给中间编辑器）
+const SPLIT_STORAGE_KEY = "educode_workbench_split_v1";
+function readSavedSplit(): { left: number; right: number } {
+  if (typeof window === "undefined") return { left: 28, right: 32 };
+  try {
+    const raw = window.localStorage.getItem(SPLIT_STORAGE_KEY);
+    if (!raw) return { left: 28, right: 32 };
+    const parsed = JSON.parse(raw) as { left?: number; right?: number };
+    const left = Number(parsed.left);
+    const right = Number(parsed.right);
+    if (Number.isFinite(left) && Number.isFinite(right)) {
+      return {
+        left: Math.min(44, Math.max(20, left)),
+        right: Math.min(46, Math.max(22, right)),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { left: 28, right: 32 };
+}
+
+const savedSplit = readSavedSplit();
+const leftPanePct = ref<number>(savedSplit.left);
+const rightPanePct = ref<number>(savedSplit.right);
+const wbMainRef = ref<HTMLElement | null>(null);
+const draggingSplit = ref<"left" | "right" | null>(null);
+
+function saveSplitPrefs(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(
+    SPLIT_STORAGE_KEY,
+    JSON.stringify({ left: Math.round(leftPanePct.value), right: Math.round(rightPanePct.value) })
+  );
+}
+
+function startSplitDrag(side: "left" | "right", ev: MouseEvent): void {
+  ev.preventDefault();
+  draggingSplit.value = side;
+  const onMove = (moveEv: MouseEvent) => {
+    const container = wbMainRef.value;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    if (side === "left") {
+      const pct = ((moveEv.clientX - rect.left) / rect.width) * 100;
+      leftPanePct.value = Math.min(46, Math.max(18, pct));
+    } else {
+      const pct = ((rect.right - moveEv.clientX) / rect.width) * 100;
+      rightPanePct.value = Math.min(46, Math.max(22, pct));
+    }
+  };
+  const onUp = () => {
+    draggingSplit.value = null;
+    saveSplitPrefs();
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+}
+
+onBeforeUnmount(() => {
+  draggingSplit.value = null;
+});
+
+const wbMainGridStyle = computed<Record<string, string>>(() => {
+  const showL = !leftProblemCollapsed.value;
+  const showR = !rightFeedbackCollapsed.value;
+  if (showL && showR) {
+    const l = Math.min(40, Math.max(20, leftPanePct.value));
+    const r = Math.min(42, Math.max(22, rightPanePct.value));
+    const m = Math.max(28, 100 - l - r);
+    return {
+      gridTemplateColumns: `minmax(220px, ${l}fr) 6px minmax(300px, ${m}fr) 6px minmax(260px, ${r}fr)`,
+    };
+  }
+  if (!showL && showR) {
+    const r = Math.min(46, Math.max(24, rightPanePct.value));
+    return {
+      gridTemplateColumns: `minmax(320px, ${100 - r}fr) 6px minmax(260px, ${r}fr)`,
+    };
+  }
+  if (showL && !showR) {
+    const l = Math.min(44, Math.max(22, leftPanePct.value));
+    return {
+      gridTemplateColumns: `minmax(240px, ${l}fr) 6px minmax(340px, ${100 - l}fr)`,
+    };
+  }
+  return { gridTemplateColumns: "1fr" };
+});
+
+const customRunnerDockRef = ref<InstanceType<typeof StudentCustomRunnerDock> | null>(null);
 
 interface SwitcherOptionItem {
   id: string;
@@ -228,6 +332,13 @@ const lockOrDeadlineBanner = computed<{
           : `所属套题《${setContext.value.set_title}》已整组提交待教师终审，审核完成前不可修改提交`,
     };
   }
+  if (isPublicTrainingAC.value) {
+    return {
+      type: "correct",
+      icon: "check",
+      text: "本题已通过全部样例（AC），参考答案与题解区已解锁，你仍可继续优化代码重新评测",
+    };
+  }
   if (isLockedCorrect.value) {
     const fs = assignment.value?.my_final_score ?? review.activeFinalScore.value;
     return {
@@ -297,7 +408,21 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
     editorCode.value = codeToLoad;
     await monaco.mountOrLoad(codeToLoad, detail.language, undefined, editorReadOnly.value);
 
-    if (latestReport) {
+    const requestedSubId =
+      typeof route.query.submission_id === "string" ? route.query.submission_id.trim() : "";
+    if (requestedSubId) {
+      try {
+        const targetRep = await getStudentSubmissionReportApi(requestedSubId);
+        viewingSubmissionId.value = targetRep.submission_id;
+        rightFeedbackCollapsed.value = false;
+        monaco.loadSource(targetRep.source_code, targetRep.language);
+        review.applyReportToFeedbackState(targetRep);
+      } catch {
+        if (latestReport) {
+          review.applyReportToFeedbackState(latestReport);
+        }
+      }
+    } else if (latestReport) {
       review.applyReportToFeedbackState(latestReport);
     }
   } catch (err: unknown) {
@@ -331,12 +456,25 @@ function stepNeighborAssignment(delta: number): void {
   if (target) handleSwitchAssignment(target.id);
 }
 
-function goBackParent(): void {
+const backParentMeta = computed<{ label: string; path: string }>(() => {
   if (setContext.value) {
-    void router.push(`/sets/${encodeURIComponent(setContext.value.set_id)}`);
-  } else {
-    void router.push("/hall");
+    return {
+      label: "← 返回套题",
+      path: `/sets/${encodeURIComponent(setContext.value.set_id)}`,
+    };
   }
+  const fromQuery = typeof route.query.from === "string" ? route.query.from : "";
+  if (fromQuery === "profile") {
+    return { label: "← 个人中心", path: "/profile?tab=submissions" };
+  }
+  if (fromQuery === "problems" || assignment.value?.is_public_training || !setContext.value) {
+    return { label: "← 公开题库", path: "/problems" };
+  }
+  return { label: "← 作业大厅", path: "/hall" };
+});
+
+function goBackParent(): void {
+  void router.push(backParentMeta.value.path);
 }
 
 async function handleResetStarter(): Promise<void> {
@@ -418,7 +556,7 @@ onMounted(() => {
     <header class="wb-topbar">
       <div class="wb-top-l">
         <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="goBackParent">
-          {{ setContext ? `← 返回套题` : "← 作业大厅" }}
+          {{ backParentMeta.label }}
         </button>
 
         <button
@@ -432,10 +570,10 @@ onMounted(() => {
         </button>
 
         <el-select
-          :model-value="assignmentId"
+          :model-value="navItems.some((n) => n.id === assignmentId) ? assignmentId : ''"
           size="small"
           class="prob-switcher"
-          placeholder="切换题目"
+          :placeholder="assignment?.title || '加载题目...'"
           @change="handleSwitchAssignment"
         >
           <el-option
@@ -493,7 +631,7 @@ onMounted(() => {
           @click="review.handleSubmitStreamReview(canSubmitReview)"
         >
           <AppIcon name="cloud-upload" :size="14" />
-          提交 AI 初审
+          {{ isPublicTraining ? "提交评测 (AC / WA)" : "提交 AI 初审" }}
         </button>
 
         <button
@@ -540,21 +678,40 @@ onMounted(() => {
         <span
           v-if="assignment"
           class="ec-badge"
-          :class="getStudentStatusBadge(assignment.my_latest_status).badgeClass"
+          :class="
+            isPublicTraining
+              ? assignment.my_latest_status === 'correct'
+                ? 'b-green'
+                : assignment.my_latest_status === 'unsubmitted'
+                  ? 'b-gray'
+                  : 'b-red'
+              : getStudentStatusBadge(assignment.my_latest_status).badgeClass
+          "
         >
-          <AppIcon
-            :name="
-              assignment.my_latest_status === 'correct' && assignment.my_final_score != null
-                ? 'check'
-                : getStudentStatusBadge(assignment.my_latest_status).icon
-            "
-            :size="12"
-          />
-          {{
-            assignment.my_latest_status === "correct" && assignment.my_final_score != null
-              ? `已通过 · ${assignment.my_final_score} 分`
-              : getStudentStatusBadge(assignment.my_latest_status).label
-          }}
+          <template v-if="isPublicTraining">
+            {{
+              assignment.my_latest_status === "correct"
+                ? "AC · 已通过"
+                : assignment.my_latest_status === "unsubmitted"
+                  ? "未作答"
+                  : "WA · 未通过"
+            }}
+          </template>
+          <template v-else>
+            <AppIcon
+              :name="
+                assignment.my_latest_status === 'correct' && assignment.my_final_score != null
+                  ? 'check'
+                  : getStudentStatusBadge(assignment.my_latest_status).icon
+              "
+              :size="12"
+            />
+            {{
+              assignment.my_latest_status === "correct" && assignment.my_final_score != null
+                ? `已通过 · ${assignment.my_final_score} 分`
+                : getStudentStatusBadge(assignment.my_latest_status).label
+            }}
+          </template>
         </span>
         <button
           v-if="assignment"
@@ -597,24 +754,35 @@ onMounted(() => {
       @retry="loadWorkbenchData(assignmentId)"
     />
 
-    <!-- 主工作区：左题面 + 中暗色 IDE 编辑器 + 右反馈与批注面板 -->
+    <!-- 主工作区：左题面 + 可拖拽分割条 + 中 IDE 编辑器（含自定义输入自测） + 可拖拽分割条 + 右反馈面板 -->
     <main
+      ref="wbMainRef"
       v-loading="loadingPage"
       class="wb-main"
       :class="{
+        'is-dragging': draggingSplit !== null,
         'collapsed-left': leftProblemCollapsed && !rightFeedbackCollapsed,
         'collapsed-right': !leftProblemCollapsed && rightFeedbackCollapsed,
         'collapsed-both': leftProblemCollapsed && rightFeedbackCollapsed,
       }"
+      :style="wbMainGridStyle"
     >
       <ProblemStatementPane
         v-show="!leftProblemCollapsed"
         v-model:active-tab="leftPaneTab"
         :assignment="assignment"
-        :is-locked-correct="isLockedCorrect"
+        :is-locked-correct="isLockedCorrect || isPublicTrainingAC"
       />
 
-      <!-- 中栏：暗色 IDE 工具栏 + 懒加载 Monaco 代码编辑器 -->
+      <div
+        v-show="!leftProblemCollapsed"
+        class="wb-splitter"
+        :class="{ active: draggingSplit === 'left' }"
+        title="左右拖拽调节题面与编辑器宽度"
+        @mousedown="startSplitDrag('left', $event)"
+      ></div>
+
+      <!-- 中栏：暗色 IDE 工具栏 + 懒加载 Monaco 代码编辑器 + 学生自定义输入自测坞 -->
       <section class="pane-editor" :class="{ 'ed-theme-light': editorTheme === 'vs' }">
         <EditorToolbar
           variant="student"
@@ -666,7 +834,27 @@ onMounted(() => {
         <div class="monaco-viewport">
           <div ref="editorHostRef" class="monaco-host"></div>
         </div>
+
+        <StudentCustomRunnerDock
+          v-if="assignment"
+          ref="customRunnerDockRef"
+          :assignment-id="assignment.id"
+          :language="assignment.language"
+          :filename="currentFilename"
+          :public-test-cases="assignment.public_test_cases"
+          :disabled="isViewingSnapshot || review.isStreaming.value"
+          :get-source-code="() => monaco.getValue() ?? editorCode"
+          @jump-line="(lineNo) => monaco.revealLine(lineNo)"
+        />
       </section>
+
+      <div
+        v-show="!rightFeedbackCollapsed"
+        class="wb-splitter"
+        :class="{ active: draggingSplit === 'right' }"
+        title="左右拖拽调节编辑器与反馈面板宽度"
+        @mousedown="startSplitDrag('right', $event)"
+      ></div>
 
       <WorkbenchFeedbackPane
         v-show="!rightFeedbackCollapsed"
@@ -756,17 +944,17 @@ onMounted(() => {
 }
 
 .wb-topbar {
-  min-height: 50px;
+  min-height: 48px;
   height: auto;
   background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1.5px solid var(--border);
-  padding: 6px 12px;
+  padding: 5px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 6px 8px;
+  flex-wrap: wrap;
+  gap: 5px 6px;
   flex-shrink: 0;
   z-index: 20;
 }
@@ -775,13 +963,13 @@ onMounted(() => {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   flex-shrink: 1;
 }
 
 .prob-switcher {
-  width: clamp(120px, 12vw, 198px);
+  width: clamp(110px, 11vw, 185px);
 }
 
 .nav-arrow {
@@ -849,22 +1037,48 @@ onMounted(() => {
 .wb-main {
   flex: 1;
   min-height: 0;
-  padding: 10px;
+  min-width: 0;
+  width: 100%;
+  padding: 8px;
   display: grid;
-  grid-template-columns: minmax(260px, 29%) minmax(340px, 39%) minmax(300px, 32%);
-  gap: 10px;
+  gap: 0;
+  overflow: hidden;
 }
 
-.wb-main.collapsed-left {
-  grid-template-columns: minmax(380px, 56%) minmax(320px, 44%);
+.wb-main > * {
+  min-width: 0;
 }
 
-.wb-main.collapsed-right {
-  grid-template-columns: minmax(300px, 38%) minmax(420px, 62%);
+.wb-main.is-dragging {
+  user-select: none;
+  cursor: col-resize;
 }
 
-.wb-main.collapsed-both {
-  grid-template-columns: 1fr;
+.wb-splitter {
+  width: 6px;
+  cursor: col-resize;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wb-splitter::after {
+  content: "";
+  width: 2px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.45;
+  transition: opacity 0.14s, background-color 0.14s, height 0.14s;
+}
+
+.wb-splitter:hover::after,
+.wb-splitter.active::after {
+  opacity: 1;
+  height: 64px;
+  background: var(--primary);
 }
 
 @media (max-width: 1460px) {
@@ -874,13 +1088,15 @@ onMounted(() => {
   }
 
   .wb-topbar :deep(.ec-btn) {
-    padding: 0 8px;
-    font-size: 12.2px;
+    padding: 0 7px;
+    font-size: 11.8px;
+    height: 29px;
   }
 
   .wb-topbar :deep(.ec-btn-sm) {
-    padding: 0 7px;
-    font-size: 11.8px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    height: 27px;
   }
 }
 
@@ -969,19 +1185,20 @@ onMounted(() => {
   height: 100%;
 }
 
-@media (max-width: 1140px) {
+@media (max-width: 1024px) {
   .wb-shell {
     height: auto;
     overflow: visible;
   }
-  .wb-main,
-  .wb-main.collapsed-left,
-  .wb-main.collapsed-right,
-  .wb-main.collapsed-both {
-    grid-template-columns: 1fr;
+  .wb-main {
+    grid-template-columns: 1fr !important;
+    gap: 10px;
+  }
+  .wb-splitter {
+    display: none;
   }
   .pane-editor {
-    height: 460px;
+    height: 480px;
   }
 }
 </style>

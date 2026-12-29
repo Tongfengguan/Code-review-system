@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.assignment import Assignment
 from app.models.assignment_set import AssignmentSetItem
 from app.models.user import User
+from app.schemas.assignments import TeacherAssignmentDetailResponse
 from app.schemas.bank import (
     BankProblemDetailResponse,
     BankProblemListItemResponse,
@@ -258,3 +259,93 @@ async def delete_bank_problem(
     prob = await _get_owned_bank_problem(db, problem_id, teacher)
     await db.delete(prob)
     await db.commit()
+
+
+async def clone_bank_problem(
+    db: AsyncSession,
+    problem_id: UUID,
+    teacher: User,
+) -> BankProblemDetailResponse:
+    """将私有题库中的某道题目深拷贝为一份新的编辑中草稿，便于快速衍生变体题。"""
+    src = await _get_owned_bank_problem(db, problem_id, teacher)
+    now = datetime.now(UTC)
+    base_title = src.title.strip()
+    suffix = "（副本）"
+    new_title = (
+        (base_title[: 128 - len(suffix)] + suffix)
+        if len(base_title) + len(suffix) > 128
+        else f"{base_title}{suffix}"
+    )
+
+    cloned = Assignment(
+        teacher_id=teacher.id,
+        title=new_title,
+        description_md=src.description_md,
+        language=src.language,
+        starter_code=src.starter_code,
+        reference_solution=src.reference_solution,
+        entry_signature=dict(src.entry_signature or {}),
+        rubric_config=list(src.rubric_config or []),
+        test_cases_config=list(src.test_cases_config or []),
+        ai_pass_threshold=float(src.ai_pass_threshold),
+        max_score=float(src.max_score),
+        policy_level=src.policy_level,
+        deadline=None,
+        is_published=False,
+        scope=AssignmentScope.BANK.value,
+        bank_status=BankProblemStatus.DRAFT.value,
+        source_problem_id=src.id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(cloned)
+    await db.commit()
+    await db.refresh(cloned)
+    return _to_bank_detail(cloned, used_count=0)
+
+
+async def publish_bank_problem_to_public(
+    db: AsyncSession,
+    problem_id: UUID,
+    teacher: User,
+) -> TeacherAssignmentDetailResponse:
+    """将私有题库中「已完成 (ready)」的题目独立快照发布为长期开放的公开练习题。"""
+    src = await _get_owned_bank_problem(db, problem_id, teacher)
+    if src.bank_status != BankProblemStatus.READY.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "仅「已完成 (ready)」状态的私有题库题目可发布至公开题库，"
+                "请先完善配置并标记为已完成"
+            ),
+        )
+    now = datetime.now(UTC)
+    clean_title = src.title.removeprefix("[题库]").strip() or src.title.strip()
+
+    pub_asg = Assignment(
+        teacher_id=teacher.id,
+        title=clean_title[:128],
+        description_md=src.description_md,
+        language=src.language,
+        starter_code=src.starter_code,
+        reference_solution=src.reference_solution,
+        entry_signature=dict(src.entry_signature or {}),
+        rubric_config=list(src.rubric_config or []),
+        test_cases_config=list(src.test_cases_config or []),
+        ai_pass_threshold=float(src.ai_pass_threshold),
+        max_score=float(src.max_score),
+        policy_level=src.policy_level,
+        deadline=None,
+        is_published=True,
+        scope=AssignmentScope.PUBLIC.value,
+        bank_status=BankProblemStatus.READY.value,
+        source_problem_id=src.id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(pub_asg)
+    await db.commit()
+    await db.refresh(pub_asg)
+    return TeacherAssignmentDetailResponse.model_validate(pub_asg).model_copy(
+        update={"is_public_training": True}
+    )

@@ -131,25 +131,25 @@ onBeforeUnmount(() => {
 <style scoped>
 .mascot-overlay {
   position: fixed;
-  right: 26px;
-  bottom: 26px;
+  left: 20px;
+  bottom: 20px;
   z-index: 2600;
   pointer-events: none;
   display: flex;
   align-items: flex-end;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .mascot-card {
   pointer-events: auto;
   position: relative;
-  width: 348px;
+  width: 318px;
   max-width: calc(100vw - 32px);
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 18px 16px 14px;
-  border-radius: 20px;
+  gap: 12px;
+  padding: 12px 16px 14px 12px;
+  border-radius: 18px;
   background: rgba(255, 253, 249, 0.97);
   backdrop-filter: blur(12px);
   border: 2px solid var(--ink-ribbon);

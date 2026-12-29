@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import type { SubmissionStatus, TeacherReviewDecisionRequest } from "@/types/api";
+import type {
+  RubricItemScore,
+  SubmissionStatus,
+  TeacherReviewDecisionRequest,
+} from "@/types/api";
 import { formatDateTime, getStudentStatusBadge } from "@/utils/format";
 import AppIcon from "@/components/AppIcon.vue";
 
@@ -10,6 +14,7 @@ const props = defineProps<{
   status: SubmissionStatus | null;
   aiScore: number;
   maxScore: number;
+  rubricScores?: RubricItemScore[];
   finalScore?: number | null;
   teacherComment?: string | null;
   reviewedAt?: string | null;
@@ -40,12 +45,34 @@ const QUICK_COMMENTS: readonly { label: string; text: string }[] = [
 const finalScoreInput = ref<number>(0);
 const teacherCommentInput = ref<string>("");
 const commentValidationErr = ref<boolean>(false);
+const rubricPanelOpen = ref<boolean>(false);
+const rubricDraftScores = ref<Record<string, number>>({});
+
+const hasRubrics = computed<boolean>(() => (props.rubricScores?.length ?? 0) > 0);
+
+function initRubricDrafts(): void {
+  const map: Record<string, number> = {};
+  for (const r of props.rubricScores ?? []) {
+    map[r.item_id] = Number(r.awarded_score ?? 0);
+  }
+  rubricDraftScores.value = map;
+}
+
+function handleRubricScoreChange(itemId: string, maxVal: number | null | undefined, val: number): void {
+  const cap = maxVal ?? props.maxScore;
+  const clamped = Math.min(cap, Math.max(0, Number.isFinite(val) ? Math.round(val * 10) / 10 : 0));
+  rubricDraftScores.value = { ...rubricDraftScores.value, [itemId]: clamped };
+  const total = Object.values(rubricDraftScores.value).reduce((acc, n) => acc + n, 0);
+  finalScoreInput.value = normalizeScore(total, props.maxScore);
+}
 
 function normalizeScore(rawScore: number, maxVal: number): number {
   return Math.min(maxVal, Math.max(0, Math.round(rawScore * 10) / 10));
 }
 
 function syncDefaults(): void {
+  rubricPanelOpen.value = false;
+  initRubricDrafts();
   if (props.status === "pending_teacher") {
     finalScoreInput.value = normalizeScore(props.aiScore, props.maxScore);
     teacherCommentInput.value = "";
@@ -58,11 +85,12 @@ function syncDefaults(): void {
 }
 
 watch(
-  () => [props.submissionId, props.status, props.aiScore] as const,
+  () => [props.submissionId, props.status, props.aiScore, props.rubricScores] as const,
   ([newSubId], oldVal) => {
     if (newSubId !== oldVal?.[0]) {
       syncDefaults();
     } else if (props.status === "pending_teacher") {
+      initRubricDrafts();
       finalScoreInput.value = normalizeScore(props.aiScore, props.maxScore);
     }
   },
@@ -141,7 +169,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
           class="ec-btn ec-btn-sm ai-fill-btn"
           @click="fillAiSuggestedScore"
         >
-          一键填入 AI 建议分 ({{ aiScore }})
+          采纳 AI ({{ aiScore }})
+        </button>
+        <button
+          v-if="hasRubrics"
+          type="button"
+          class="ec-btn ec-btn-ghost ec-btn-sm rubric-toggle-btn"
+          @click="rubricPanelOpen = !rubricPanelOpen"
+        >
+          {{ rubricPanelOpen ? "收起分项" : "按 Rubric 微调" }}
         </button>
       </div>
 
@@ -159,6 +195,34 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
         />
         <button type="button" class="adj-btn" @click="adjustFinalScore(2)">+2</button>
         <button type="button" class="adj-btn" @click="finalScoreInput = maxScore">满分</button>
+      </div>
+    </div>
+
+    <div v-if="rubricPanelOpen && hasRubrics" class="rubric-adjust-panel">
+      <div
+        v-for="r in rubricScores"
+        :key="r.item_id"
+        class="ra-row"
+      >
+        <span class="ra-title" :title="r.rationale">{{ r.title }}</span>
+        <div class="ra-input-wrap">
+          <input
+            type="number"
+            class="ra-inp ec-mono"
+            min="0"
+            :max="r.max_score ?? maxScore"
+            step="0.5"
+            :value="rubricDraftScores[r.item_id] ?? r.awarded_score"
+            @input="
+              handleRubricScoreChange(
+                r.item_id,
+                r.max_score,
+                Number(($event.target as HTMLInputElement).value)
+              )
+            "
+          />
+          <span class="ra-max ec-mono">/ {{ r.max_score ?? maxScore }}</span>
+        </div>
       </div>
     </div>
 
@@ -192,7 +256,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
         @click="triggerDecision('returned')"
       >
         <AppIcon name="undo" :size="14" />
-        退回修改 (标 returned)
+        退回修改
       </button>
       <button
         type="button"
@@ -202,7 +266,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
         @click="triggerDecision('correct')"
       >
         <AppIcon v-if="!submitting" name="check" :size="14" />
-        <span>{{ submitting ? "正在提交终审..." : "审核通过 (标 correct 并上榜)" }}</span>
+        <span>{{ submitting ? "正在提交终审..." : "审核通过并归档" }}</span>
         <span class="kbd-tag">Ctrl+↵</span>
       </button>
     </div>
@@ -234,10 +298,65 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
 <style scoped>
 .grade-card {
   border-top: 1px solid var(--border);
-  padding: 13px 15px;
+  padding: 10px 13px;
   background: #fafbfd;
   box-shadow: 0 -4px 16px -4px rgba(15, 23, 42, 0.06);
   flex-shrink: 0;
+}
+
+.rubric-toggle-btn {
+  height: 25px;
+  padding: 0 7px;
+  font-size: 11.4px;
+  color: var(--text-2);
+}
+
+.rubric-adjust-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  margin-bottom: 7px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.ra-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.8px;
+}
+
+.ra-title {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ra-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ra-inp {
+  width: 54px;
+  height: 24px;
+  text-align: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ra-max {
+  font-size: 11.2px;
+  color: var(--muted);
 }
 
 .grade-row1 {

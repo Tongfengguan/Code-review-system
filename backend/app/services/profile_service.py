@@ -45,6 +45,7 @@ from app.schemas.profile import (
 )
 from app.services._common import (
     compute_report_hidden_status,
+    is_public_training_assignment,
 )
 from app.services._common import (
     ensure_utc as _ensure_utc,
@@ -66,22 +67,53 @@ def _format_entry_hint_text(language: str, entry_signature: dict[str, object] | 
     return f"{language} main stdin stdout"
 
 
-def _build_profile_submission_dto(sub: Submission) -> ProfileSubmissionItemDTO:
+async def _load_set_info_by_assignment_ids(
+    db: AsyncSession,
+    assignment_ids: list[UUID],
+) -> dict[UUID, tuple[UUID, str]]:
+    """查询套题子题所属套题 (set_id, set_title)，便于个人中心区分班级套题与公开题库。"""
+    if not assignment_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                AssignmentSetItem.assignment_id,
+                AssignmentSet.id,
+                AssignmentSet.title,
+            )
+            .join(AssignmentSet, AssignmentSetItem.set_id == AssignmentSet.id)
+            .where(AssignmentSetItem.assignment_id.in_(assignment_ids))
+        )
+    ).all()
+    return {row[0]: (row[1], row[2]) for row in rows}
+
+
+def _build_profile_submission_dto(
+    sub: Submission,
+    set_info_map: dict[UUID, tuple[UUID, str]] | None = None,
+) -> ProfileSubmissionItemDTO:
     rep = sub.review_report
     tr = sub.teacher_review
     asg = sub.assignment
     hidden_status = compute_report_hidden_status(rep, asg) if rep is not None else None
+    is_set_item = asg.scope == AssignmentScope.SET_ITEM.value
+    is_pub_train = is_public_training_assignment(asg)
+    set_meta = (set_info_map or {}).get(asg.id)
 
     return ProfileSubmissionItemDTO(
         id=sub.id,
         assignment_id=sub.assignment_id,
         assignment_title=asg.title,
+        source_type="set" if is_set_item else "public",
+        is_public_training=is_pub_train,
+        set_id=set_meta[0] if set_meta else None,
+        set_title=set_meta[1] if set_meta else None,
         language=AssignmentLanguage(asg.language),
         max_score=float(asg.max_score),
         version_no=sub.version_no,
         filename=sub.filename,
         status=SubmissionStatus(sub.status),
-        ai_score=float(rep.ai_score) if rep is not None else None,
+        ai_score=None if is_pub_train else (float(rep.ai_score) if rep is not None else None),
         passed_ai_gate=rep.passed_ai_gate if rep is not None else None,
         public_passed_count=rep.public_passed_count if rep is not None else None,
         public_total_count=rep.public_total_count if rep is not None else None,
@@ -90,7 +122,11 @@ def _build_profile_submission_dto(sub: Submission) -> ProfileSubmissionItemDTO:
         signature_gated=rep.signature_gated if rep is not None else False,
         is_degraded=rep.is_degraded if rep is not None else False,
         final_score=(
-            float(tr.final_score) if (tr is not None and tr.final_score is not None) else None
+            None
+            if is_pub_train
+            else (
+                float(tr.final_score) if (tr is not None and tr.final_score is not None) else None
+            )
         ),
         teacher_decision=TeacherDecision(tr.decision) if tr is not None else None,
         teacher_comment=tr.teacher_comment if tr is not None else None,
@@ -148,10 +184,18 @@ async def list_public_problems(
 
     for asg in assignments:
         p_cnt, part_cnt, _ = agg_map.get(asg.id, (0, 0, 0))
-        my_status, my_ai, my_final, _ = stu_map.get(
+        is_pub_train = is_public_training_assignment(asg)
+        my_status, my_ai, my_final, is_locked = stu_map.get(
             asg.id,
             (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
         )
+        if is_pub_train:
+            my_ai = None
+            my_final = None
+            if is_locked:
+                my_status = StudentAssignmentViewStatus.CORRECT
+            elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
+                my_status = StudentAssignmentViewStatus.AI_REJECTED
         lang_enum = AssignmentLanguage(asg.language)
         if lang_enum == AssignmentLanguage.PYTHON:
             python_count += 1
@@ -180,6 +224,7 @@ async def list_public_problems(
                 policy_level=AssignmentPolicyLevel(asg.policy_level),
                 deadline=asg.deadline,
                 is_published=asg.is_published,
+                is_public_training=is_pub_train,
                 passed_count=p_cnt,
                 participant_count=part_cnt,
                 pass_rate=pass_rate,
@@ -434,12 +479,15 @@ async def get_profile_overview(
                 )
             )
 
-    # 得分走势（最近 16 次含评分提交，按时间正序）
+    # 得分走势（最近 16 次含评分提交，排除不设分数的公开日常训练，按时间正序）
     scored_subs = [
         s
         for s in visible_subs
-        if (s.teacher_review is not None and s.teacher_review.final_score is not None)
-        or (s.review_report is not None)
+        if not is_public_training_assignment(s.assignment)
+        and (
+            (s.teacher_review is not None and s.teacher_review.final_score is not None)
+            or (s.review_report is not None)
+        )
     ][:16]
     scored_subs.reverse()
 
@@ -465,7 +513,16 @@ async def get_profile_overview(
             )
         )
 
-    recent_dtos = [_build_profile_submission_dto(s) for s in visible_subs[:10]]
+    recent_slice = visible_subs[:10]
+    recent_set_asg_ids = list(
+        {
+            s.assignment_id
+            for s in recent_slice
+            if s.assignment.scope == AssignmentScope.SET_ITEM.value
+        }
+    )
+    recent_set_map = await _load_set_info_by_assignment_ids(db, recent_set_asg_ids)
+    recent_dtos = [_build_profile_submission_dto(s, recent_set_map) for s in recent_slice]
 
     return ProfileOverviewResponse(
         user=UserProfileResponse(
@@ -538,6 +595,10 @@ async def list_profile_problems(
     agg_map = await _fetch_assignment_aggregates(db, asg_ids)
     stu_progress = await _fetch_student_latest_progress(db, current_user.id, asg_ids)
     all_subs = await _load_student_all_submissions(db, current_user.id)
+    set_info_map = await _load_set_info_by_assignment_ids(
+        db,
+        [a.id for a in published_asgs if a.scope == AssignmentScope.SET_ITEM.value],
+    )
 
     sub_count_map: dict[UUID, int] = {}
     latest_time_map: dict[UUID, datetime] = {}
@@ -564,11 +625,29 @@ async def list_profile_problems(
             else:
                 unpassed_cnt += 1
 
+        is_set_item = asg.scope == AssignmentScope.SET_ITEM.value
+        is_pub_train = is_public_training_assignment(asg)
+        if is_pub_train:
+            my_ai = None
+            my_final = None
+            _, _, _, is_locked_p = stu_progress.get(
+                asg.id,
+                (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
+            )
+            if is_locked_p:
+                my_status = StudentAssignmentViewStatus.CORRECT
+            elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
+                my_status = StudentAssignmentViewStatus.AI_REJECTED
+        set_meta = set_info_map.get(asg.id)
         all_dtos.append(
             ProfileProblemItemDTO(
                 id=asg.id,
                 teacher_id=asg.teacher_id,
                 title=asg.title,
+                source_type="set" if is_set_item else "public",
+                is_public_training=is_pub_train,
+                set_id=set_meta[0] if set_meta else None,
+                set_title=set_meta[1] if set_meta else None,
                 language=AssignmentLanguage(asg.language),
                 ai_pass_threshold=float(asg.ai_pass_threshold),
                 max_score=float(asg.max_score),
@@ -648,7 +727,11 @@ async def list_profile_submissions(
     total = len(filtered)
     start = (page - 1) * page_size
     paged = filtered[start : start + page_size]
-    items = [_build_profile_submission_dto(s) for s in paged]
+    paged_set_asg_ids = list(
+        {s.assignment_id for s in paged if s.assignment.scope == AssignmentScope.SET_ITEM.value}
+    )
+    set_info_map = await _load_set_info_by_assignment_ids(db, paged_set_asg_ids)
+    items = [_build_profile_submission_dto(s, set_info_map) for s in paged]
 
     return ProfileSubmissionListResponse(
         total=total,

@@ -530,6 +530,7 @@ function handleOpenVersionDiff(): void {
           :status="effectiveStatus"
           :ai-score="report?.ai_score ?? queueItem?.ai_score ?? 0"
           :max-score="assignmentMaxScore"
+          :rubric-scores="report?.rubric_scores ?? []"
           :final-score="report?.teacher_review?.final_score ?? queueItem?.final_score"
           :teacher-comment="
             report?.teacher_review?.teacher_comment ?? queueItem?.teacher_comment

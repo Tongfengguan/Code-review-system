@@ -393,7 +393,7 @@ function buildValidatedPayload(): AssignmentCreateRequest | null {
     const reqArgs = Math.floor(Number(entryRequiredArgs.value));
     const totArgs = Math.floor(Number(entryTotalArgs.value));
     if (!Number.isFinite(reqArgs) || !Number.isFinite(totArgs) || reqArgs < 0 || totArgs < reqArgs) {
-      return failValidation(2, "Python 入口函数总参数数 total_args 必须 ≥ 必填参数数 required_args ≥ 0");
+      return failValidation(2, "Python 入口函数最多传参个数必须 ≥ 必填参数数 ≥ 0");
     }
   }
 
@@ -870,6 +870,7 @@ async function handleSave(): Promise<void> {
           key="asg-step-2"
           ref="casesStepRef"
           :language="language"
+          :is-bank-mode="isBankMode"
           v-model:entry-fn-name="entryFnName"
           v-model:entry-required-args="entryRequiredArgs"
           v-model:entry-total-args="entryTotalArgs"
@@ -877,6 +878,10 @@ async function handleSave(): Promise<void> {
           v-model:reference-solution="referenceSolution"
           v-model:case-rows="caseRows"
           :next-uid="nextUid"
+          @mark-ready="
+            bankStatus = 'ready';
+            ElMessage.success('已切换状态为「已完成 · 可组卷」，保存后即可在作业组卷中拉取');
+          "
           @error="(msg) => (formError = msg)"
         />
 

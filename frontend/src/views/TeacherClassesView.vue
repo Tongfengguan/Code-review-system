@@ -15,6 +15,7 @@ import {
   listAvailableStudentsForClassApi,
   listTeacherClassesApi,
   removeStudentFromClassApi,
+  resetClassStudentPasswordApi,
   updateTeacherClassApi,
 } from "@/api/endpoints";
 import { isAbortError } from "@/api/sseClient";
@@ -59,6 +60,7 @@ const availableStudents = ref<AvailableStudentDTO[]>([]);
 const pickedStudentIds = ref<string[]>([]);
 const addingExisting = ref<boolean>(false);
 const removingStudentId = ref<string | null>(null);
+const resettingPwdStudentId = ref<string | null>(null);
 let availableFetchSeq = 0;
 let availableAbortCtrl: AbortController | null = null;
 
@@ -194,6 +196,30 @@ async function handleDeleteClass(cls: ClassListItemResponse): Promise<void> {
     if (err !== "cancel") {
       ElMessage.error(getApiErrorMessage(err, "删除班级失败"));
     }
+  }
+}
+
+async function handleResetStudentPassword(
+  studentId: string,
+  displayName: string,
+  username: string
+): Promise<void> {
+  if (!classDetail.value || resettingPwdStudentId.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定将学生「${displayName}（${username}）」的登录密码重置为初始学号吗？重置后请提醒学生及时登录并在个人中心修改密码。`,
+      "重置学生登录密码",
+      { confirmButtonText: "确认重置", cancelButtonText: "取消", type: "warning" }
+    );
+    resettingPwdStudentId.value = studentId;
+    const res = await resetClassStudentPasswordApi(classDetail.value.id, studentId);
+    ElMessage.success(res.message);
+  } catch (err: unknown) {
+    if (err !== "cancel") {
+      ElMessage.error(getApiErrorMessage(err, "重置学生密码失败"));
+    }
+  } finally {
+    resettingPwdStudentId.value = null;
   }
 }
 
@@ -501,14 +527,30 @@ onMounted(() => {
                     <td class="ec-mono muted">{{ stu.username }}</td>
                     <td class="muted">{{ formatShortDateTime(stu.joined_at) }}</td>
                     <td style="text-align: right">
-                      <button
-                        type="button"
-                        class="ec-btn ec-btn-ghost ec-btn-sm danger-text"
-                        :disabled="removingStudentId === stu.student_id"
-                        @click="handleRemoveStudent(stu.student_id, stu.display_name)"
-                      >
-                        {{ removingStudentId === stu.student_id ? "移出中..." : "移出班级" }}
-                      </button>
+                      <div class="ec-row-actions">
+                        <button
+                          type="button"
+                          class="ec-btn ec-btn-ghost ec-btn-sm"
+                          :disabled="resettingPwdStudentId === stu.student_id"
+                          @click="
+                            handleResetStudentPassword(
+                              stu.student_id,
+                              stu.display_name,
+                              stu.student_no || stu.username
+                            )
+                          "
+                        >
+                          {{ resettingPwdStudentId === stu.student_id ? "重置中..." : "重置密码" }}
+                        </button>
+                        <button
+                          type="button"
+                          class="ec-btn ec-btn-ghost ec-btn-sm danger-text"
+                          :disabled="removingStudentId === stu.student_id"
+                          @click="handleRemoveStudent(stu.student_id, stu.display_name)"
+                        >
+                          {{ removingStudentId === stu.student_id ? "移出中..." : "移出班级" }}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 </tbody>

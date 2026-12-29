@@ -31,6 +31,11 @@ const isStdLocked = computed<boolean>(() => {
 const safeProblemHtml = computed<string>(() =>
   props.assignment ? renderSafeMarkdown(props.assignment.description_md) : ""
 );
+
+const descriptionAlreadyHasHeading = computed<boolean>(() => {
+  const md = (props.assignment?.description_md ?? "").trim();
+  return /^#{1,3}\s*题目描述/.test(md);
+});
 </script>
 
 <template>
@@ -42,7 +47,10 @@ const safeProblemHtml = computed<string>(() =>
           <span class="ec-badge b-blue ec-mono">
             {{ formatLanguageLabel(assignment.language) }}
           </span>
-          <span class="ec-badge b-gray">
+          <span v-if="assignment.is_public_training" class="ec-badge b-green">
+            日常训练 · 仅判 AC / WA（免教师核验）
+          </span>
+          <span v-else class="ec-badge b-gray">
             AI 初审门槛 ≥ {{ assignment.ai_pass_threshold }} / {{ assignment.max_score }} 分
           </span>
           <span class="ec-badge b-gray">
@@ -89,7 +97,7 @@ const safeProblemHtml = computed<string>(() =>
             通过本题（教师终审正确）或作业截止（{{ formatShortDateTime(assignment.deadline) }}）后将自动解锁教师参考答案。
           </p>
           <p v-else>
-            本题为不限时间日常训练题，通过本题（教师终审正确）后将自动解锁教师参考答案。
+            本题为公开日常训练题，通过全部样例（AC）后将自动解锁教师参考答案。
           </p>
         </div>
         <div v-else-if="!assignment.reference_solution" class="std-state-card">
@@ -121,10 +129,17 @@ const safeProblemHtml = computed<string>(() =>
             </div>
             <div class="ms-body">
               请保持入口函数签名
-              <code>def {{ assignment.entry_signature.name }}(...)</code>（必填参数
-              <strong>{{ assignment.entry_signature.required_args }}</strong> 个，总参数
-              <strong>{{ assignment.entry_signature.total_args }}</strong>
-              个），通过 <code>return</code> 返回计算结果，无需自行调用 <code>input()</code>。
+              <code>def {{ assignment.entry_signature.name }}(...)</code>（<template
+                v-if="
+                  assignment.entry_signature.required_args ===
+                  assignment.entry_signature.total_args
+                "
+              >共 <strong>{{ assignment.entry_signature.required_args }}</strong> 个参数</template
+              ><template v-else
+                >必填参数
+                <strong>{{ assignment.entry_signature.required_args }}</strong> 个，最多
+                <strong>{{ assignment.entry_signature.total_args }}</strong> 个参数</template
+              >），通过 <code>return</code> 返回计算结果，无需自行调用 <code>input()</code>。
             </div>
           </template>
           <template v-else>
@@ -140,7 +155,7 @@ const safeProblemHtml = computed<string>(() =>
           </template>
         </div>
 
-        <div class="sec-heading">题目描述</div>
+        <div v-if="!descriptionAlreadyHasHeading" class="sec-heading">题目描述</div>
         <div class="ec-markdown-prose" v-html="safeProblemHtml"></div>
 
         <div class="sec-heading">
@@ -171,20 +186,22 @@ const safeProblemHtml = computed<string>(() =>
           </div>
         </div>
 
-        <div class="sec-heading">Rubric 评分维度（满分 {{ assignment.max_score }} 分）</div>
-        <div class="rubric-spec-list">
-          <div
-            v-for="rub in assignment.rubric_config"
-            :key="rub.item_id"
-            class="rubric-spec-item"
-          >
-            <div class="rs-top">
-              <strong>{{ rub.title }}</strong>
-              <span class="ec-badge b-gray">{{ rub.max_score }} 分</span>
+        <template v-if="!assignment.is_public_training && assignment.rubric_config.length > 0">
+          <div class="sec-heading">Rubric 评分维度（满分 {{ assignment.max_score }} 分）</div>
+          <div class="rubric-spec-list">
+            <div
+              v-for="rub in assignment.rubric_config"
+              :key="rub.item_id"
+              class="rubric-spec-item"
+            >
+              <div class="rs-top">
+                <strong>{{ rub.title }}</strong>
+                <span class="ec-badge b-gray">{{ rub.max_score }} 分</span>
+              </div>
+              <div class="rs-desc">{{ rub.criteria }}</div>
             </div>
-            <div class="rs-desc">{{ rub.criteria }}</div>
           </div>
-        </div>
+        </template>
       </template>
     </template>
   </section>

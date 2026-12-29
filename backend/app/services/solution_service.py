@@ -26,6 +26,7 @@ from app.services._common import (
 )
 from app.services._common import (
     get_assignment_for_user_access,
+    is_public_training_assignment,
 )
 from review_engine.redaction import normalize_newlines
 
@@ -87,6 +88,12 @@ async def _check_solution_access(
     if passed_res.scalar_one_or_none() is not None:
         return True, True, None
 
+    if is_public_training_assignment(assignment):
+        return (
+            False,
+            False,
+            "公开日常训练需先通过全部测试用例（AC）后方可查看与发布题解。",
+        )
     return (
         False,
         False,

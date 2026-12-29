@@ -19,6 +19,7 @@ from app.schemas.classes import (
     ClassListItemResponse,
     ClassStudentBatchAddRequest,
     ClassStudentBatchAddResponse,
+    ClassStudentResetPasswordResponse,
     ClassUpdateRequest,
 )
 from app.services.class_service import (
@@ -30,6 +31,7 @@ from app.services.class_service import (
     list_available_students_for_class,
     list_teacher_classes,
     remove_student_from_class,
+    reset_class_student_password,
     update_teacher_class,
 )
 
@@ -139,6 +141,25 @@ async def remove_class_student(
         teacher=current_teacher,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{class_id}/students/{student_id}/reset-password",
+    response_model=ClassStudentResetPasswordResponse,
+)
+async def reset_student_password_in_class(
+    class_id: UUID,
+    student_id: UUID,
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ClassStudentResetPasswordResponse:
+    """任课教师将本班指定学生的密码重置为初始学号。"""
+    return await reset_class_student_password(
+        db=db,
+        class_id=class_id,
+        student_id=student_id,
+        teacher=current_teacher,
+    )
 
 
 @router.get("/{class_id}/available-students", response_model=list[AvailableStudentDTO])

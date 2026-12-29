@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import type {
   AssignmentLanguage,
   AssignmentListItemResponse,
+  ClassListItemResponse,
   SubmissionStatus,
   TeacherAssignmentDetailResponse,
   TeacherQueueItemDTO,
@@ -12,10 +13,13 @@ import type {
   TeacherReviewReportDetailResponse,
 } from "@/types/api";
 import {
+  batchApproveTeacherReviewsApi,
   getTeacherAssignmentDetailApi,
   getTeacherReviewQueueApi,
+  getTeacherSetReviewQueueApi,
   getTeacherSubmissionReportApi,
   listAssignmentsApi,
+  listTeacherClassesApi,
   submitTeacherReviewDecisionApi,
 } from "@/api/endpoints";
 import { ApiHttpError } from "@/api/http";
@@ -45,13 +49,18 @@ const setPendingTotalCount = ref<number>(0);
 const setReviewPanelRef = ref<InstanceType<typeof TeacherSetReviewPanel> | null>(null);
 
 const assignments = ref<AssignmentListItemResponse[]>([]);
+const teacherClasses = ref<ClassListItemResponse[]>([]);
 const assignmentDetailCache = new Map<string, TeacherAssignmentDetailResponse>();
 const activeAssignmentDetail = shallowRef<TeacherAssignmentDetailResponse | null>(null);
 
 const selectedAssignmentId = ref<string>("");
+const selectedClassId = ref<string>("");
 const activeStatus = ref<QueueStatusTab>("pending_teacher");
 const searchKeyword = ref<string>("");
 const sortLowScoreFirst = ref<boolean>(false);
+const highConfidenceOnly = ref<boolean>(false);
+const selectedBatchIds = ref<string[]>([]);
+const batchApproving = ref<boolean>(false);
 
 const page = ref<number>(1);
 const pageSize = ref<number>(20);
@@ -89,6 +98,18 @@ const STATUS_TABS: readonly { key: QueueStatusTab; label: string }[] = [
   { key: "returned", label: "已退回" },
 ];
 
+function isHighConfidenceItem(item: TeacherQueueItemDTO): boolean {
+  const totalCases = item.public_total_count + item.hidden_total_count;
+  const passedCases = item.public_passed_count + item.hidden_passed_count;
+  return (
+    item.status === "pending_teacher" &&
+    !item.is_degraded &&
+    item.ai_score >= 90 &&
+    totalCases > 0 &&
+    passedCases === totalCases
+  );
+}
+
 const displayedItems = computed<TeacherQueueItemDTO[]>(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
   const baseList = [...queueItems.value];
@@ -101,6 +122,7 @@ const displayedItems = computed<TeacherQueueItemDTO[]>(() => {
   }
 
   const filtered = baseList.filter((item) => {
+    if (highConfidenceOnly.value && !isHighConfidenceItem(item)) return false;
     if (!kw) return true;
     const matchName = item.student_display_name.toLowerCase().includes(kw);
     const matchNo = (item.student_no ?? "").toLowerCase().includes(kw);
@@ -114,6 +136,70 @@ const displayedItems = computed<TeacherQueueItemDTO[]>(() => {
 
   return filtered;
 });
+
+const selectablePendingIds = computed<string[]>(() =>
+  displayedItems.value
+    .filter((i) => i.status === "pending_teacher")
+    .map((i) => i.submission_id)
+);
+
+const allVisiblePendingSelected = computed<boolean>(
+  () =>
+    selectablePendingIds.value.length > 0 &&
+    selectablePendingIds.value.every((id) => selectedBatchIds.value.includes(id))
+);
+
+function toggleBatchItem(subId: string): void {
+  if (selectedBatchIds.value.includes(subId)) {
+    selectedBatchIds.value = selectedBatchIds.value.filter((x) => x !== subId);
+  } else {
+    selectedBatchIds.value = [...selectedBatchIds.value, subId];
+  }
+}
+
+function toggleSelectAllVisiblePending(): void {
+  if (allVisiblePendingSelected.value) {
+    selectedBatchIds.value = [];
+  } else {
+    selectedBatchIds.value = [...selectablePendingIds.value];
+  }
+}
+
+async function handleBatchApprove(): Promise<void> {
+  if (selectedBatchIds.value.length === 0 || batchApproving.value) return;
+  try {
+    const promptRes = await ElMessageBox.prompt(
+      `确认将已勾选的 ${selectedBatchIds.value.length} 份待终审提交批量采纳 AI 建议分并审核通过吗？可填写统一终审评语：`,
+      "批量审核通过确认",
+      {
+        confirmButtonText: `确认批量通过 (${selectedBatchIds.value.length} 份)`,
+        cancelButtonText: "取消",
+        inputValue: "AI 初审全量用例通过且代码规范良好，教师复核通过。",
+        inputPlaceholder: "输入统一终审评语（可选）",
+      }
+    );
+    batchApproving.value = true;
+    const res = await batchApproveTeacherReviewsApi({
+      submission_ids: selectedBatchIds.value,
+      teacher_comment: promptRes.value?.trim() || "AI 初审通过，教师批量复核通过。",
+    });
+    if (res.skipped_count > 0) {
+      ElMessage.warning(
+        `批量审核完成：成功通过 ${res.approved_count} 份，跳过 ${res.skipped_count} 份（状态已变更或存在冲突）`
+      );
+    } else {
+      ElMessage.success(`已成功批量审核通过 ${res.approved_count} 份提交！`);
+    }
+    selectedBatchIds.value = [];
+    await fetchQueue();
+  } catch (err: unknown) {
+    if (err !== "cancel" && err !== "close") {
+      ElMessage.error(getApiErrorMessage(err, "批量审核通过失败，请稍后重试"));
+    }
+  } finally {
+    batchApproving.value = false;
+  }
+}
 
 const selectedQueueItem = computed<TeacherQueueItemDTO | null>(
   () =>
@@ -141,9 +227,15 @@ function parseValidStatusTab(raw: unknown): QueueStatusTab | null {
 
 async function loadAssignmentOptions(): Promise<void> {
   try {
-    assignments.value = await listAssignmentsApi();
+    const [asgList, clsList] = await Promise.all([
+      listAssignmentsApi(),
+      listTeacherClassesApi(),
+    ]);
+    // 公开日常训练免教师核验，筛选下拉仅保留需教师核验的课程作业
+    assignments.value = asgList.filter((a) => !a.is_public_training);
+    teacherClasses.value = clsList;
   } catch {
-    // 题目下拉加载失败不阻塞待审队列主列表
+    // 下拉加载失败不阻塞待审队列主列表
   }
 }
 
@@ -236,6 +328,7 @@ async function fetchQueue(preferredNextSubmissionId?: string | null): Promise<vo
   try {
     const query: {
       assignment_id?: string;
+      class_id?: string;
       status?: SubmissionStatus;
       page?: number;
       page_size?: number;
@@ -247,9 +340,13 @@ async function fetchQueue(preferredNextSubmissionId?: string | null): Promise<vo
     if (selectedAssignmentId.value) {
       query.assignment_id = selectedAssignmentId.value;
     }
+    if (selectedClassId.value) {
+      query.class_id = selectedClassId.value;
+    }
 
     const res = await getTeacherReviewQueueApi(query);
     queueItems.value = res.items;
+    selectedBatchIds.value = [];
     totalItems.value = res.total;
     pendingTotalCount.value = res.pending_total_count;
 
@@ -474,14 +571,38 @@ watch(
 
 async function loadSinglePendingCountOnly(): Promise<void> {
   try {
-    const res = await getTeacherReviewQueueApi({
-      status: "pending_teacher",
-      page: 1,
-      page_size: 1,
-    });
-    pendingTotalCount.value = res.pending_total_count;
+    const [singleRes, setRes] = await Promise.all([
+      getTeacherReviewQueueApi({
+        status: "pending_teacher",
+        page: 1,
+        page_size: 1,
+      }),
+      getTeacherSetReviewQueueApi({
+        status: "pending_teacher",
+        page: 1,
+        page_size: 1,
+      }),
+    ]);
+    pendingTotalCount.value = singleRes.pending_total_count;
+    setPendingTotalCount.value = setRes.pending_total_count;
+    // 若用户未显式锁定套题模式，且套题待审为 0 而单题有积压，自动定位至有积压的视图
+    const explicitMode = route.query.mode === "sets" || Boolean(route.query.set_id);
+    if (!explicitMode && setRes.pending_total_count === 0 && singleRes.pending_total_count > 0) {
+      reviewMode.value = "single";
+    }
   } catch {
-    // 计数加载失败不阻塞套题核验模式
+    // 计数加载失败不阻塞主视图
+  }
+}
+
+function handleQueueKeyNav(ev: KeyboardEvent): void {
+  if (reviewMode.value !== "single") return;
+  if (ev.altKey && ev.key === "ArrowUp") {
+    ev.preventDefault();
+    handleStep(-1);
+  } else if (ev.altKey && ev.key === "ArrowDown") {
+    ev.preventDefault();
+    handleStep(1);
   }
 }
 
@@ -494,6 +615,7 @@ watch(reviewMode, async (nextMode) => {
 });
 
 onMounted(async () => {
+  window.addEventListener("keydown", handleQueueKeyNav);
   const targetSubId = syncFiltersFromRouteQuery();
   if (reviewMode.value === "single") {
     singleQueueInitialized.value = true;
@@ -505,6 +627,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleQueueKeyNav);
   if (reportAbortCtrl) {
     reportAbortCtrl.abort();
     reportAbortCtrl = null;
@@ -535,7 +658,7 @@ onBeforeUnmount(() => {
             :class="{ active: reviewMode === 'single' }"
             @click="reviewMode = 'single'"
           >
-            单题/公开题核验
+            独立课程题核验
             <span v-if="pendingTotalCount > 0" class="ms-cnt">{{ pendingTotalCount }}</span>
           </button>
         </div>
@@ -561,17 +684,32 @@ onBeforeUnmount(() => {
       <!-- ==================== 左列：待审 / 已审提交队列面板 ==================== -->
       <aside class="col-list">
         <div class="list-filter">
-          <select
-            v-model="selectedAssignmentId"
-            class="list-select"
-            aria-label="按课程作业筛选"
-            @change="handleAssignmentFilterChange"
-          >
-            <option value="">全部课程作业</option>
-            <option v-for="asg in assignments" :key="asg.id" :value="asg.id">
-              {{ asg.title }} ({{ formatLanguageLabel(asg.language) }})
-            </option>
-          </select>
+          <div class="filter-select-stack">
+            <select
+              v-if="teacherClasses.length > 0"
+              v-model="selectedClassId"
+              class="list-select"
+              aria-label="按教学班级筛选"
+              @change="handleAssignmentFilterChange"
+            >
+              <option value="">全部班级学生</option>
+              <option v-for="cls in teacherClasses" :key="cls.id" :value="cls.id">
+                {{ cls.name }} ({{ cls.class_code }})
+              </option>
+            </select>
+
+            <select
+              v-model="selectedAssignmentId"
+              class="list-select"
+              aria-label="按课程作业筛选"
+              @change="handleAssignmentFilterChange"
+            >
+              <option value="">全部课程作业</option>
+              <option v-for="asg in assignments" :key="asg.id" :value="asg.id">
+                {{ asg.title }} ({{ formatLanguageLabel(asg.language) }})
+              </option>
+            </select>
+          </div>
 
           <div class="status-tabs" role="tablist">
             <button
@@ -610,9 +748,39 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
+          <div v-if="activeStatus === 'pending_teacher'" class="batch-toolbar">
+            <label class="hc-toggle" title="仅显示全量用例通过、非降级且 AI 建议分 ≥ 90 的高置信提交">
+              <input v-model="highConfidenceOnly" type="checkbox" />
+              <span>仅看高置信 (≥90全过)</span>
+            </label>
+
+            <div class="batch-btns">
+              <button
+                type="button"
+                class="mini-action-btn"
+                :disabled="selectablePendingIds.length === 0"
+                @click="toggleSelectAllVisiblePending"
+              >
+                {{ allVisiblePendingSelected ? "取消全选" : "全选本页" }}
+              </button>
+              <button
+                type="button"
+                class="mini-action-btn primary"
+                :disabled="selectedBatchIds.length === 0 || batchApproving"
+                @click="handleBatchApprove"
+              >
+                {{
+                  batchApproving
+                    ? "批量处理中..."
+                    : `批量通过 (${selectedBatchIds.length})`
+                }}
+              </button>
+            </div>
+          </div>
+
           <div class="superseded-hint">
             <AppIcon name="diff" :size="12" />
-            <span>已自动屏蔽学生重交覆盖的 <code>superseded</code> 旧版，仅展示最新有效版本</span>
+            <span>仅展示最新有效版本（已自动隐藏旧版覆盖记录 · Alt+↑/↓ 快速切换）</span>
           </div>
         </div>
 
@@ -638,7 +806,15 @@ onBeforeUnmount(() => {
           >
             <div class="si-top">
               <div class="si-stu">
-                <span>{{ item.student_display_name }}</span>
+                <input
+                  v-if="item.status === 'pending_teacher'"
+                  type="checkbox"
+                  class="batch-chk"
+                  :checked="selectedBatchIds.includes(item.submission_id)"
+                  @click.stop
+                  @change="toggleBatchItem(item.submission_id)"
+                />
+                <span class="si-name">{{ item.student_display_name }}</span>
                 <span v-if="item.student_no" class="si-no">{{ item.student_no }}</span>
                 <span class="ver-chip">v{{ item.version_no }}</span>
               </div>
@@ -757,9 +933,72 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: clamp(236px, 21vw, 290px) 1fr;
+  grid-template-columns: clamp(256px, 22vw, 310px) 1fr;
   background: var(--surface);
   overflow: hidden;
+}
+
+.filter-select-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+}
+
+.hc-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.6px;
+  font-weight: 600;
+  color: var(--primary-hover);
+  cursor: pointer;
+}
+
+.batch-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mini-action-btn {
+  flex: 1;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-action-btn.primary {
+  background: var(--green);
+  border-color: var(--green-text);
+  color: #ffffff;
+}
+
+.mini-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.batch-chk {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .col-list {
@@ -963,26 +1202,37 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 13.2px;
   color: var(--text);
   min-width: 0;
+  overflow: hidden;
+}
+
+.si-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .si-no {
   font-weight: 400;
-  font-size: 11.6px;
+  font-size: 11.2px;
   color: var(--muted);
   font-family: var(--mono);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ver-chip {
   font-family: var(--mono);
-  font-size: 10.8px;
+  font-size: 10.6px;
   font-weight: 700;
   color: var(--primary);
-  background: rgba(37, 99, 235, 0.1);
+  background: rgba(108, 97, 138, 0.12);
   padding: 0 5px;
   border-radius: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ai-score-tag {

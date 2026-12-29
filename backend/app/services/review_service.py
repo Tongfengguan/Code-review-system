@@ -58,17 +58,22 @@ from app.schemas.submissions import (
     SSEErrorPayload,
     SSEEventFrame,
     SSEStageProgressPayload,
+    StudentCustomRunRequest,
+    StudentCustomRunResponse,
     SubmissionStreamRequest,
 )
 from app.schemas.teacher import (
     TeacherCustomRunRequest,
     TeacherCustomRunResponse,
+    TeacherVerifyCasesRequest,
+    TeacherVerifyCasesResponse,
 )
 from app.services._common import (
     ensure_utc as _ensure_utc,
 )
 from app.services._common import (
     get_published_assignment,
+    is_public_training_assignment,
     lock_submission_group,
 )
 from review_engine.llm_client import AsyncLLMClient
@@ -146,6 +151,7 @@ class PreparedStreamReview:
     code_sha256: str = ""
     is_set_item: bool = False
     set_id: UUID | None = None
+    is_public_training: bool = False
 
 
 def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -421,6 +427,190 @@ async def run_assignment_dry_run(
     )
 
 
+async def run_assignment_custom_run(
+    db: AsyncSession,
+    assignment_id: UUID,
+    req: StudentCustomRunRequest,
+    *,
+    student: User,
+) -> StudentCustomRunResponse:
+    """学生端自定义输入 0 LLM 沙箱自测（不写库、不触碰任何隐藏用例）。"""
+    asg = await get_published_assignment(db, assignment_id, student=student)
+
+    lang_str = asg.language
+    _validate_filename_matches_language(req.filename, lang_str)
+
+    lang: ProgrammingLanguage = (
+        "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
+    )
+    entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
+    asg_uuid = asg.id
+
+    await db.close()
+
+    sandbox_cfg = settings.to_sandbox_config()
+    static_res = await analyze_static(
+        source_code=req.source_code,
+        language=lang,
+        entry_signature=entry_sig,
+        filename=req.filename,
+        timeout_sec=float(sandbox_cfg.timeout_sec),
+        sandbox_config=sandbox_cfg,
+    )
+
+    if static_res.infra_error:
+        return StudentCustomRunResponse(
+            assignment_id=asg_uuid,
+            language=AssignmentLanguage(lang_str),
+            static_check=static_res,
+            status="infra_error",
+            duration_ms=0,
+            stderr=SANDBOX_INFRA_ERROR_MSG,
+            error=SANDBOX_INFRA_ERROR_MSG,
+            short_circuited=False,
+            signature_gated=False,
+            total_tokens=0,
+        )
+
+    if not static_res.syntax_valid or static_res.signature_mismatch:
+        return StudentCustomRunResponse(
+            assignment_id=asg_uuid,
+            language=AssignmentLanguage(lang_str),
+            static_check=static_res,
+            status=None,
+            duration_ms=0,
+            short_circuited=not static_res.syntax_valid,
+            signature_gated=bool(static_res.signature_mismatch),
+            total_tokens=0,
+        )
+
+    has_expected = req.expected_output is not None
+    custom_case = SandboxTestCaseSpec(
+        case_id="student_custom",
+        name="学生自定义调试样例",
+        is_public=True,
+        input=req.custom_input,
+        expected=req.expected_output if has_expected else "",
+    )
+
+    sandbox_res = await run_tests_in_sandbox(
+        source_code=req.source_code,
+        filename=req.filename,
+        test_cases=[custom_case],
+        language=lang,
+        entry_signature=entry_sig,
+        public_only=True,
+        timeout_sec=sandbox_cfg.timeout_sec,
+        sandbox_config=sandbox_cfg,
+    )
+
+    first_case = sandbox_res.case_results[0] if sandbox_res.case_results else None
+    matched_expected: bool | None = None
+    if has_expected:
+        matched_expected = bool(first_case.passed) if first_case is not None else False
+
+    return StudentCustomRunResponse(
+        assignment_id=asg_uuid,
+        language=AssignmentLanguage(lang_str),
+        static_check=static_res,
+        status=sandbox_res.status,
+        duration_ms=sandbox_res.duration_ms,
+        matched_expected=matched_expected,
+        actual=first_case.actual if first_case is not None else None,
+        stdout=sandbox_res.stdout,
+        stderr=sandbox_res.stderr,
+        error=first_case.error if first_case is not None else None,
+        error_line=first_case.error_line if first_case is not None else None,
+        short_circuited=sandbox_res.status == "compile_error",
+        signature_gated=False,
+        total_tokens=0,
+    )
+
+
+async def run_teacher_verify_cases(
+    req: TeacherVerifyCasesRequest,
+) -> TeacherVerifyCasesResponse:
+    """教师出题阶段：用标准参考答案在加固沙箱中试跑全部公开与隐藏用例（0 LLM，不落库）。"""
+    lang_str = req.language.value
+    lang: ProgrammingLanguage = (
+        "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
+    )
+    filename = (
+        "solution.py"
+        if lang == "python"
+        else ("solution.c" if lang == "c" else "solution.cpp")
+    )
+    entry_sig = _parse_entry_signature(lang_str, req.entry_signature)
+    test_cases = list(req.test_cases_config)
+    total_cnt = len(test_cases)
+
+    sandbox_cfg = settings.to_sandbox_config()
+    t0 = time.perf_counter()
+    static_res = await analyze_static(
+        source_code=req.reference_solution,
+        language=lang,
+        entry_signature=entry_sig,
+        filename=filename,
+        timeout_sec=float(sandbox_cfg.timeout_sec),
+        sandbox_config=sandbox_cfg,
+    )
+
+    if static_res.infra_error:
+        return TeacherVerifyCasesResponse(
+            language=req.language,
+            static_check=static_res,
+            sandbox_result=build_infra_error_sandbox_result(test_cases, SANDBOX_INFRA_ERROR_MSG),
+            short_circuited=False,
+            signature_gated=False,
+            all_passed=False,
+            passed_count=0,
+            total_count=total_cnt,
+            duration_ms=max(0, int((time.perf_counter() - t0) * 1000)),
+        )
+
+    if not static_res.syntax_valid or static_res.signature_mismatch:
+        return TeacherVerifyCasesResponse(
+            language=req.language,
+            static_check=static_res,
+            sandbox_result=None,
+            short_circuited=not static_res.syntax_valid,
+            signature_gated=bool(static_res.signature_mismatch),
+            all_passed=False,
+            passed_count=0,
+            total_count=total_cnt,
+            duration_ms=max(0, int((time.perf_counter() - t0) * 1000)),
+        )
+
+    sandbox_res = await run_tests_in_sandbox(
+        source_code=req.reference_solution,
+        filename=filename,
+        test_cases=test_cases,
+        language=lang,
+        entry_signature=entry_sig,
+        public_only=False,
+        timeout_sec=sandbox_cfg.timeout_sec,
+        sandbox_config=sandbox_cfg,
+    )
+    elapsed_ms = max(sandbox_res.duration_ms, int((time.perf_counter() - t0) * 1000))
+    passed_cnt = sandbox_res.passed_count
+    all_passed = (
+        sandbox_res.status == "ok"
+        and total_cnt > 0
+        and passed_cnt == total_cnt
+    )
+    return TeacherVerifyCasesResponse(
+        language=req.language,
+        static_check=static_res,
+        sandbox_result=sandbox_res,
+        short_circuited=sandbox_res.status == "compile_error",
+        signature_gated=False,
+        all_passed=all_passed,
+        passed_count=passed_cnt,
+        total_count=total_cnt,
+        duration_ms=elapsed_ms,
+    )
+
+
 async def run_teacher_custom_test(
     db: AsyncSession,
     submission_id: UUID,
@@ -522,6 +712,7 @@ async def create_reviewing_submission_tx1(
 
         now_utc = datetime.now(UTC)
         is_set_item = asg.scope == AssignmentScope.SET_ITEM.value
+        is_public_training = is_public_training_assignment(asg)
         owning_set_id: UUID | None = None
         effective_deadline = asg.deadline
 
@@ -567,7 +758,9 @@ async def create_reviewing_submission_tx1(
 
         existing_subs = await lock_submission_group(db, assignment_id, student.id)
 
-        if any(s.status == SubmissionStatus.CORRECT.value for s in existing_subs):
+        if not is_public_training and any(
+            s.status == SubmissionStatus.CORRECT.value for s in existing_subs
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="本题已通过教师人工终审锁定，不可重复提交",
@@ -636,6 +829,7 @@ async def create_reviewing_submission_tx1(
             code_sha256=code_sha256,
             is_set_item=is_set_item,
             set_id=owning_set_id,
+            is_public_training=is_public_training,
         )
 
 
@@ -865,6 +1059,199 @@ def _build_review_report_orm(
     )
 
 
+async def _execute_public_training_judge(
+    context: ReviewContext,
+    emit: Callable[[StageEvent], Any],
+    sandbox_config: Any,
+    t0: float,
+) -> PipelineExecutionOutput:
+    """公开日常训练专用 0-LLM 确定性判题流水线（仅运行静态检查 + 全量沙箱样例，判定 AC/WA）。"""
+
+    def _ms() -> int:
+        return max(0, int((time.perf_counter() - t0) * 1000))
+
+    await emit(
+        StageEvent(
+            event_type="stage_progress",
+            step_name="pre_check",
+            payload={"message": "公开日常训练：正在执行语法与签名静态检查（0 AI）..."},
+            duration_ms=_ms(),
+        )
+    )
+    static_res = await analyze_static(
+        source_code=context.source_code,
+        language=context.language,
+        entry_signature=context.entry_signature,
+        filename=context.filename,
+        timeout_sec=float(context.sandbox_timeout_sec),
+        sandbox_config=sandbox_config,
+    )
+    static_dump = static_res.model_dump(mode="json")
+    await emit(
+        StageEvent(
+            event_type="tool_result",
+            step_name="pre_check",
+            payload={"static": static_dump, "tests": None},
+            duration_ms=_ms(),
+        )
+    )
+
+    if static_res.infra_error:
+        infra_sb = build_infra_error_sandbox_result(
+            list(context.test_cases),
+            SANDBOX_INFRA_ERROR_MSG,
+        )
+        rep = ReviewResultSchema(
+            overall_score=0.0,
+            pass_rate=0.0,
+            rubric_scores=[],
+            annotations=[],
+            summary_markdown="沙箱环境暂时异常，本次公开训练评测未完成，请稍后重试。",
+            guardrail_audit=GuardrailAudit(),
+            short_circuited=False,
+            signature_gated=False,
+            is_degraded=False,
+            total_tokens=0,
+            latency_ms=_ms(),
+        )
+        return PipelineExecutionOutput(
+            report=rep,
+            tool_evidence=ToolEvidenceBundle(static=static_res, tests=infra_sb),
+        )
+
+    static_anns = [
+        CodeAnnotation(
+            annotation_id=f"pub-static-{idx}",
+            line_start=max(1, iss.line or 1),
+            line_end=max(1, iss.end_line or iss.line or 1),
+            col_start=max(1, iss.col or 1),
+            col_end=iss.end_col or 0,
+            severity=(
+                "error"
+                if iss.severity == "error"
+                else ("warning" if iss.severity == "warning" else "info")
+            ),
+            category="runtime" if iss.severity == "error" else "style",
+            rubric_item_id="",
+            evidence_source=iss.source,
+            title=f"{iss.source.upper()} {iss.code}",
+            diagnosis=iss.message,
+            socratic_hint=(
+                "请先修复该处语法或编译错误后再重新提交评测。"
+                if iss.severity == "error"
+                else "代码风格提示（不影响 AC 判定），可按需优化。"
+            ),
+        )
+        for idx, iss in enumerate(static_res.issues)
+    ]
+
+    if not static_res.syntax_valid or static_res.signature_mismatch:
+        err_anns = [a for a in static_anns if a.severity == "error"] or static_anns
+        summary_txt = (
+            "**WA · 入口函数签名不匹配**\n\n"
+            + (static_res.signature_error or "请核对题目要求的入口函数名称与参数数量。")
+            if static_res.signature_mismatch
+            else (
+                "**WA · 静态语法/编译检查未通过**\n\n"
+                "请根据行级错误标注修复语法或编译问题后重新提交。"
+            )
+        )
+        rep = ReviewResultSchema(
+            overall_score=0.0,
+            pass_rate=0.0,
+            rubric_scores=[],
+            annotations=err_anns,
+            summary_markdown=summary_txt,
+            guardrail_audit=GuardrailAudit(),
+            short_circuited=not static_res.syntax_valid,
+            signature_gated=bool(static_res.signature_mismatch),
+            is_degraded=False,
+            total_tokens=0,
+            latency_ms=_ms(),
+        )
+        await ReviewPipeline._emit_final_annotations_and_summary(emit, rep, t0)
+        return PipelineExecutionOutput(
+            report=rep,
+            tool_evidence=ToolEvidenceBundle(static=static_res, tests=None),
+        )
+
+    await emit(
+        StageEvent(
+            event_type="stage_progress",
+            step_name="sandbox_test",
+            payload={"message": "公开日常训练：正在加固沙箱中运行全部公开与隐藏样例..."},
+            duration_ms=_ms(),
+        )
+    )
+    sandbox_res = await run_tests_in_sandbox(
+        source_code=context.source_code,
+        filename=context.filename,
+        test_cases=list(context.test_cases),
+        language=context.language,
+        entry_signature=context.entry_signature,
+        public_only=False,
+        timeout_sec=context.sandbox_timeout_sec,
+        sandbox_config=sandbox_config,
+    )
+    await emit(
+        StageEvent(
+            event_type="tool_result",
+            step_name="sandbox_test",
+            payload={"static": static_dump, "tests": sandbox_res.model_dump(mode="json")},
+            duration_ms=_ms(),
+        )
+    )
+
+    total_expected = len(context.test_cases)
+    is_ac = (
+        sandbox_res.status == "ok"
+        and total_expected > 0
+        and sandbox_res.passed_count == total_expected
+    )
+    pass_rate = (
+        round(sandbox_res.passed_count / total_expected, 3) if total_expected > 0 else 0.0
+    )
+    if is_ac:
+        summary_txt = (
+            "**AC · 全部测试用例通过！**\n\n"
+            "公开日常训练不设分数、免教师核验，本题已直接判定通过（AC），"
+            "并自动解锁参考答案（std）与题解区。"
+        )
+    elif sandbox_res.status == "compile_error":
+        summary_txt = "**WA · 编译/链接未通过**\n\n请查看下方编译错误输出修复后重新提交。"
+    elif sandbox_res.status == "timeout":
+        summary_txt = (
+            "**WA · 运行超时 (TLE)**\n\n"
+            "程序超出单用例 5 秒时限，请检查是否存在死循环或优化算法复杂度。"
+        )
+    elif sandbox_res.status == "oom":
+        summary_txt = "**WA · 内存超限 (MLE)**\n\n程序内存占用超出 256 MB 限制，请优化空间使用。"
+    else:
+        summary_txt = (
+            "**WA · 未通过全部测试用例**\n\n"
+            "请核对公开样例的期望与实际输出，也可展开下方「自定义输入自测」排查隐藏边界后重新提交。"
+        )
+
+    rep = ReviewResultSchema(
+        overall_score=0.0,
+        pass_rate=pass_rate,
+        rubric_scores=[],
+        annotations=[] if is_ac else static_anns,
+        summary_markdown=summary_txt,
+        guardrail_audit=GuardrailAudit(),
+        short_circuited=sandbox_res.status == "compile_error",
+        signature_gated=False,
+        is_degraded=False,
+        total_tokens=0,
+        latency_ms=_ms(),
+    )
+    await ReviewPipeline._emit_final_annotations_and_summary(emit, rep, t0)
+    return PipelineExecutionOutput(
+        report=rep,
+        tool_evidence=ToolEvidenceBundle(static=static_res, tests=sandbox_res),
+    )
+
+
 async def finalize_submission_review_tx2(
     *,
     session_factory: async_sessionmaker[AsyncSession],
@@ -880,7 +1267,7 @@ async def finalize_submission_review_tx2(
     gate = evaluate_ai_gate(
         report=report,
         tool_evidence=tool_evidence,
-        ai_pass_threshold=float(prepared.ai_pass_threshold),
+        ai_pass_threshold=0.0 if prepared.is_public_training else float(prepared.ai_pass_threshold),
         expected_test_count=expected_test_count,
         gate_policy="all_tests_pass",
     )
@@ -922,7 +1309,7 @@ async def finalize_submission_review_tx2(
                 db.add(
                     _build_review_report_orm(
                         submission_id=sub.id,
-                        model_name=model_name,
+                        model_name="sandbox-judge" if prepared.is_public_training else model_name,
                         report=report,
                         tool_evidence=tool_evidence,
                         passed_ai_gate=False,
@@ -937,6 +1324,65 @@ async def finalize_submission_review_tx2(
                 await db.commit()
             correct_exists = None
             newer_active_exists = None
+        elif prepared.is_public_training:
+            correct_exists = None
+            newer_active_exists = None
+            is_infra_fail = (
+                tests_res is not None and tests_res.status == "infra_error"
+            ) or (
+                not report.short_circuited
+                and not report.signature_gated
+                and (tests_res is None or gate.total_count == 0)
+            )
+            is_ac = (
+                not is_infra_fail
+                and not report.short_circuited
+                and not report.signature_gated
+                and tests_res is not None
+                and tests_res.status == "ok"
+                and expected_test_count > 0
+                and gate.total_passed == expected_test_count
+            )
+            effective_passed_ai_gate = is_ac
+            db.add(
+                _build_review_report_orm(
+                    submission_id=sub.id,
+                    model_name="sandbox-judge",
+                    report=report,
+                    tool_evidence=tool_evidence,
+                    passed_ai_gate=is_ac,
+                    authoritative_pass_rate=authoritative_pass_rate,
+                    pub_passed=pub_passed,
+                    pub_total=pub_total,
+                    hid_passed=hid_passed,
+                    hid_total=hid_total,
+                    created_at=now_utc,
+                )
+            )
+            if is_ac:
+                # 若此前已有 AC 或旧待审记录，先将旧记录置为 superseded 并 flush 以释放唯一索引槽位
+                old_active = [
+                    s
+                    for s in group_subs
+                    if s.id != sub.id
+                    and s.status
+                    in (SubmissionStatus.CORRECT.value, SubmissionStatus.PENDING_TEACHER.value)
+                ]
+                for old_s in old_active:
+                    old_s.status = SubmissionStatus.SUPERSEDED.value
+                    old_s.updated_at = now_utc
+                    superseded_submission_id = old_s.id
+                if old_active:
+                    await db.flush()
+                final_status = SubmissionStatus.CORRECT
+            elif is_infra_fail:
+                final_status = SubmissionStatus.FAILED
+            else:
+                final_status = SubmissionStatus.AI_REJECTED
+
+            sub.status = final_status.value
+            sub.updated_at = now_utc
+            await db.commit()
         else:
             correct_exists = next(
                 (s.id for s in group_subs if s.status == SubmissionStatus.CORRECT.value),
@@ -1029,6 +1475,13 @@ async def finalize_submission_review_tx2(
 
     if stale_status_preserved:
         done_msg = "本次提交在评审完成前已超时中止或状态已变更，保持原状态不变且未覆盖后续提交"
+    elif prepared.is_public_training:
+        if effective_passed_ai_gate:
+            done_msg = "AC · 全部公开与隐藏样例通过！公开日常训练直接判定通过（免教师核验）"
+        elif final_status == SubmissionStatus.FAILED:
+            done_msg = "沙箱评测环境暂时异常，本次未判定，请稍后重试"
+        else:
+            done_msg = "WA · 存在未通过的测试用例或语法/运行错误，请排查后重新评测"
     elif effective_passed_ai_gate:
         if prepared.is_set_item:
             done_msg = (
@@ -1179,6 +1632,14 @@ async def stream_submission_review_events(
 
     async def _run_pipeline_bg() -> PipelineExecutionOutput:
         try:
+            if prepared.is_public_training:
+                sb_cfg = getattr(pipeline, "sandbox_config", None) or settings.to_sandbox_config()
+                return await _execute_public_training_judge(
+                    prepared.review_context,
+                    emit=_on_stage_event,
+                    sandbox_config=sb_cfg,
+                    t0=t0,
+                )
             if cached_output is not None:
                 return await _emit_cached_pipeline_events(cached_output, _on_stage_event, t0)
             return await pipeline.execute(prepared.review_context, emit=_on_stage_event)

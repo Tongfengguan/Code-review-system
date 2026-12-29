@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import type {
   CodeAnnotation,
   DryRunResponse,
@@ -19,7 +20,7 @@ import SandboxCaseCard from "@/components/review/SandboxCaseCard.vue";
 import { formatShortDateTime, getStudentStatusBadge } from "@/utils/format";
 import { renderSafeMarkdown } from "@/utils/markdown";
 
-defineProps<{
+const props = defineProps<{
   loadingReport: boolean;
   assignment: StudentAssignmentDetailResponse | null;
   historyList: SubmissionHistoryItemResponse[];
@@ -57,6 +58,100 @@ const emit = defineEmits<{
   (e: "inspect-history", item: SubmissionHistoryItemResponse): void;
   (e: "open-diff"): void;
 }>();
+
+const isPublicTraining = computed<boolean>(() => Boolean(props.assignment?.is_public_training));
+
+const visiblePipelineSteps = computed<PipelineStepUI[]>(() => {
+  if (!isPublicTraining.value) return props.pipelineSteps;
+  return props.pipelineSteps
+    .filter((s) => s.key === "pre_check" || s.key === "sandbox_test")
+    .map((s) => ({
+      ...s,
+      label: s.key === "pre_check" ? "1. 静态检查" : "2. 全量样例判定 (AC/WA)",
+    }));
+});
+
+interface GateCheckItem {
+  key: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+const aiGateChecklist = computed<GateCheckItem[]>(() => {
+  if (
+    isPublicTraining.value ||
+    props.feedbackMode !== "review" ||
+    !props.activeReportStatus ||
+    props.activeReportStatus === "ai_reviewing" ||
+    !props.assignment
+  ) {
+    return [];
+  }
+  const staticOk = !props.activeShortCircuited && !props.activeSignatureGated;
+  const pubSum = props.displayedPublicSummary;
+  const pubOk = pubSum ? pubSum.total > 0 && pubSum.passed === pubSum.total : staticOk;
+  const hidMeta = props.hiddenStatusMeta;
+  const hidOk = !hidMeta || hidMeta.badgeClass === "b-green";
+  const threshold = props.assignment.ai_pass_threshold;
+  const scoreVal = props.activeAiScore;
+  const scoreOk = scoreVal !== null && scoreVal >= threshold && !props.activeIsDegraded;
+
+  const list: GateCheckItem[] = [
+    {
+      key: "static",
+      label: "静态与签名",
+      ok: staticOk,
+      detail: staticOk ? "通过" : "存在语法或签名错误",
+    },
+    {
+      key: "public",
+      label: "公开用例",
+      ok: pubOk,
+      detail: pubSum ? `${pubSum.passed}/${pubSum.total} 通过` : "未执行",
+    },
+  ];
+  if (hidMeta) {
+    list.push({
+      key: "hidden",
+      label: "隐藏边界",
+      ok: hidOk,
+      detail: hidOk ? "全部通过" : "存在未通过用例",
+    });
+  }
+  list.push({
+    key: "score",
+    label: "AI 建议分",
+    ok: scoreOk,
+    detail:
+      props.activeIsDegraded
+        ? "模型降级未评分"
+        : scoreVal != null
+          ? `${scoreVal} / 门槛 ${threshold}`
+          : "—",
+  });
+  return list;
+});
+
+const aiRejectHeadline = computed<string>(() => {
+  if (props.activeShortCircuited) return "语法/编译静态检查未通过（0 Token 秒退）";
+  if (props.activeSignatureGated) return "入口函数签名不符（0 Token 秒退）";
+  const pubSum = props.displayedPublicSummary;
+  const pubFailed = Boolean(pubSum && pubSum.passed < pubSum.total);
+  const hidFailed = Boolean(props.hiddenStatusMeta && props.hiddenStatusMeta.badgeClass !== "b-green");
+  const scoreReached =
+    props.assignment &&
+    props.activeAiScore != null &&
+    props.activeAiScore >= props.assignment.ai_pass_threshold;
+
+  if ((pubFailed || hidFailed) && scoreReached) {
+    return "沙箱测试用例未全部通过（分值已达线但须全量用例通过）";
+  }
+  if (pubFailed || hidFailed) {
+    return "测试用例未全量通过且 AI 建议分未达标，请排查后重交";
+  }
+  return "AI 建议分未达初审门槛，请结合启发引导优化代码后重交";
+});
 </script>
 
 <template>
@@ -64,7 +159,9 @@ const emit = defineEmits<{
     <!-- 1. 4 步轻量流水线进度条 -->
     <div class="pipeline-box">
       <div class="pipe-header">
-        <span class="pipe-title">4 步确定性评审流水线</span>
+        <span class="pipe-title">
+          {{ isPublicTraining ? "公开日常训练 · 沙箱判题 (AC / WA)" : "4 步确定性评审流水线" }}
+        </span>
         <div class="pipe-header-r">
           <div class="pipe-badges">
             <span
@@ -117,8 +214,13 @@ const emit = defineEmits<{
         </div>
       </div>
 
-      <div class="pipe-steps-grid">
-        <div v-for="st in pipelineSteps" :key="st.key" class="pstep" :class="`ps-${st.state}`">
+      <div class="pipe-steps-grid" :class="{ 'two-steps': isPublicTraining }">
+        <div
+          v-for="st in visiblePipelineSteps"
+          :key="st.key"
+          class="pstep"
+          :class="`ps-${st.state}`"
+        >
           <span class="ps-dot">
             <AppIcon v-if="st.state === 'done'" name="check" :size="11" :stroke-width="2.5" />
             <AppIcon v-else-if="st.state === 'active'" name="ellipsis" :size="11" />
@@ -189,8 +291,48 @@ const emit = defineEmits<{
         </div>
       </div>
 
-      <!-- 2. 人机协同正式评审状态横幅 -->
+      <!-- 2. 正式评审 / 公开训练判题状态横幅 -->
       <template v-if="feedbackMode === 'review' && activeReportStatus">
+        <template v-if="isPublicTraining">
+          <div
+            class="verdict-banner"
+            :class="{
+              'v-blue': activeReportStatus === 'ai_reviewing',
+              'v-green': activeReportStatus === 'correct',
+              'v-red': activeReportStatus !== 'ai_reviewing' && activeReportStatus !== 'correct',
+            }"
+          >
+            <div>
+              <div class="verdict-title">
+                <template v-if="activeReportStatus === 'ai_reviewing'">
+                  正在加固沙箱中运行全部样例...
+                </template>
+                <template v-else-if="activeReportStatus === 'correct'">
+                  AC · 全部公开与隐藏样例通过！
+                </template>
+                <template v-else-if="activeReportStatus === 'failed'">
+                  沙箱环境异常，本次未完成判题
+                </template>
+                <template v-else>
+                  WA · 未通过全部测试用例
+                </template>
+              </div>
+              <div class="verdict-sub">
+                <span v-if="activeVersionNo != null">提交 v{{ activeVersionNo }} · </span>
+                <span>公开日常训练 · 不设分数 · 免教师核验</span>
+                <span v-if="activeLatencyMs != null">
+                  · 耗时 {{ (activeLatencyMs / 1000).toFixed(1) }}s
+                </span>
+              </div>
+            </div>
+            <div v-if="activeReportStatus !== 'ai_reviewing'" class="verdict-score">
+              <div class="num">{{ activeReportStatus === "correct" ? "AC" : "WA" }}</div>
+              <div class="lbl">{{ activeReportStatus === "correct" ? "已通过" : "未通过" }}</div>
+            </div>
+          </div>
+        </template>
+
+        <template v-else>
         <div
           v-if="activeReportStatus === 'returned' && activeTeacherReview"
           class="teacher-review-card returned"
@@ -244,14 +386,14 @@ const emit = defineEmits<{
               <template v-if="activeReportStatus === 'ai_reviewing'">
                 AI 初审正在执行...
               </template>
+              <template v-else-if="activeReportStatus === 'ai_rejected'">
+                {{ aiRejectHeadline }}
+              </template>
               <template v-else-if="activeShortCircuited">
                 语法/编译静态检查未通过（0 Token 秒退）
               </template>
               <template v-else-if="activeSignatureGated">
                 入口函数签名不符（0 Token 秒退）
-              </template>
-              <template v-else-if="activeReportStatus === 'ai_rejected'">
-                AI 初审未达门槛，请按引导修改后重交
               </template>
               <template v-else-if="activeReportStatus === 'ai_passed'">
                 AI 初审已达标！套题内全部题目达标后可返回套题页整组提交
@@ -294,6 +436,19 @@ const emit = defineEmits<{
           </div>
         </div>
 
+        <div v-if="aiGateChecklist.length > 0" class="gate-checklist">
+          <div
+            v-for="item in aiGateChecklist"
+            :key="item.key"
+            class="gate-chip"
+            :class="item.ok ? 'g-ok' : 'g-fail'"
+          >
+            <AppIcon :name="item.ok ? 'check' : 'x'" :size="11" :stroke-width="2.6" />
+            <span class="g-lbl">{{ item.label }}：</span>
+            <span class="g-det">{{ item.detail }}</span>
+          </div>
+        </div>
+
         <div v-if="activeRubricScores.length > 0" class="rubric-score-grid">
           <div
             v-for="rs in activeRubricScores"
@@ -308,6 +463,7 @@ const emit = defineEmits<{
             </div>
           </div>
         </div>
+        </template>
       </template>
 
       <div
@@ -426,7 +582,18 @@ const emit = defineEmits<{
                   <span v-if="idx === 0" class="latest-dot">最新</span>
                 </td>
                 <td>
-                  <span class="ec-badge" :class="getStudentStatusBadge(h.status).badgeClass">
+                  <span
+                    v-if="isPublicTraining"
+                    class="ec-badge"
+                    :class="h.status === 'correct' ? 'b-green' : 'b-red'"
+                  >
+                    {{ h.status === "correct" ? "AC" : "WA" }}
+                  </span>
+                  <span
+                    v-else
+                    class="ec-badge"
+                    :class="getStudentStatusBadge(h.status).badgeClass"
+                  >
                     <AppIcon
                       v-if="!h.short_circuited && !h.signature_gated"
                       :name="getStudentStatusBadge(h.status).icon"
@@ -443,11 +610,16 @@ const emit = defineEmits<{
                   </span>
                 </td>
                 <td class="num-cell">
-                  <strong v-if="h.status === 'correct' && h.final_score != null">
-                    {{ h.final_score }} 分
-                  </strong>
-                  <span v-else-if="h.ai_score != null">{{ h.ai_score }} 分</span>
-                  <span v-else>—</span>
+                  <template v-if="isPublicTraining">
+                    <span class="muted">—</span>
+                  </template>
+                  <template v-else>
+                    <strong v-if="h.status === 'correct' && h.final_score != null">
+                      {{ h.final_score }} 分
+                    </strong>
+                    <span v-else-if="h.ai_score != null">{{ h.ai_score }} 分</span>
+                    <span v-else>—</span>
+                  </template>
                 </td>
                 <td class="muted-time">{{ formatShortDateTime(h.created_at) }}</td>
                 <td style="text-align: right">
@@ -929,5 +1101,47 @@ const emit = defineEmits<{
 .link-primary {
   color: var(--primary);
   font-weight: 600;
+}
+.pipe-steps-grid.two-steps {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.gate-checklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.gate-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3.5px 8px;
+  border-radius: 7px;
+  font-size: 11.6px;
+  border: 1px solid var(--border);
+  line-height: 1.35;
+}
+
+.gate-chip.g-ok {
+  background: var(--green-soft);
+  border-color: var(--green-border);
+  color: var(--green-text);
+}
+
+.gate-chip.g-fail {
+  background: var(--red-soft);
+  border-color: var(--red-border);
+  color: var(--red-text);
+}
+
+.g-lbl {
+  font-weight: 600;
+}
+
+.g-det {
+  font-family: var(--mono);
+  font-size: 11.2px;
 }
 </style>

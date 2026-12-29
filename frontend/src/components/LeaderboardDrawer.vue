@@ -80,19 +80,27 @@ watch(
             </div>
           </div>
           <div class="mr-score">
-            <span class="num">{{ board.my_final_score ?? "—" }}</span>
-            <span class="unit">核定分</span>
+            <span class="num">
+              {{ board.is_public_training ? "AC" : (board.my_final_score ?? "—") }}
+            </span>
+            <span class="unit">{{ board.is_public_training ? "全部通过" : "核定分" }}</span>
           </div>
         </div>
 
         <div v-else class="my-rank-banner unranked">
           <div class="mr-title">
-            {{ board.my_status_hint || "暂未通过教师终审，暂未上榜" }}
+            {{
+              board.my_status_hint ||
+              (board.is_public_training ? "暂未 AC，全部样例通过后自动上榜" : "暂未通过教师终审，暂未上榜")
+            }}
           </div>
           <div class="mr-sub">
-            全班当前已通过 <strong>{{ board.passed_count }}</strong> / 参与
-            <strong>{{ board.participant_count }}</strong> 人（仅教师核定通过标
-            <code>correct</code> 的同学计入榜单）
+            当前已通过 <strong>{{ board.passed_count }}</strong> / 参与
+            <strong>{{ board.participant_count }}</strong> 人（{{
+              board.is_public_training
+                ? "公开日常训练通过全部样例（AC）即自动上榜，按提交次数与 AC 时间排序"
+                : "仅教师终审核定通过的同学计入榜单"
+            }}）
           </div>
         </div>
 
@@ -104,7 +112,11 @@ watch(
         </div>
 
         <div v-if="board.top_entries.length === 0" class="lb-empty">
-          暂无同学通过教师终审，快去提交拿首榜吧！
+          {{
+            board.is_public_training
+              ? "暂无同学 AC 通过，快去拿下本题首杀吧！"
+              : "暂无同学通过教师终审，快去提交拿首榜吧！"
+          }}
         </div>
 
         <div v-else class="ec-table-card lb-table-card">
@@ -114,9 +126,9 @@ watch(
                 <th style="width: 62px">名次</th>
                 <th>同学</th>
                 <th>学号</th>
-                <th style="width: 84px">核定分</th>
+                <th style="width: 84px">{{ board.is_public_training ? "结果" : "核定分" }}</th>
                 <th style="width: 72px">提交</th>
-                <th style="width: 108px">过审时间</th>
+                <th style="width: 108px">{{ board.is_public_training ? "AC 时间" : "过审时间" }}</th>
               </tr>
             </thead>
             <tbody>
@@ -147,7 +159,8 @@ watch(
                   <code>{{ row.masked_student_no || "—" }}</code>
                 </td>
                 <td>
-                  <strong class="score-cell">{{ row.final_score }} 分</strong>
+                  <span v-if="board.is_public_training" class="ec-badge b-green">AC</span>
+                  <strong v-else class="score-cell">{{ row.final_score }} 分</strong>
                 </td>
                 <td class="muted-cell">{{ row.submit_attempts }} 次</td>
                 <td class="muted-cell">{{ formatShortDateTime(row.reviewed_at) }}</td>

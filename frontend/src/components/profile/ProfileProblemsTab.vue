@@ -128,13 +128,30 @@ const emit = defineEmits<{
               </td>
               <td class="ec-mono muted-cell">#{{ String(idx + 1).padStart(2, "0") }}</td>
               <td class="col-title-td">
-                <button
-                  type="button"
-                  class="table-link"
-                  @click="emit('go-workbench', item.id)"
-                >
-                  {{ item.title }}
-                </button>
+                <div class="title-with-src">
+                  <button
+                    type="button"
+                    class="table-link"
+                    @click="emit('go-workbench', item.id)"
+                  >
+                    {{ item.title }}
+                  </button>
+                  <span
+                    class="ec-badge src-mini"
+                    :class="item.source_type === 'set' ? 'b-blue' : 'b-gray'"
+                    :title="item.set_title || undefined"
+                  >
+                    {{
+                      item.source_type === "set"
+                        ? item.set_title
+                          ? `套题 · ${item.set_title}`
+                          : "班级套题"
+                        : item.is_public_training
+                          ? "公开日常训练"
+                          : "公开题库"
+                    }}
+                  </span>
+                </div>
               </td>
               <td>
                 <span class="ec-badge b-gray ec-mono">
@@ -143,6 +160,26 @@ const emit = defineEmits<{
               </td>
               <td>
                 <span
+                  v-if="item.is_public_training"
+                  class="ec-badge"
+                  :class="
+                    item.my_latest_status === 'correct'
+                      ? 'b-green'
+                      : item.my_latest_status === 'unsubmitted'
+                        ? 'b-gray'
+                        : 'b-red'
+                  "
+                >
+                  {{
+                    item.my_latest_status === "correct"
+                      ? "AC"
+                      : item.my_latest_status === "unsubmitted"
+                        ? "未作答"
+                        : "WA"
+                  }}
+                </span>
+                <span
+                  v-else
                   class="ec-badge"
                   :class="getStudentStatusBadge(item.my_latest_status).badgeClass"
                 >
@@ -154,7 +191,8 @@ const emit = defineEmits<{
                 </span>
               </td>
               <td class="ec-mono">
-                <strong v-if="item.my_final_score != null" class="teal-num">
+                <span v-if="item.is_public_training" class="muted-cell">不计分</span>
+                <strong v-else-if="item.my_final_score != null" class="teal-num">
                   {{ item.my_final_score }} 分
                 </strong>
                 <span v-else-if="item.my_latest_ai_score != null">
@@ -362,5 +400,19 @@ const emit = defineEmits<{
 
 .table-link:hover {
   text-decoration: underline;
+}
+.title-with-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.src-mini {
+  font-size: 10.8px;
+  padding: 1px 6px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

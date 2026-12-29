@@ -21,6 +21,8 @@ from app.core.security import (
 )
 from app.models.user import User
 from app.schemas.auth import (
+    ChangePasswordRequest,
+    ChangePasswordResponse,
     LoginRequest,
     StudentBatchImportRequest,
     StudentBatchImportResponse,
@@ -240,3 +242,31 @@ async def batch_import_students(
         skipped_student_nos=skipped_student_nos,
         invalid_items=invalid_items,
     )
+
+
+async def change_current_user_password(
+    db: AsyncSession,
+    current_user: User,
+    req: ChangePasswordRequest,
+) -> ChangePasswordResponse:
+    """校验当前登录用户的旧密码并安全更新密码哈希。"""
+    db_user = await db.get(User, current_user.id)
+    if db_user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="当前用户不存在")
+
+    old_ok = await asyncio.to_thread(verify_password, req.old_password, db_user.password_hash)
+    if not old_ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="当前密码不正确，请核对后重试",
+        )
+    if req.new_password == req.old_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="新密码不能与当前密码相同",
+        )
+
+    db_user.password_hash = await asyncio.to_thread(hash_password, req.new_password)
+    db_user.updated_at = datetime.now(UTC)
+    await db.commit()
+    return ChangePasswordResponse(message="登录密码修改成功，下次登录请使用新密码")

@@ -115,6 +115,19 @@ class TeacherSetItemDetailDTO(BaseModel):
     hidden_case_count: int = 0
 
 
+class TeacherSetItemPassRateDTO(BaseModel):
+    """套题内单个题目的通过率统计摘要（用于展示通过率最高/最低题目）。"""
+
+    assignment_id: UUID
+    title: str
+    sort_order: int = 0
+    weight_percent: float = 0.0
+    passed_count: int = Field(default=0, ge=0)
+    attempted_count: int = Field(default=0, ge=0)
+    total_students: int = Field(default=0, ge=0)
+    pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
 class TeacherSetListItemResponse(BaseModel):
     """GET /api/v1/teacher/sets 教师套题列表项。"""
 
@@ -130,6 +143,8 @@ class TeacherSetListItemResponse(BaseModel):
     submitted_count: int = 0
     pending_teacher_count: int = 0
     correct_count: int = 0
+    highest_pass_rate_item: TeacherSetItemPassRateDTO | None = None
+    lowest_pass_rate_item: TeacherSetItemPassRateDTO | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -252,6 +267,9 @@ class TeacherSetStatsItemHeaderDTO(BaseModel):
     weight_percent: float
     ai_pass_threshold: float
     max_score: float
+    passed_count: int = Field(default=0, ge=0)
+    attempted_count: int = Field(default=0, ge=0)
+    pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class TeacherSetStudentItemScoreDTO(BaseModel):
@@ -261,6 +279,34 @@ class TeacherSetStudentItemScoreDTO(BaseModel):
     final_score: float | None = None
     weighted_score: float = 0.0
     latest_status: StudentAssignmentViewStatus = StudentAssignmentViewStatus.UNSUBMITTED
+    latest_submission_id: UUID | None = None
+    best_submission_id: UUID | None = None
+
+
+class TeacherSetTopFailedCaseDTO(BaseModel):
+    """套题学情跨题高频失败测试用例统计项。"""
+
+    assignment_id: UUID
+    assignment_title: str
+    case_id: str
+    name: str | None = None
+    is_public: bool = True
+    fail_count: int = Field(default=0, ge=0)
+    evaluated_count: int = Field(default=0, ge=0)
+    fail_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class TeacherSetRubricWeaknessDTO(BaseModel):
+    """套题学情 AI Rubric 维度平均得分率薄弱项统计。"""
+
+    assignment_id: UUID
+    assignment_title: str
+    item_id: str
+    title: str
+    avg_score: float = Field(default=0.0, ge=0.0)
+    max_score: float = Field(default=0.0, ge=0.0)
+    avg_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    sample_count: int = Field(default=0, ge=0)
 
 
 class TeacherSetStudentRowDTO(BaseModel):
@@ -297,6 +343,10 @@ class TeacherSetStatsResponse(BaseModel):
     in_progress_count: int = 0
     avg_ai_weighted_score: float | None = None
     avg_final_weighted_score: float | None = None
+    highest_pass_rate_item: TeacherSetItemPassRateDTO | None = None
+    lowest_pass_rate_item: TeacherSetItemPassRateDTO | None = None
+    top_failed_cases: list[TeacherSetTopFailedCaseDTO] = Field(default_factory=list)
+    rubric_weaknesses: list[TeacherSetRubricWeaknessDTO] = Field(default_factory=list)
     students: list[TeacherSetStudentRowDTO] = Field(default_factory=list)
 
 

@@ -61,6 +61,7 @@ class AssignmentListItemResponse(BaseModel):
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
     deadline: datetime | None = None
     is_published: bool = True
+    is_public_training: bool = False
     passed_count: int = Field(default=0, ge=0)
     participant_count: int = Field(default=0, ge=0)
     pending_teacher_count: int = Field(default=0, ge=0)
@@ -115,6 +116,7 @@ class StudentAssignmentDetailResponse(BaseModel):
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
     deadline: datetime | None = None
     is_published: bool = True
+    is_public_training: bool = False
     is_deadline_passed: bool = False
     has_reference_solution: bool = False
     reference_solution: str | None = None
@@ -149,6 +151,7 @@ class TeacherAssignmentDetailResponse(BaseModel):
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
     deadline: datetime | None = None
     is_published: bool = True
+    is_public_training: bool = False
     passed_count: int = Field(default=0, ge=0)
     participant_count: int = Field(default=0, ge=0)
     pending_teacher_count: int = Field(default=0, ge=0)

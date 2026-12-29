@@ -24,6 +24,7 @@ class LeaderboardResponse(BaseModel):
     """GET /api/v1/assignments/{id}/leaderboard 排行榜完整响应体。"""
 
     assignment_id: UUID
+    is_public_training: bool = False
     passed_count: int = Field(default=0, ge=0)
     participant_count: int = Field(default=0, ge=0)
     my_rank: int | None = Field(default=None, ge=1)

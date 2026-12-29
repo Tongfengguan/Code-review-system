@@ -31,6 +31,8 @@ from app.schemas.enums import UserRole
 from app.schemas.submissions import (
     DryRunRequest,
     DryRunResponse,
+    StudentCustomRunRequest,
+    StudentCustomRunResponse,
     SubmissionStreamRequest,
 )
 from app.services import review_service
@@ -39,6 +41,7 @@ from app.services.review_service import (
     get_db_session_factory,
     get_review_concurrency_semaphore,
     get_review_pipeline,
+    run_assignment_custom_run,
     run_assignment_dry_run,
     stream_submission_review_events,
 )
@@ -84,6 +87,22 @@ async def dry_run_assignment_public_cases(
 ) -> DryRunResponse:
     """接口 9：学生端 0 LLM 一键试运行公开测试用例（不创建 submissions 记录）。"""
     return await run_assignment_dry_run(
+        db=db,
+        assignment_id=assignment_id,
+        req=payload,
+        student=current_student,
+    )
+
+
+@router.post("/{assignment_id}/custom-run", response_model=StudentCustomRunResponse)
+async def custom_run_assignment_input(
+    assignment_id: UUID,
+    payload: StudentCustomRunRequest,
+    current_student: Annotated[User, Depends(get_current_student)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> StudentCustomRunResponse:
+    """学生端 0 LLM 自定义输入沙箱自测（不写库，不触碰任何隐藏用例）。"""
+    return await run_assignment_custom_run(
         db=db,
         assignment_id=assignment_id,
         req=payload,

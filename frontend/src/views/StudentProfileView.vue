@@ -159,8 +159,15 @@ function resetSubmissionFilters(): void {
   void fetchProfileSubmissions();
 }
 
-function goWorkbench(assignmentId: string): void {
-  void router.push(`/workbench/${encodeURIComponent(assignmentId)}`);
+function goWorkbench(assignmentId: string, submissionId?: string): void {
+  const query: Record<string, string> = { from: "profile" };
+  if (submissionId) {
+    query.submission_id = submissionId;
+  }
+  void router.push({
+    path: `/workbench/${encodeURIComponent(assignmentId)}`,
+    query,
+  });
 }
 
 function viewProblemSubmissions(title: string): void {

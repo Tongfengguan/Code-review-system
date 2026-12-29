@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db_session
 from app.core.security import get_current_teacher
 from app.models.user import User
+from app.schemas.assignments import TeacherAssignmentDetailResponse
 from app.schemas.bank import (
     BankProblemDetailResponse,
     BankProblemListItemResponse,
@@ -18,10 +19,12 @@ from app.schemas.bank import (
 )
 from app.schemas.enums import AssignmentLanguage, BankProblemStatus
 from app.services.bank_service import (
+    clone_bank_problem,
     create_bank_problem,
     delete_bank_problem,
     get_bank_problem_detail,
     list_bank_problems,
+    publish_bank_problem_to_public,
     update_bank_problem,
 )
 
@@ -101,3 +104,35 @@ async def delete_problem_from_bank(
     """删除私有题库题目（不影响已通过快照发布到套题的副本）。"""
     await delete_bank_problem(db=db, problem_id=problem_id, teacher=current_teacher)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{problem_id}/clone",
+    response_model=BankProblemDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def clone_problem_in_bank(
+    problem_id: UUID,
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> BankProblemDetailResponse:
+    """将私有题库题目复制为一份新的编辑中草稿。"""
+    return await clone_bank_problem(db=db, problem_id=problem_id, teacher=current_teacher)
+
+
+@router.post(
+    "/{problem_id}/publish-public",
+    response_model=TeacherAssignmentDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def publish_problem_from_bank_to_public(
+    problem_id: UUID,
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> TeacherAssignmentDetailResponse:
+    """将私有题库已完成题目发布一份独立快照至公开练习题库。"""
+    return await publish_bank_problem_to_public(
+        db=db,
+        problem_id=problem_id,
+        teacher=current_teacher,
+    )

@@ -7,26 +7,32 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.assignment import Assignment
+from app.models.course_class import ClassStudent, CourseClass
 from app.models.submission import Submission
 from app.models.teacher_review import TeacherReview
 from app.models.user import User
 from app.schemas.enums import (
     AssignmentLanguage,
+    AssignmentScope,
     StudentAssignmentViewStatus,
     SubmissionStatus,
     TeacherDecision,
     UserRole,
 )
+from app.schemas.sets import SetClassBriefDTO
 from app.schemas.teacher import (
     StatusDistributionDTO,
     StudentAssignmentStatRowDTO,
     TeacherAssignmentStatsResponse,
+    TeacherBatchApproveRequest,
+    TeacherBatchApproveResponse,
+    TeacherBatchApproveSkippedItem,
     TeacherQueueItemDTO,
     TeacherReviewDecisionRequest,
     TeacherReviewDecisionResponse,
@@ -35,6 +41,7 @@ from app.schemas.teacher import (
 )
 from app.services._common import (
     get_teacher_owned_assignment,
+    is_public_training_assignment,
     lock_submission_group,
 )
 
@@ -43,10 +50,11 @@ async def get_teacher_assignment_stats(
     db: AsyncSession,
     assignment_id: UUID,
     teacher: User,
+    class_id: UUID | None = None,
     status_filter: StudentAssignmentViewStatus | None = None,
     keyword: str | None = None,
 ) -> TeacherAssignmentStatsResponse:
-    """基于现有 5 表聚合单题学情统计、状态分布、失败用例 Top 3 与学生明细（校验作业归属）。"""
+    """基于现有表聚合单题学情统计、状态分布、失败用例 Top 3 与学生明细（支持按教学班级筛选）。"""
     asg = await get_teacher_owned_assignment(
         db,
         assignment_id,
@@ -54,12 +62,51 @@ async def get_teacher_assignment_stats(
         forbidden_detail="权限不足：无权查看其他教师作业的学情统计",
     )
 
+    teacher_classes = list(
+        (
+            await db.execute(
+                select(CourseClass)
+                .where(CourseClass.teacher_id == teacher.id)
+                .order_by(CourseClass.name.asc(), CourseClass.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    class_student_ids: list[UUID] | None = None
+    if class_id is not None:
+        owned_cls = next((c for c in teacher_classes if c.id == class_id), None)
+        if owned_cls is None:
+            exists_cls = await db.get(CourseClass, class_id)
+            if exists_cls is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标班级不存在")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：无权按其他教师的班级筛选学情",
+            )
+        class_student_ids = list(
+            (
+                await db.execute(
+                    select(ClassStudent.student_id).where(ClassStudent.class_id == class_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
     stu_stmt = (
         select(User)
         .where(User.role == UserRole.STUDENT.value)
         .order_by(User.student_no.asc().nulls_last(), User.username.asc())
     )
-    all_students = (await db.execute(stu_stmt)).scalars().all()
+    if class_student_ids is not None:
+        if not class_student_ids:
+            all_students = []
+        else:
+            stu_stmt = stu_stmt.where(User.id.in_(class_student_ids))
+            all_students = (await db.execute(stu_stmt)).scalars().all()
+    else:
+        all_students = (await db.execute(stu_stmt)).scalars().all()
 
     sub_stmt = (
         select(Submission)
@@ -70,7 +117,14 @@ async def get_teacher_assignment_stats(
         .where(Submission.assignment_id == assignment_id)
         .order_by(Submission.version_no.asc())
     )
-    all_subs = (await db.execute(sub_stmt)).scalars().all()
+    if class_student_ids is not None:
+        if not class_student_ids:
+            all_subs = []
+        else:
+            sub_stmt = sub_stmt.where(Submission.student_id.in_(class_student_ids))
+            all_subs = (await db.execute(sub_stmt)).scalars().all()
+    else:
+        all_subs = (await db.execute(sub_stmt)).scalars().all()
 
     subs_by_student: dict[UUID, list[Submission]] = {}
     for sub in all_subs:
@@ -276,7 +330,13 @@ async def get_teacher_assignment_stats(
         assignment_id=asg.id,
         title=asg.title,
         language=AssignmentLanguage(asg.language),
+        is_public_training=is_public_training_assignment(asg),
         ai_pass_threshold=float(asg.ai_pass_threshold),
+        classes=[
+            SetClassBriefDTO(id=c.id, name=c.name, class_code=c.class_code)
+            for c in teacher_classes
+        ],
+        selected_class_id=class_id,
         total_students=total_students,
         submitted_students=submitted_students,
         submission_rate=submission_rate,
@@ -296,11 +356,12 @@ async def get_teacher_review_queue(
     db: AsyncSession,
     teacher: User,
     assignment_id: UUID | None = None,
+    class_id: UUID | None = None,
     status_param: str | None = SubmissionStatus.PENDING_TEACHER.value,
     page: int = 1,
     page_size: int = 20,
 ) -> TeacherReviewQueueResponse:
-    """分页拉取当前教师归属作业的核验队列（默认 pending_teacher 并排除 superseded）。"""
+    """分页拉取当前教师归属作业的核验队列（支持按题目与班级筛选，默认排除 superseded）。"""
     if assignment_id is not None:
         asg = (
             await db.execute(select(Assignment).where(Assignment.id == assignment_id))
@@ -313,9 +374,35 @@ async def get_teacher_review_queue(
                 detail="权限不足：无权查看其他教师作业的待审队列",
             )
 
-    filters = [Assignment.teacher_id == teacher.id]
+    class_student_filter = None
+    if class_id is not None:
+        cls = await db.get(CourseClass, class_id)
+        if cls is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标班级不存在")
+        if cls.teacher_id != teacher.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：无权按其他教师的班级筛选核验队列",
+            )
+        class_student_filter = Submission.student_id.in_(
+            select(ClassStudent.student_id).where(ClassStudent.class_id == class_id)
+        )
+
+    # 公开日常训练题（scope='public'/'standalone' 且无截止时间）仅判 AC/WA，不进入教师人工核验队列
+    exclude_public_training = not_(
+        and_(
+            Assignment.scope.in_(
+                [AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value]
+            ),
+            Assignment.deadline.is_(None),
+        )
+    )
+
+    filters = [Assignment.teacher_id == teacher.id, exclude_public_training]
     if assignment_id is not None:
         filters.append(Submission.assignment_id == assignment_id)
+    if class_student_filter is not None:
+        filters.append(class_student_filter)
 
     clean_status = (status_param or "").strip()
     if not clean_status or clean_status == "all":
@@ -345,10 +432,13 @@ async def get_teacher_review_queue(
 
     pending_filters = [
         Assignment.teacher_id == teacher.id,
+        exclude_public_training,
         Submission.status == SubmissionStatus.PENDING_TEACHER.value,
     ]
     if assignment_id is not None:
         pending_filters.append(Submission.assignment_id == assignment_id)
+    if class_student_filter is not None:
+        pending_filters.append(class_student_filter)
     pending_total_stmt = (
         select(func.count(Submission.id))
         .join(Assignment, Submission.assignment_id == Assignment.id)
@@ -548,4 +638,126 @@ async def submit_teacher_review_decision(
         ),
         teacher_comment=new_review.teacher_comment,
         reviewed_at=new_review.reviewed_at,
+    )
+
+
+async def batch_approve_teacher_reviews(
+    db: AsyncSession,
+    teacher: User,
+    req: TeacherBatchApproveRequest,
+) -> TeacherBatchApproveResponse:
+    """教师批量采纳 AI 建议分并将所选待终审提交核定为通过 (correct)。"""
+    seen_ids: list[UUID] = []
+    seen_set: set[UUID] = set()
+    for sid in req.submission_ids:
+        if sid not in seen_set:
+            seen_set.add(sid)
+            seen_ids.append(sid)
+
+    approved_ids: list[UUID] = []
+    skipped_items: list[TeacherBatchApproveSkippedItem] = []
+    clean_comment = req.teacher_comment.strip() or "AI 初审通过且代码规范良好，教师批量复核通过。"
+
+    for sub_id in seen_ids:
+        meta_row = (
+            await db.execute(
+                select(Submission.assignment_id, Submission.student_id).where(
+                    Submission.id == sub_id
+                )
+            )
+        ).first()
+        if meta_row is None:
+            skipped_items.append(
+                TeacherBatchApproveSkippedItem(submission_id=sub_id, reason="提交记录不存在")
+            )
+            continue
+
+        group_subs = await lock_submission_group(
+            db,
+            meta_row.assignment_id,
+            meta_row.student_id,
+            populate_existing=True,
+        )
+        sub = next((s for s in group_subs if s.id == sub_id), None)
+        if sub is None:
+            skipped_items.append(
+                TeacherBatchApproveSkippedItem(submission_id=sub_id, reason="提交记录不存在")
+            )
+            continue
+
+        asg = await db.get(Assignment, sub.assignment_id)
+        if asg is None or asg.teacher_id != teacher.id:
+            await db.rollback()
+            skipped_items.append(
+                TeacherBatchApproveSkippedItem(
+                    submission_id=sub_id,
+                    reason="无权终审其他教师作业的提交记录",
+                )
+            )
+            continue
+
+        if sub.status != SubmissionStatus.PENDING_TEACHER.value:
+            await db.rollback()
+            skipped_items.append(
+                TeacherBatchApproveSkippedItem(
+                    submission_id=sub_id,
+                    reason=f"当前状态为 {sub.status}，已非待终审状态",
+                )
+            )
+            continue
+
+        if any(s.status == SubmissionStatus.CORRECT.value and s.id != sub.id for s in group_subs):
+            await db.rollback()
+            skipped_items.append(
+                TeacherBatchApproveSkippedItem(
+                    submission_id=sub_id,
+                    reason="该生本题已存在通过归档记录",
+                )
+            )
+            continue
+
+        rep = (
+            await db.execute(
+                select(Submission)
+                .options(selectinload(Submission.review_report))
+                .where(Submission.id == sub.id)
+            )
+        ).scalar_one_or_none()
+        ai_score_raw = (
+            float(rep.review_report.ai_score)
+            if (rep is not None and rep.review_report is not None)
+            else float(asg.ai_pass_threshold)
+        )
+        final_score = round(min(float(asg.max_score), max(0.0, ai_score_raw)), 2)
+
+        now = datetime.now(UTC)
+        db.add(
+            TeacherReview(
+                submission_id=sub.id,
+                teacher_id=teacher.id,
+                decision=TeacherDecision.CORRECT.value,
+                final_score=final_score,
+                teacher_comment=clean_comment,
+                reviewed_at=now,
+            )
+        )
+        sub.status = SubmissionStatus.CORRECT.value
+        sub.updated_at = now
+        try:
+            await db.commit()
+            approved_ids.append(sub.id)
+        except IntegrityError:
+            await db.rollback()
+            skipped_items.append(
+                TeacherBatchApproveSkippedItem(
+                    submission_id=sub_id,
+                    reason="并发终审冲突，请刷新队列后重试",
+                )
+            )
+
+    return TeacherBatchApproveResponse(
+        approved_count=len(approved_ids),
+        skipped_count=len(skipped_items),
+        approved_ids=approved_ids,
+        skipped_items=skipped_items,
     )

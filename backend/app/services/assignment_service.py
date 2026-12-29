@@ -39,6 +39,7 @@ from app.services._common import (
 from app.services._common import (
     get_assignment_for_user_access,
     get_teacher_owned_assignment,
+    is_public_training_assignment,
 )
 from review_engine.redaction import normalize_newlines
 
@@ -179,10 +180,19 @@ async def list_assignments_for_user(
     items: list[AssignmentListItemResponse] = []
     for asg in assignments:
         passed_cnt, participant_cnt, pending_cnt = agg_map.get(asg.id, (0, 0, 0))
-        my_status, my_ai_score, my_final_score, _ = stu_map.get(
+        is_pub_train = is_public_training_assignment(asg)
+        my_status, my_ai_score, my_final_score, is_locked = stu_map.get(
             asg.id,
             (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
         )
+        if is_pub_train:
+            pending_cnt = 0
+            my_ai_score = None
+            my_final_score = None
+            if is_locked:
+                my_status = StudentAssignmentViewStatus.CORRECT
+            elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
+                my_status = StudentAssignmentViewStatus.AI_REJECTED
         items.append(
             AssignmentListItemResponse(
                 id=asg.id,
@@ -195,6 +205,7 @@ async def list_assignments_for_user(
                 policy_level=AssignmentPolicyLevel(asg.policy_level),
                 deadline=asg.deadline,
                 is_published=asg.is_published,
+                is_public_training=is_pub_train,
                 passed_count=passed_cnt,
                 participant_count=participant_cnt,
                 pending_teacher_count=pending_cnt,
@@ -230,6 +241,7 @@ def _build_teacher_assignment_detail(
         policy_level=AssignmentPolicyLevel(asg.policy_level),
         deadline=asg.deadline,
         is_published=asg.is_published,
+        is_public_training=is_public_training_assignment(asg),
         passed_count=passed_count,
         participant_count=participant_count,
         pending_teacher_count=pending_teacher_count,
@@ -411,6 +423,15 @@ async def get_assignment_detail_for_user(
     has_ref = bool(raw_ref)
     can_view_ref = has_ref and (is_deadline_passed or is_locked_correct)
 
+    is_pub_train = is_public_training_assignment(asg)
+    if is_pub_train:
+        my_ai_score = None
+        my_final_score = None
+        if is_locked_correct:
+            my_status = StudentAssignmentViewStatus.CORRECT
+        elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
+            my_status = StudentAssignmentViewStatus.AI_REJECTED
+
     return StudentAssignmentDetailResponse(
         id=asg.id,
         teacher_id=asg.teacher_id,
@@ -427,6 +448,7 @@ async def get_assignment_detail_for_user(
         policy_level=AssignmentPolicyLevel(asg.policy_level),
         deadline=effective_deadline,
         is_published=asg.is_published,
+        is_public_training=is_pub_train,
         is_deadline_passed=is_deadline_passed,
         has_reference_solution=has_ref,
         reference_solution=asg.reference_solution if can_view_ref else None,

@@ -339,7 +339,15 @@ onMounted(() => {
               :class="item.can_submit ? 'ec-btn-green' : 'ec-btn-primary'"
               @click.stop="openSetDetail(item.id)"
             >
-              {{ item.can_submit ? "去提交整组" : getSetStatusBadge(item.status).actionText }} →
+              {{
+                item.can_submit
+                  ? "去提交整组"
+                  : item.status === "in_progress" &&
+                      item.ai_passed_count === 0 &&
+                      item.current_ai_weighted_score === 0
+                    ? "开始作答"
+                    : getSetStatusBadge(item.status).actionText
+              }} →
             </button>
           </div>
         </article>
@@ -556,6 +564,7 @@ onMounted(() => {
 }
 
 .sc-metrics {
+  margin-top: auto;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;

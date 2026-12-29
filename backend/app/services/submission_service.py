@@ -32,6 +32,7 @@ from app.schemas.submissions import (
 from app.services._common import (
     compute_report_hidden_status,
     get_published_assignment,
+    is_public_training_assignment,
 )
 from review_engine.redaction import (
     collect_hidden_case_tokens,
@@ -313,6 +314,7 @@ async def get_submission_report_detail(
         "version_no": sub.version_no,
         "filename": sub.filename,
         "language": AssignmentLanguage(asg.language),
+        "is_public_training": is_public_training_assignment(asg),
         "source_code": sub.source_code,
         "code_sha256": sub.code_sha256.strip(),
         "status": SubmissionStatus(sub.status),

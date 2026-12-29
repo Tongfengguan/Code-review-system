@@ -633,6 +633,21 @@ pre code {
   padding: 18px 20px;
 }
 
+.el-message-box {
+  background: var(--surface) !important;
+  border-radius: 16px !important;
+  border: 1.5px solid var(--border) !important;
+  box-shadow: var(--shadow-lg) !important;
+  padding: 18px 20px !important;
+  max-width: min(520px, calc(100vw - 32px));
+}
+
+.el-message-box__message p {
+  white-space: pre-line;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
 .el-select__wrapper {
   border-radius: 8px !important;
   background-color: var(--surface) !important;
@@ -646,7 +661,11 @@ pre code {
 .el-message {
   border-radius: 11px !important;
   box-shadow: var(--shadow-md) !important;
-  margin-top: 46px;
+  margin-top: 6px !important;
+  left: auto !important;
+  right: 20px !important;
+  transform: none !important;
+  max-width: min(460px, calc(100vw - 36px));
   z-index: 3200 !important;
 }
 

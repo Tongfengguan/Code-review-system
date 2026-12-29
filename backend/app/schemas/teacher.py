@@ -20,7 +20,15 @@ from app.schemas.enums import (
     SubmissionStatus,
     TeacherDecision,
 )
-from review_engine.schemas import SandboxStatus
+from app.schemas.sets import SetClassBriefDTO
+from review_engine.schemas import (
+    MAX_SOURCE_BYTES,
+    EntrySignatureSpec,
+    SandboxRunResult,
+    SandboxStatus,
+    SandboxTestCaseSpec,
+    StaticAnalysisResult,
+)
 
 # ==============================================================================
 # 接口 8：教师单题提交情况与高频失败用例统计 (GET /api/v1/teacher/assignments/{id}/stats)
@@ -75,7 +83,10 @@ class TeacherAssignmentStatsResponse(BaseModel):
     assignment_id: UUID
     title: str
     language: AssignmentLanguage
+    is_public_training: bool = False
     ai_pass_threshold: float = Field(..., ge=0, le=100)
+    classes: list[SetClassBriefDTO] = Field(default_factory=list)
+    selected_class_id: UUID | None = None
     total_students: int = Field(default=0, ge=0)
     submitted_students: int = Field(default=0, ge=0)
     submission_rate: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -213,3 +224,70 @@ class TeacherCustomRunResponse(BaseModel):
     stderr: str = ""
     error: str | None = None
     error_line: int | None = None
+
+
+class TeacherBatchApproveRequest(BaseModel):
+    """POST /api/v1/teacher/reviews/batch-approve 教师批量采纳 AI 分通过请求体。"""
+
+    submission_ids: list[UUID] = Field(..., min_length=1, max_length=50)
+    teacher_comment: str = Field(
+        default="AI 初审通过且代码规范良好，教师批量复核通过。",
+        max_length=2000,
+    )
+
+
+class TeacherBatchApproveSkippedItem(BaseModel):
+    """批量通过中被跳过的提交项与原因。"""
+
+    submission_id: UUID
+    reason: str
+
+
+class TeacherBatchApproveResponse(BaseModel):
+    """POST /api/v1/teacher/reviews/batch-approve 批量终审结果汇总。"""
+
+    approved_count: int = Field(default=0, ge=0)
+    skipped_count: int = Field(default=0, ge=0)
+    approved_ids: list[UUID] = Field(default_factory=list)
+    skipped_items: list[TeacherBatchApproveSkippedItem] = Field(default_factory=list)
+
+
+class TeacherVerifyCasesRequest(BaseModel):
+    """POST /api/v1/teacher/assignments/verify-cases 教师出题时用参考答案验证全部用例（0 AI）。"""
+
+    language: AssignmentLanguage
+    entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
+    reference_solution: str = Field(..., min_length=1)
+    test_cases_config: list[SandboxTestCaseSpec] = Field(..., min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_verify_payload(self) -> TeacherVerifyCasesRequest:
+        if not self.reference_solution.strip():
+            raise ValueError("参考答案代码不能为空")
+        if len(self.reference_solution.encode("utf-8")) > MAX_SOURCE_BYTES:
+            raise ValueError(f"参考答案源码大小不能超过 {MAX_SOURCE_BYTES} 字节 (64 KB)")
+        case_ids = [c.case_id for c in self.test_cases_config]
+        if len(set(case_ids)) != len(case_ids):
+            raise ValueError("测试用例存在重复的 case_id")
+        if self.language == AssignmentLanguage.PYTHON:
+            if isinstance(self.entry_signature, dict) and self.entry_signature.get("name"):
+                self.entry_signature = EntrySignatureSpec.model_validate(self.entry_signature)
+            elif not isinstance(self.entry_signature, EntrySignatureSpec):
+                raise ValueError("Python 题目验题必须配置合法的入口函数签名 entry_signature")
+        else:
+            self.entry_signature = {}
+        return self
+
+
+class TeacherVerifyCasesResponse(BaseModel):
+    """POST /api/v1/teacher/assignments/verify-cases 验题结果响应体（0 AI）。"""
+
+    language: AssignmentLanguage
+    static_check: StaticAnalysisResult
+    sandbox_result: SandboxRunResult | None = None
+    short_circuited: bool = False
+    signature_gated: bool = False
+    all_passed: bool = False
+    passed_count: int = Field(default=0, ge=0)
+    total_count: int = Field(default=0, ge=0)
+    duration_ms: int = Field(default=0, ge=0)

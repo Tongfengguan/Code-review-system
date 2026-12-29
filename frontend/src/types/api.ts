@@ -429,6 +429,7 @@ export interface AssignmentListItemResponse {
   policy_level: AssignmentPolicyLevel;
   deadline?: string | null;
   is_published: boolean;
+  is_public_training?: boolean;
   passed_count: number;
   participant_count: number;
   pending_teacher_count: number;
@@ -476,6 +477,7 @@ export interface StudentAssignmentDetailResponse {
   policy_level: AssignmentPolicyLevel;
   deadline?: string | null;
   is_published: boolean;
+  is_public_training?: boolean;
   is_deadline_passed: boolean;
   has_reference_solution: boolean;
   reference_solution?: string | null;
@@ -507,6 +509,7 @@ export interface TeacherAssignmentDetailResponse {
   policy_level: AssignmentPolicyLevel;
   deadline?: string | null;
   is_published: boolean;
+  is_public_training?: boolean;
   passed_count: number;
   participant_count: number;
   pending_teacher_count: number;
@@ -527,6 +530,7 @@ export interface LeaderboardEntryResponse {
 
 export interface LeaderboardResponse {
   assignment_id: string;
+  is_public_training?: boolean;
   passed_count: number;
   participant_count: number;
   my_rank?: number | null;
@@ -616,6 +620,7 @@ export interface PublicProblemItemDTO {
   policy_level: AssignmentPolicyLevel;
   deadline?: string | null;
   is_published: boolean;
+  is_public_training?: boolean;
   passed_count: number;
   participant_count: number;
   pass_rate: number;
@@ -680,6 +685,10 @@ export interface ProfileSubmissionItemDTO {
   id: string;
   assignment_id: string;
   assignment_title: string;
+  source_type?: "public" | "set";
+  is_public_training?: boolean;
+  set_id?: string | null;
+  set_title?: string | null;
   language: AssignmentLanguage;
   max_score: number;
   version_no: number;
@@ -712,6 +721,10 @@ export interface ProfileProblemItemDTO {
   id: string;
   teacher_id: string;
   title: string;
+  source_type?: "public" | "set";
+  is_public_training?: boolean;
+  set_id?: string | null;
+  set_title?: string | null;
   language: AssignmentLanguage;
   ai_pass_threshold: number;
   max_score: number;
@@ -802,7 +815,10 @@ export interface TeacherAssignmentStatsResponse {
   assignment_id: string;
   title: string;
   language: AssignmentLanguage;
+  is_public_training?: boolean;
   ai_pass_threshold: number;
+  classes?: SetClassBriefDTO[];
+  selected_class_id?: string | null;
   total_students: number;
   submitted_students: number;
   submission_rate: number;
@@ -831,6 +847,39 @@ export interface DryRunResponse {
   short_circuited: boolean;
   signature_gated: boolean;
   total_tokens: 0;
+}
+
+export interface StudentCustomRunRequest {
+  filename: string;
+  source_code: string;
+  custom_input: JsonValue;
+  expected_output?: JsonValue | null;
+}
+
+export interface StudentCustomRunResponse {
+  assignment_id: string;
+  language: AssignmentLanguage;
+  static_check: StaticAnalysisResult;
+  status?: SandboxStatus | null;
+  duration_ms: number;
+  matched_expected?: boolean | null;
+  actual?: JsonValue | null;
+  stdout: string;
+  stderr: string;
+  error?: string | null;
+  error_line?: number | null;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  total_tokens: 0;
+}
+
+export interface ChangePasswordRequest {
+  old_password: string;
+  new_password: string;
+}
+
+export interface ChangePasswordResponse {
+  message: string;
 }
 
 /** 接口 10: POST /api/v1/assignments/{id}/submissions/stream */
@@ -899,6 +948,7 @@ export interface StudentReviewReportDetailResponse {
   version_no: number;
   filename: string;
   language: AssignmentLanguage;
+  is_public_training?: boolean;
   source_code: string;
   code_sha256: string;
   status: SubmissionStatus;
@@ -933,6 +983,7 @@ export interface TeacherReviewReportDetailResponse {
   version_no: number;
   filename: string;
   language: AssignmentLanguage;
+  is_public_training?: boolean;
   source_code: string;
   code_sha256: string;
   status: SubmissionStatus;
@@ -1017,6 +1068,42 @@ export interface TeacherReviewDecisionResponse {
   reviewed_at: string;
 }
 
+export interface TeacherBatchApproveRequest {
+  submission_ids: string[];
+  teacher_comment?: string;
+}
+
+export interface TeacherBatchApproveSkippedItem {
+  submission_id: string;
+  reason: string;
+}
+
+export interface TeacherBatchApproveResponse {
+  approved_count: number;
+  skipped_count: number;
+  approved_ids: string[];
+  skipped_items: TeacherBatchApproveSkippedItem[];
+}
+
+export interface TeacherVerifyCasesRequest {
+  language: AssignmentLanguage;
+  entry_signature?: EntrySignatureSpec | Record<string, never> | null;
+  reference_solution: string;
+  test_cases_config: SandboxTestCaseSpec[];
+}
+
+export interface TeacherVerifyCasesResponse {
+  language: AssignmentLanguage;
+  static_check: StaticAnalysisResult;
+  sandbox_result?: SandboxRunResult | null;
+  short_circuited: boolean;
+  signature_gated: boolean;
+  all_passed: boolean;
+  passed_count: number;
+  total_count: number;
+  duration_ms: number;
+}
+
 // ============================================================================
 // 5. 班级管理、教师私有题库、作业组卷与套题整组核验契约
 // ============================================================================
@@ -1095,6 +1182,14 @@ export interface AvailableStudentDTO {
   username: string;
   display_name: string;
   student_no?: string | null;
+}
+
+export interface ClassStudentResetPasswordResponse {
+  student_id: string;
+  username: string;
+  display_name: string;
+  reset_password_hint: string;
+  message: string;
 }
 
 export interface BankProblemListItemResponse {
@@ -1201,6 +1296,17 @@ export interface TeacherSetItemDetailDTO {
   hidden_case_count: number;
 }
 
+export interface TeacherSetItemPassRateDTO {
+  assignment_id: string;
+  title: string;
+  sort_order: number;
+  weight_percent: number;
+  passed_count: number;
+  attempted_count: number;
+  total_students: number;
+  pass_rate: number;
+}
+
 export interface TeacherSetListItemResponse {
   id: string;
   teacher_id: string;
@@ -1214,6 +1320,8 @@ export interface TeacherSetListItemResponse {
   submitted_count: number;
   pending_teacher_count: number;
   correct_count: number;
+  highest_pass_rate_item?: TeacherSetItemPassRateDTO | null;
+  lowest_pass_rate_item?: TeacherSetItemPassRateDTO | null;
   created_at: string;
   updated_at: string;
 }
@@ -1316,6 +1424,9 @@ export interface TeacherSetStatsItemHeaderDTO {
   weight_percent: number;
   ai_pass_threshold: number;
   max_score: number;
+  passed_count?: number;
+  attempted_count?: number;
+  pass_rate?: number;
 }
 
 export interface TeacherSetStudentItemScoreDTO {
@@ -1325,6 +1436,30 @@ export interface TeacherSetStudentItemScoreDTO {
   final_score?: number | null;
   weighted_score: number;
   latest_status: StudentAssignmentViewStatus;
+  latest_submission_id?: string | null;
+  best_submission_id?: string | null;
+}
+
+export interface TeacherSetTopFailedCaseDTO {
+  assignment_id: string;
+  assignment_title: string;
+  case_id: string;
+  name?: string | null;
+  is_public: boolean;
+  fail_count: number;
+  evaluated_count: number;
+  fail_rate: number;
+}
+
+export interface TeacherSetRubricWeaknessDTO {
+  assignment_id: string;
+  assignment_title: string;
+  item_id: string;
+  title: string;
+  avg_score: number;
+  max_score: number;
+  avg_rate: number;
+  sample_count: number;
 }
 
 export interface TeacherSetStudentRowDTO {
@@ -1359,6 +1494,10 @@ export interface TeacherSetStatsResponse {
   in_progress_count: number;
   avg_ai_weighted_score?: number | null;
   avg_final_weighted_score?: number | null;
+  highest_pass_rate_item?: TeacherSetItemPassRateDTO | null;
+  lowest_pass_rate_item?: TeacherSetItemPassRateDTO | null;
+  top_failed_cases?: TeacherSetTopFailedCaseDTO[];
+  rubric_weaknesses?: TeacherSetRubricWeaknessDTO[];
   students: TeacherSetStudentRowDTO[];
 }
 

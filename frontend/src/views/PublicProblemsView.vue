@@ -124,7 +124,10 @@ function openProblem(item: PublicProblemItemDTO): void {
     void router.push(`/teacher/assignments/${encodeURIComponent(item.id)}/stats`);
     return;
   }
-  void router.push(`/workbench/${encodeURIComponent(item.id)}`);
+  void router.push({
+    path: `/workbench/${encodeURIComponent(item.id)}`,
+    query: { from: "problems" },
+  });
 }
 
 function openLeaderboard(item: PublicProblemItemDTO): void {
@@ -262,7 +265,7 @@ onMounted(() => {
                 <th style="width: 60px">题号</th>
                 <th class="col-title">题目名称</th>
                 <th style="width: 78px">编程语言</th>
-                <th style="width: 78px">初审门槛</th>
+                <th style="width: 96px">评测方式</th>
                 <th style="width: 118px">通过 / 参与</th>
                 <th style="width: 108px">出题教师</th>
                 <th style="width: 132px; text-align: right">操作</th>
@@ -302,9 +305,21 @@ onMounted(() => {
                     <span
                       v-if="!isTeacher && item.my_latest_status !== 'unsubmitted'"
                       class="ec-badge mini-badge"
-                      :class="getStudentStatusBadge(item.my_latest_status).badgeClass"
+                      :class="
+                        item.is_public_training
+                          ? item.my_latest_status === 'correct'
+                            ? 'b-green'
+                            : 'b-red'
+                          : getStudentStatusBadge(item.my_latest_status).badgeClass
+                      "
                     >
-                      {{ getStudentStatusBadge(item.my_latest_status).label }}
+                      {{
+                        item.is_public_training
+                          ? item.my_latest_status === "correct"
+                            ? "AC"
+                            : "WA"
+                          : getStudentStatusBadge(item.my_latest_status).label
+                      }}
                     </span>
                   </div>
                   <div class="prob-sub-hint">
@@ -319,7 +334,10 @@ onMounted(() => {
                 </td>
 
                 <td class="ec-mono">
-                  <span class="threshold-pill">
+                  <span v-if="item.is_public_training" class="ec-badge b-green">
+                    AC / WA
+                  </span>
+                  <span v-else class="threshold-pill">
                     ≥ {{ item.ai_pass_threshold }} 分
                   </span>
                 </td>

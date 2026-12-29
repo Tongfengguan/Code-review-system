@@ -9,6 +9,8 @@ from app.core.database import get_db_session
 from app.core.security import get_current_user
 from app.models.user import User
 from app.schemas.auth import (
+    ChangePasswordRequest,
+    ChangePasswordResponse,
     LoginRequest,
     TeacherRegisterRequest,
     TokenResponse,
@@ -16,6 +18,7 @@ from app.schemas.auth import (
 )
 from app.services.auth_service import (
     authenticate_and_issue_token,
+    change_current_user_password,
     register_teacher_and_issue_token,
 )
 
@@ -50,3 +53,13 @@ async def get_me(
 ) -> UserProfileResponse:
     """接口 2：返回当前登录师生个人资料与角色标识。"""
     return UserProfileResponse.model_validate(current_user)
+
+
+@router.post("/change-password", response_model=ChangePasswordResponse)
+async def change_password(
+    payload: ChangePasswordRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ChangePasswordResponse:
+    """已登录用户（学生/教师）校验原密码并自助修改登录密码。"""
+    return await change_current_user_password(db=db, current_user=current_user, req=payload)

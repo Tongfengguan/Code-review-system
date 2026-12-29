@@ -8,6 +8,8 @@ import type {
   SubmissionStatus,
   UserProfileResponse,
 } from "@/types/api";
+import { changePasswordApi } from "@/api/endpoints";
+import { getApiErrorMessage } from "@/utils/browser";
 import AppIcon from "@/components/AppIcon.vue";
 import {
   formatDateTime,
@@ -30,9 +32,47 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: "go-workbench", assignmentId: string): void;
+  (e: "go-workbench", assignmentId: string, submissionId?: string): void;
   (e: "view-all-submissions"): void;
 }>();
+
+const oldPassword = ref<string>("");
+const newPassword = ref<string>("");
+const confirmNewPassword = ref<string>("");
+const changingPwd = ref<boolean>(false);
+const pwdError = ref<string>("");
+
+async function handleChangePassword(): Promise<void> {
+  if (changingPwd.value) return;
+  pwdError.value = "";
+  if (!oldPassword.value.trim()) {
+    pwdError.value = "请输入当前登录密码";
+    return;
+  }
+  if (newPassword.value.length < 6) {
+    pwdError.value = "新密码长度不能少于 6 位";
+    return;
+  }
+  if (newPassword.value !== confirmNewPassword.value) {
+    pwdError.value = "两次输入的新密码不一致";
+    return;
+  }
+  changingPwd.value = true;
+  try {
+    const res = await changePasswordApi({
+      old_password: oldPassword.value,
+      new_password: newPassword.value,
+    });
+    ElMessage.success(res.message || "登录密码修改成功");
+    oldPassword.value = "";
+    newPassword.value = "";
+    confirmNewPassword.value = "";
+  } catch (err: unknown) {
+    pwdError.value = getApiErrorMessage(err, "修改密码失败，请核对当前密码后重试");
+  } finally {
+    changingPwd.value = false;
+  }
+}
 
 const activeInfoSubTab = ref<InfoSubTab>("overview");
 const hoveredPointIdx = ref<number | null>(null);
@@ -378,16 +418,36 @@ const scoreAreaPoints = computed(() => {
               <tr v-for="row in recentTenSubmissions" :key="row.id">
                 <td class="ec-mono">v{{ row.version_no }}</td>
                 <td class="col-title-td">
-                  <button
-                    type="button"
-                    class="table-link"
-                    @click="emit('go-workbench', row.assignment_id)"
-                  >
-                    {{ row.assignment_title }}
-                  </button>
+                  <div class="title-with-src">
+                    <button
+                      type="button"
+                      class="table-link"
+                      @click="emit('go-workbench', row.assignment_id, row.id)"
+                    >
+                      {{ row.assignment_title }}
+                    </button>
+                    <span
+                      class="ec-badge src-mini"
+                      :class="row.source_type === 'set' ? 'b-blue' : 'b-gray'"
+                      :title="row.set_title || undefined"
+                    >
+                      {{ row.source_type === "set" ? "班级套题" : "公开题库" }}
+                    </span>
+                  </div>
                 </td>
                 <td>
-                  <span class="ec-badge" :class="getStudentStatusBadge(row.status).badgeClass">
+                  <span
+                    v-if="row.is_public_training"
+                    class="ec-badge"
+                    :class="row.status === 'correct' ? 'b-green' : 'b-red'"
+                  >
+                    {{ row.status === "correct" ? "AC" : "WA" }}
+                  </span>
+                  <span
+                    v-else
+                    class="ec-badge"
+                    :class="getStudentStatusBadge(row.status).badgeClass"
+                  >
                     <AppIcon :name="getStudentStatusBadge(row.status).icon" :size="12" />
                     {{ getStudentStatusBadge(row.status).label }}
                   </span>
@@ -400,7 +460,10 @@ const scoreAreaPoints = computed(() => {
                   }}
                 </td>
                 <td class="ec-mono">
-                  <strong>{{ row.final_score ?? row.ai_score ?? "—" }}</strong>
+                  <strong v-if="!row.is_public_training">{{
+                    row.final_score ?? row.ai_score ?? "—"
+                  }}</strong>
+                  <span v-else class="muted-cell">不计分</span>
                 </td>
                 <td>
                   <span class="ec-badge b-gray ec-mono">
@@ -470,6 +533,58 @@ const scoreAreaPoints = computed(() => {
             <AppIcon name="check" :size="14" />
             保存偏好设置
           </button>
+        </div>
+
+        <div class="pwd-card">
+          <div class="pwd-head">
+            <div class="setting-title">账号安全 · 修改登录密码</div>
+            <div class="setting-desc">
+              若初始密码为学号，建议及时修改为个人密码；忘记密码可联系任课教师在班级管理中重置
+            </div>
+          </div>
+
+          <div v-if="pwdError" class="pwd-err">{{ pwdError }}</div>
+
+          <form class="pwd-form" @submit.prevent="handleChangePassword">
+            <div class="pwd-field">
+              <label for="prof-old-pwd">当前密码</label>
+              <input
+                id="prof-old-pwd"
+                v-model="oldPassword"
+                type="password"
+                autocomplete="current-password"
+                placeholder="请输入当前密码"
+                @input="pwdError = ''"
+              />
+            </div>
+            <div class="pwd-field">
+              <label for="prof-new-pwd">新密码</label>
+              <input
+                id="prof-new-pwd"
+                v-model="newPassword"
+                type="password"
+                autocomplete="new-password"
+                placeholder="至少 6 位新密码"
+                @input="pwdError = ''"
+              />
+            </div>
+            <div class="pwd-field">
+              <label for="prof-confirm-pwd">确认新密码</label>
+              <input
+                id="prof-confirm-pwd"
+                v-model="confirmNewPassword"
+                type="password"
+                autocomplete="new-password"
+                placeholder="请再次输入新密码"
+                @input="pwdError = ''"
+              />
+            </div>
+            <div class="pwd-actions">
+              <button type="submit" class="ec-btn ec-btn-primary" :disabled="changingPwd">
+                {{ changingPwd ? "正在更新密码..." : "确认修改密码" }}
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     </div>
@@ -928,5 +1043,73 @@ const scoreAreaPoints = computed(() => {
   .info-kv-table th {
     width: 120px;
   }
+}
+.title-with-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.src-mini {
+  font-size: 10.8px;
+  padding: 1px 6px;
+}
+
+.pwd-card {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pwd-err {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  color: var(--red-text);
+  font-size: 12.6px;
+}
+
+.pwd-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.pwd-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pwd-field label {
+  font-size: 12.4px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.pwd-field input {
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--subtle-2);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.pwd-field input:focus {
+  outline: none;
+  background: var(--surface);
+  border-color: var(--primary);
+}
+
+.pwd-actions {
+  grid-column: 1 / -1;
 }
 </style>

@@ -1,13 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import type { AssignmentLanguage } from "@/types/api";
+import type {
+  AssignmentLanguage,
+  SandboxTestCaseSpec,
+  TeacherVerifyCasesResponse,
+} from "@/types/api";
 import {
   downloadTeacherTestcasesTemplateZipApi,
   parseTeacherTestcasesZipApi,
+  verifyTeacherCasesApi,
 } from "@/api/endpoints";
 import { downloadBlobFile, getApiErrorMessage } from "@/utils/browser";
 import { serializeCaseValueForLanguage } from "@/utils/evidence";
+import {
+  formatJsonValue,
+  parseCaseInputForLanguage,
+  parsePythonEntrySignature,
+} from "@/utils/format";
 import AppIcon from "@/components/AppIcon.vue";
 
 export interface EditableCaseRow {
@@ -28,6 +38,7 @@ const props = defineProps<{
   starterCode: string;
   referenceSolution: string;
   caseRows: EditableCaseRow[];
+  isBankMode?: boolean;
   nextUid: () => number;
 }>();
 
@@ -38,6 +49,7 @@ const emit = defineEmits<{
   (e: "update:starterCode", val: string): void;
   (e: "update:referenceSolution", val: string): void;
   (e: "update:caseRows", val: EditableCaseRow[]): void;
+  (e: "mark-ready"): void;
   (e: "error", msg: string): void;
 }>();
 
@@ -46,6 +58,148 @@ const importingZip = ref<boolean>(false);
 const downloadingTemplate = ref<boolean>(false);
 const replaceExistingHiddenOnImport = ref<boolean>(false);
 const zipImportWarnings = ref<string[]>([]);
+const verifyingCases = ref<boolean>(false);
+const verifyResult = ref<TeacherVerifyCasesResponse | null>(null);
+const verifyError = ref<string>("");
+const hasOptionalArgs = ref<boolean>(props.entryTotalArgs > props.entryRequiredArgs);
+
+watch(
+  () => [props.entryRequiredArgs, props.entryTotalArgs] as const,
+  ([req, tot]) => {
+    if (tot > req) {
+      hasOptionalArgs.value = true;
+    }
+  }
+);
+
+function handleRequiredArgsInput(rawVal: string): void {
+  const parsed = Number(rawVal);
+  const safeVal = Number.isFinite(parsed) ? Math.max(0, Math.min(16, Math.floor(parsed))) : 0;
+  emit("update:entryRequiredArgs", safeVal);
+  if (!hasOptionalArgs.value || props.entryTotalArgs < safeVal) {
+    emit("update:entryTotalArgs", safeVal);
+  }
+}
+
+function handleTotalArgsInput(rawVal: string): void {
+  const parsed = Number(rawVal);
+  const safeVal = Number.isFinite(parsed) ? Math.max(0, Math.min(16, Math.floor(parsed))) : 0;
+  emit("update:entryTotalArgs", safeVal);
+}
+
+function handleToggleOptionalArgs(checked: boolean): void {
+  hasOptionalArgs.value = checked;
+  if (!checked) {
+    emit("update:entryTotalArgs", props.entryRequiredArgs);
+  }
+}
+
+function handleDetectSignatureFromStarter(): void {
+  const detected = parsePythonEntrySignature(props.starterCode, props.entryFnName);
+  if (!detected) {
+    ElMessage.warning("未在初始代码模板中检测到顶层 def 函数定义");
+    return;
+  }
+  emit("update:entryFnName", detected.name);
+  emit("update:entryRequiredArgs", detected.required_args);
+  emit("update:entryTotalArgs", detected.total_args);
+  hasOptionalArgs.value = detected.total_args > detected.required_args;
+  const argDesc =
+    detected.required_args === detected.total_args
+      ? `${detected.total_args} 个参数`
+      : `必填 ${detected.required_args} 个，最多 ${detected.total_args} 个参数`;
+  ElMessage.success(`已从初始代码识别签名：${detected.name}（${argDesc}）`);
+}
+
+watch(
+  () => [props.language, props.referenceSolution, props.caseRows.length] as const,
+  () => {
+    verifyError.value = "";
+  }
+);
+
+async function handleVerifyReferenceSolution(): Promise<void> {
+  if (verifyingCases.value) return;
+  verifyError.value = "";
+  verifyResult.value = null;
+
+  const refCode = props.referenceSolution.trim();
+  if (!refCode) {
+    verifyError.value = "请先在上方填写教师标准参考答案 (std) 再执行验题";
+    ElMessage.warning(verifyError.value);
+    return;
+  }
+  if (props.caseRows.length === 0) {
+    verifyError.value = "请至少配置 1 组测试用例后再执行验题";
+    ElMessage.warning(verifyError.value);
+    return;
+  }
+
+  const parsedCases: SandboxTestCaseSpec[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < props.caseRows.length; i += 1) {
+    const row = props.caseRows[i];
+    const cid = row.case_id.trim();
+    if (!cid) {
+      verifyError.value = `第 ${i + 1} 组用例缺少 case_id`;
+      return;
+    }
+    if (seenIds.has(cid)) {
+      verifyError.value = `测试用例存在重复的 case_id：${cid}`;
+      return;
+    }
+    seenIds.add(cid);
+    try {
+      const inp = parseCaseInputForLanguage(row.raw_input, props.language);
+      const exp = parseCaseInputForLanguage(row.raw_expected, props.language);
+      parsedCases.push({
+        case_id: cid,
+        name: row.name.trim() || null,
+        is_public: row.is_public,
+        input: inp,
+        expected: exp,
+        description: row.description.trim() || null,
+      });
+    } catch (err: unknown) {
+      verifyError.value = `第 ${i + 1} 组用例 (${cid}) 数据解析失败：${
+        err instanceof Error ? err.message : "格式无效"
+      }`;
+      return;
+    }
+  }
+
+  verifyingCases.value = true;
+  try {
+    const res = await verifyTeacherCasesApi({
+      language: props.language,
+      entry_signature:
+        props.language === "python"
+          ? {
+              name: props.entryFnName.trim(),
+              required_args: Math.floor(Number(props.entryRequiredArgs) || 0),
+              total_args: Math.floor(Number(props.entryTotalArgs) || 0),
+            }
+          : {},
+      reference_solution: props.referenceSolution,
+      test_cases_config: parsedCases,
+    });
+    verifyResult.value = res;
+    if (res.all_passed) {
+      ElMessage.success(
+        `参考答案 (std) 验证通过！全部 ${res.passed_count}/${res.total_count} 组公开与隐藏用例通过（耗时 ${res.duration_ms} ms）`
+      );
+    } else {
+      ElMessage.warning(
+        `验题发现未通过项（${res.passed_count}/${res.total_count} 通过），请查看下方逐条输出核对用例与参考解`
+      );
+    }
+  } catch (err: unknown) {
+    verifyError.value = getApiErrorMessage(err, "参考答案验题请求失败，请检查沙箱服务与配置");
+    ElMessage.error(verifyError.value);
+  } finally {
+    verifyingCases.value = false;
+  }
+}
 
 const publicCaseCount = computed<number>(
   () => props.caseRows.filter((c) => c.is_public).length
@@ -57,6 +211,9 @@ const hiddenCaseCount = computed<number>(
 function resetZipState(): void {
   zipImportWarnings.value = [];
   replaceExistingHiddenOnImport.value = false;
+  verifyResult.value = null;
+  verifyError.value = "";
+  hasOptionalArgs.value = props.entryTotalArgs > props.entryRequiredArgs;
 }
 
 defineExpose({ resetZipState });
@@ -175,9 +332,19 @@ async function handleZipFileChange(event: Event): Promise<void> {
         <code>[[1, 3, 5], 3]</code> 代表传入 2 个参数）或单参数值。
       </div>
 
-      <div class="grid3">
+      <div :class="hasOptionalArgs ? 'grid3' : 'grid2'">
         <div class="fg">
-          <label for="step2-entry-fn-name"><span>入口函数名 <span class="req">*</span></span></label>
+          <label for="step2-entry-fn-name">
+            <span>入口函数名 <span class="req">*</span></span>
+            <button
+              type="button"
+              class="detect-sig-btn"
+              title="从下方初始代码模板的 def 定义自动识别函数名与参数个数"
+              @click="handleDetectSignatureFromStarter"
+            >
+              从初始代码识别
+            </button>
+          </label>
           <input
             id="step2-entry-fn-name"
             name="entry_fn_name"
@@ -190,7 +357,9 @@ async function handleZipFileChange(event: Event): Promise<void> {
           />
         </div>
         <div class="fg">
-          <label for="step2-entry-required-args"><span>必填参数数 (required_args)</span></label>
+          <label for="step2-entry-required-args">
+            <span>{{ hasOptionalArgs ? "必填参数数" : "参数个数" }}</span>
+          </label>
           <input
             id="step2-entry-required-args"
             name="entry_required_args"
@@ -199,22 +368,36 @@ async function handleZipFileChange(event: Event): Promise<void> {
             type="number"
             min="0"
             max="16"
-            @input="emit('update:entryRequiredArgs', Number(($event.target as HTMLInputElement).value))"
+            @input="handleRequiredArgsInput(($event.target as HTMLInputElement).value)"
           />
         </div>
-        <div class="fg">
-          <label for="step2-entry-total-args"><span>总参数上限 (total_args)</span></label>
+        <div v-if="hasOptionalArgs" class="fg">
+          <label for="step2-entry-total-args">
+            <span>最多传参个数</span>
+            <span class="field-hint">含可选默认参数上限</span>
+          </label>
           <input
             id="step2-entry-total-args"
             name="entry_total_args"
             autocomplete="off"
             :value="entryTotalArgs"
             type="number"
-            min="0"
+            :min="entryRequiredArgs"
             max="16"
-            @input="emit('update:entryTotalArgs', Number(($event.target as HTMLInputElement).value))"
+            @input="handleTotalArgsInput(($event.target as HTMLInputElement).value)"
           />
         </div>
+      </div>
+
+      <div class="sig-opt-row">
+        <label class="pub-toggle sig-opt-toggle">
+          <input
+            type="checkbox"
+            :checked="hasOptionalArgs"
+            @change="handleToggleOptionalArgs(($event.target as HTMLInputElement).checked)"
+          />
+          <span>函数含可选默认参数（如 <code>def f(a, b=0):</code>，需单独设置最多传参个数）</span>
+        </label>
       </div>
     </template>
 
@@ -279,9 +462,9 @@ async function handleZipFileChange(event: Event): Promise<void> {
             </div>
 
             <div class="cec-right">
-              <label class="pub-toggle">
+              <label class="pub-toggle" title="勾选表示学生可见并参与试运行；取消勾选则为隐藏测试点">
                 <input v-model="tc.is_public" type="checkbox" />
-                <span>对学生公开</span>
+                <span>{{ tc.is_public ? "公开示例" : "设为公开" }}</span>
               </label>
               <button
                 type="button"
@@ -349,6 +532,16 @@ async function handleZipFileChange(event: Event): Promise<void> {
           <AppIcon name="download" :size="13" />
           {{ downloadingTemplate ? "正在下载..." : "下载样例模板" }}
         </button>
+        <button
+          type="button"
+          class="ec-btn ec-btn-green ec-btn-sm"
+          :disabled="verifyingCases || !referenceSolution.trim()"
+          title="使用上方标准参考答案 (std) 在加固沙箱中验证全部公开与隐藏用例（0 AI）"
+          @click="handleVerifyReferenceSolution"
+        >
+          <AppIcon v-if="!verifyingCases" name="play" :size="12" />
+          {{ verifyingCases ? "正在沙箱验题..." : "用参考答案 (std) 验证全部用例 (0 AI)" }}
+        </button>
         <input
           ref="zipInputRef"
           type="file"
@@ -366,6 +559,73 @@ async function handleZipFileChange(event: Event): Promise<void> {
         <span class="field-hint">
           支持包内形如 <code>1.in</code> / <code>1.out</code>（或 <code>.ans</code>）成对文件，导入后全设为隐藏样例
         </span>
+      </div>
+
+      <div v-if="verifyError" class="verify-err-box">
+        {{ verifyError }}
+      </div>
+
+      <div v-if="verifyResult" class="verify-result-card" :class="verifyResult.all_passed ? 'vr-pass' : 'vr-fail'">
+        <div class="vr-head">
+          <div class="vr-head-l">
+            <span class="ec-badge" :class="verifyResult.all_passed ? 'b-green' : 'b-red'">
+              {{ verifyResult.all_passed ? "全部通过" : "存在失败项" }}
+            </span>
+            <strong class="ec-mono">
+              {{ verifyResult.passed_count }} / {{ verifyResult.total_count }} 组用例通过
+            </strong>
+            <span class="vr-time ec-mono">耗时 {{ verifyResult.duration_ms }} ms</span>
+          </div>
+          <button
+            v-if="isBankMode && verifyResult.all_passed"
+            type="button"
+            class="ec-btn ec-btn-green ec-btn-sm"
+            @click="emit('mark-ready')"
+          >
+            <AppIcon name="check" :size="12" />
+            标记为「已完成 · 可组卷」
+          </button>
+        </div>
+
+        <div
+          v-if="verifyResult.signature_gated && verifyResult.static_check.signature_error"
+          class="vr-detail-err"
+        >
+          入口函数签名不匹配：{{ verifyResult.static_check.signature_error }}
+        </div>
+        <div
+          v-else-if="verifyResult.short_circuited && verifyResult.static_check.issues.length > 0"
+          class="vr-detail-err"
+        >
+          <div v-for="(iss, idx) in verifyResult.static_check.issues" :key="idx">
+            第 {{ iss.line }} 行 [{{ iss.code }}]：{{ iss.message }}
+          </div>
+        </div>
+        <div v-else-if="verifyResult.sandbox_result?.stderr && !verifyResult.all_passed" class="vr-detail-err">
+          {{ verifyResult.sandbox_result.stderr }}
+        </div>
+
+        <div v-if="verifyResult.sandbox_result?.case_results?.length" class="vr-cases-list">
+          <div
+            v-for="cr in verifyResult.sandbox_result.case_results"
+            :key="cr.case_id"
+            class="vr-case-row"
+            :class="cr.passed ? 'ok' : 'bad'"
+          >
+            <div class="vr-case-top">
+              <span class="ec-badge" :class="cr.passed ? 'b-green' : 'b-red'">
+                {{ cr.passed ? "通过" : "失败" }}
+              </span>
+              <code class="vr-cid">{{ cr.case_id }}</code>
+              <span class="vr-scope">{{ cr.is_public ? "公开" : "隐藏" }}</span>
+              <span v-if="cr.error" class="vr-err-inline">{{ cr.error }}</span>
+            </div>
+            <div v-if="!cr.passed" class="vr-diff-row ec-mono">
+              <span>期望：{{ formatJsonValue(cr.expected) }}</span>
+              <span>实际：{{ formatJsonValue(cr.actual) }}</span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div v-if="zipImportWarnings.length > 0" class="zip-warn-box">
@@ -401,6 +661,42 @@ async function handleZipFileChange(event: Event): Promise<void> {
 .clike-banner {
   background: #fafbfd;
   border: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+.detect-sig-btn {
+  border: 1px solid var(--primary-border);
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.detect-sig-btn:hover {
+  background: var(--subtle-2);
+  border-color: var(--primary);
+}
+
+.sig-opt-row {
+  margin-top: -6px;
+}
+
+.sig-opt-toggle {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sig-opt-toggle code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  background: var(--subtle);
+  padding: 1px 4px;
+  border-radius: 4px;
   color: var(--text-2);
 }
 
@@ -501,5 +797,110 @@ async function handleZipFileChange(event: Event): Promise<void> {
 .zip-warn-box ul {
   margin: 0;
   padding-left: 16px;
+}
+.verify-err-box {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  color: var(--red-text);
+  font-size: 12.2px;
+}
+
+.verify-result-card {
+  margin-top: 10px;
+  border-radius: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.verify-result-card.vr-pass {
+  background: var(--green-soft);
+  border-color: var(--green-border);
+}
+
+.verify-result-card.vr-fail {
+  background: var(--red-soft);
+  border-color: var(--red-border);
+}
+
+.vr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vr-head-l {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.8px;
+}
+
+.vr-time {
+  font-size: 11.6px;
+  color: var(--muted);
+}
+
+.vr-detail-err {
+  font-family: var(--mono);
+  font-size: 11.8px;
+  color: var(--red-text);
+  white-space: pre-wrap;
+  background: rgba(255, 255, 255, 0.7);
+  padding: 7px 9px;
+  border-radius: 7px;
+}
+
+.vr-cases-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.vr-case-row {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+
+.vr-case-row.bad {
+  border-color: var(--red-border);
+}
+
+.vr-case-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.vr-scope {
+  font-size: 11.2px;
+  color: var(--muted);
+}
+
+.vr-err-inline {
+  color: var(--red-text);
+  font-size: 11.6px;
+}
+
+.vr-diff-row {
+  margin-top: 5px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.6px;
+  color: var(--text-2);
 }
 </style>

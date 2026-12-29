@@ -223,21 +223,27 @@ onMounted(() => {
               </td>
 
               <td class="num-cell">
-                <div class="threshold-line">
-                  ≥ <strong>{{ item.ai_pass_threshold }}</strong> / {{ item.max_score }} 分
-                </div>
-                <div class="policy-sub">
-                  {{
-                    item.policy_level === "strict_socratic"
-                      ? "严格启发"
-                      : "适度引导"
-                  }}
-                </div>
+                <template v-if="item.is_public_training">
+                  <span class="ec-badge b-green">日常训练 AC/WA</span>
+                </template>
+                <template v-else>
+                  <div class="threshold-line">
+                    ≥ <strong>{{ item.ai_pass_threshold }}</strong> / {{ item.max_score }} 分
+                  </div>
+                  <div class="policy-sub">
+                    {{
+                      item.policy_level === "strict_socratic"
+                        ? "严格启发"
+                        : "适度引导"
+                    }}
+                  </div>
+                </template>
               </td>
 
               <td class="num-cell">
+                <span v-if="item.is_public_training" class="zero-muted">免核验</span>
                 <button
-                  v-if="item.pending_teacher_count > 0"
+                  v-else-if="item.pending_teacher_count > 0"
                   type="button"
                   class="ec-badge b-blue pending-jump-btn"
                   @click="goReviewQueue(item.id)"

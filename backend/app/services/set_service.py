@@ -43,6 +43,7 @@ from app.schemas.sets import (
     StudentSetSubmitResponse,
     TeacherSetDetailResponse,
     TeacherSetItemDetailDTO,
+    TeacherSetItemPassRateDTO,
     TeacherSetListItemResponse,
     TeacherSetReviewDecisionRequest,
     TeacherSetReviewDecisionResponse,
@@ -50,10 +51,12 @@ from app.schemas.sets import (
     TeacherSetReviewItemDetailDTO,
     TeacherSetReviewQueueItemDTO,
     TeacherSetReviewQueueResponse,
+    TeacherSetRubricWeaknessDTO,
     TeacherSetStatsItemHeaderDTO,
     TeacherSetStatsResponse,
     TeacherSetStudentItemScoreDTO,
     TeacherSetStudentRowDTO,
+    TeacherSetTopFailedCaseDTO,
 )
 from app.services._common import ensure_utc, lock_submission_group
 
@@ -289,6 +292,23 @@ def _build_teacher_set_detail(
     )
 
 
+def _pick_pass_rate_extremes(
+    item_rates: list[TeacherSetItemPassRateDTO],
+) -> tuple[TeacherSetItemPassRateDTO | None, TeacherSetItemPassRateDTO | None]:
+    """从套题各题通过率列表中选出通过率最高与最低的题目。"""
+    if not item_rates:
+        return None, None
+    highest = max(
+        item_rates,
+        key=lambda x: (x.pass_rate, x.passed_count, -x.sort_order),
+    )
+    lowest = min(
+        item_rates,
+        key=lambda x: (x.pass_rate, x.passed_count, x.sort_order),
+    )
+    return highest, lowest
+
+
 async def list_teacher_sets(
     db: AsyncSession,
     teacher: User,
@@ -301,7 +321,7 @@ async def list_teacher_sets(
         select(AssignmentSet)
         .options(
             selectinload(AssignmentSet.class_links).selectinload(AssignmentSetClass.course_class),
-            selectinload(AssignmentSet.items),
+            selectinload(AssignmentSet.items).selectinload(AssignmentSetItem.assignment),
             selectinload(AssignmentSet.set_submissions),
         )
         .where(AssignmentSet.teacher_id == teacher.id)
@@ -326,7 +346,7 @@ async def list_teacher_sets(
     if not sets:
         return []
 
-    # 批量加载所涉班级下的去重学生集合，用于计算每套题覆盖总人数
+    # 批量加载所涉班级下的去重学生集合，用于计算每套题覆盖总人数及每题通过率
     all_class_ids = {lk.class_id for s in sets for lk in s.class_links}
     students_by_class: dict[UUID, set[UUID]] = {}
     if all_class_ids:
@@ -339,6 +359,31 @@ async def list_teacher_sets(
         ).all()
         for cid, sid in cs_rows:
             students_by_class.setdefault(cid, set()).add(sid)
+
+    all_asg_ids = {it.assignment_id for s in sets for it in s.items}
+    all_student_ids = {sid for stu_set in students_by_class.values() for sid in stu_set}
+    attempted_by_asg: dict[UUID, set[UUID]] = {}
+    passed_by_asg: dict[UUID, set[UUID]] = {}
+    if all_asg_ids and all_student_ids:
+        sub_rows = (
+            await db.execute(
+                select(
+                    Submission.assignment_id,
+                    Submission.student_id,
+                    Submission.status,
+                ).where(
+                    Submission.assignment_id.in_(all_asg_ids),
+                    Submission.student_id.in_(all_student_ids),
+                )
+            )
+        ).all()
+        for aid, sid, st_val in sub_rows:
+            attempted_by_asg.setdefault(aid, set()).add(sid)
+            if st_val in (
+                SubmissionStatus.AI_PASSED.value,
+                SubmissionStatus.CORRECT.value,
+            ):
+                passed_by_asg.setdefault(aid, set()).add(sid)
 
     result: list[TeacherSetListItemResponse] = []
     for aset in sets:
@@ -370,6 +415,28 @@ async def list_teacher_sets(
             1 for s in subs if s.status == SetSubmissionStatus.PENDING_TEACHER.value
         )
         correct_cnt = sum(1 for s in subs if s.status == SetSubmissionStatus.CORRECT.value)
+
+        # 计算套题内各题在本套覆盖学生范围内的通过率
+        total_stu_cnt = len(enrolled_students)
+        item_rates: list[TeacherSetItemPassRateDTO] = []
+        for it in sorted(aset.items, key=lambda x: x.sort_order):
+            p_set = passed_by_asg.get(it.assignment_id, set()) & enrolled_students
+            a_set = attempted_by_asg.get(it.assignment_id, set()) & enrolled_students
+            rate = round(len(p_set) / total_stu_cnt, 4) if total_stu_cnt > 0 else 0.0
+            item_rates.append(
+                TeacherSetItemPassRateDTO(
+                    assignment_id=it.assignment_id,
+                    title=it.assignment.title if it.assignment is not None else "套题题目",
+                    sort_order=it.sort_order,
+                    weight_percent=float(it.weight_percent),
+                    passed_count=len(p_set),
+                    attempted_count=len(a_set),
+                    total_students=total_stu_cnt,
+                    pass_rate=rate,
+                )
+            )
+        highest_item, lowest_item = _pick_pass_rate_extremes(item_rates)
+
         result.append(
             TeacherSetListItemResponse(
                 id=aset.id,
@@ -380,10 +447,12 @@ async def list_teacher_sets(
                 is_published=aset.is_published,
                 classes=classes_brief,
                 item_count=len(aset.items),
-                total_students=len(enrolled_students),
+                total_students=total_stu_cnt,
                 submitted_count=submitted_cnt,
                 pending_teacher_count=pending_cnt,
                 correct_count=correct_cnt,
+                highest_pass_rate_item=highest_item,
+                lowest_pass_rate_item=lowest_item,
                 created_at=aset.created_at,
                 updated_at=aset.updated_at,
             )
@@ -1271,6 +1340,36 @@ async def get_teacher_set_stats(
     ai_scores_for_avg: list[float] = []
     final_scores_for_avg: list[float] = []
 
+    # 跨题高频失败用例与 AI Rubric 维度失分薄弱项聚合
+    case_meta_by_asg: dict[tuple[UUID, str], dict[str, Any]] = {}
+    rubric_meta_by_asg: dict[tuple[UUID, str], dict[str, Any]] = {}
+    for it in sorted_items:
+        asg = it.assignment
+        for idx, c in enumerate(asg.test_cases_config or []):
+            if isinstance(c, dict) and "case_id" in c:
+                cid = str(c["case_id"])
+                case_meta_by_asg[(asg.id, cid)] = {
+                    "assignment_title": asg.title,
+                    "name": c.get("name"),
+                    "is_public": bool(c.get("is_public", True)),
+                    "order": idx,
+                }
+        for r in asg.rubric_config or []:
+            if isinstance(r, dict) and "item_id" in r:
+                rid = str(r["item_id"])
+                rubric_meta_by_asg[(asg.id, rid)] = {
+                    "assignment_title": asg.title,
+                    "title": str(r.get("title") or rid),
+                    "max_score": float(r.get("max_score") or 0.0),
+                }
+
+    set_case_fail: dict[tuple[UUID, str], int] = {}
+    set_case_eval: dict[tuple[UUID, str], int] = {}
+    set_case_dyn_meta: dict[tuple[UUID, str], dict[str, Any]] = {}
+    set_rubric_sum: dict[tuple[UUID, str], float] = {}
+    set_rubric_cnt: dict[tuple[UUID, str], int] = {}
+    set_rubric_dyn: dict[tuple[UUID, str], dict[str, Any]] = {}
+
     for stu in students_sorted:
         ss = set_sub_map.get(stu.id)
         st = SetSubmissionStatus(ss.status) if ss is not None else SetSubmissionStatus.IN_PROGRESS
@@ -1302,10 +1401,73 @@ async def get_teacher_set_stats(
             best = pick_best_ai_passed_submission(grp)
             snap = snap_by_asg.get(str(asg.id))
 
+            if latest is not None and latest.review_report is not None:
+                rep = latest.review_report
+                evidence = rep.tool_evidence if isinstance(rep.tool_evidence, dict) else {}
+                tests_obj = evidence.get("tests") if isinstance(evidence, dict) else None
+                case_results = (
+                    tests_obj.get("case_results") if isinstance(tests_obj, dict) else None
+                )
+                if isinstance(case_results, list):
+                    seen_cids: set[str] = set()
+                    for cr in case_results:
+                        if not isinstance(cr, dict) or "case_id" not in cr:
+                            continue
+                        cid = str(cr["case_id"])
+                        if cid in seen_cids:
+                            continue
+                        seen_cids.add(cid)
+                        ckey = (asg.id, cid)
+                        set_case_eval[ckey] = set_case_eval.get(ckey, 0) + 1
+                        if not bool(cr.get("passed", False)):
+                            set_case_fail[ckey] = set_case_fail.get(ckey, 0) + 1
+                        if ckey not in set_case_dyn_meta:
+                            set_case_dyn_meta[ckey] = {
+                                "assignment_title": asg.title,
+                                "name": cr.get("name"),
+                                "is_public": bool(cr.get("is_public", True)),
+                                "order": 9999,
+                            }
+
+                if (
+                    isinstance(rep.rubric_scores, list)
+                    and not rep.short_circuited
+                    and not rep.is_degraded
+                ):
+                    for rs in rep.rubric_scores:
+                        if not isinstance(rs, dict) or "item_id" not in rs:
+                            continue
+                        rid = str(rs["item_id"])
+                        rkey = (asg.id, rid)
+                        raw_sc = rs.get("awarded_score")
+                        if raw_sc is None:
+                            raw_sc = rs.get("score")
+                        sc_val = float(raw_sc or 0.0)
+                        max_val = float(rs.get("max_score") or 0.0)
+                        if max_val <= 0:
+                            max_val = float(rubric_meta_by_asg.get(rkey, {}).get("max_score", 0.0))
+                        if max_val > 0:
+                            set_rubric_sum[rkey] = set_rubric_sum.get(rkey, 0.0) + sc_val
+                            set_rubric_cnt[rkey] = set_rubric_cnt.get(rkey, 0) + 1
+                            if rkey not in set_rubric_dyn:
+                                set_rubric_dyn[rkey] = {
+                                    "assignment_title": asg.title,
+                                    "title": str(rs.get("title") or rid),
+                                    "max_score": max_val,
+                                }
+
+            snap_sub_id: UUID | None = None
+            if snap and snap.get("submission_id"):
+                try:
+                    snap_sub_id = UUID(str(snap["submission_id"]))
+                except ValueError:
+                    snap_sub_id = None
+
             if st in (SetSubmissionStatus.PENDING_TEACHER, SetSubmissionStatus.CORRECT) and snap:
                 b_ai = float(snap.get("ai_score", 0.0))
                 f_sc = float(snap["final_score"]) if snap.get("final_score") is not None else None
                 passed = True
+                resolved_best_sub_id = snap_sub_id or (best.id if best is not None else None)
             else:
                 b_ai = (
                     float(best.review_report.ai_score)
@@ -1314,6 +1476,7 @@ async def get_teacher_set_stats(
                 )
                 f_sc = None
                 passed = b_ai is not None
+                resolved_best_sub_id = best.id if best is not None else None
 
             if passed and b_ai is not None:
                 stu_ai_passed += 1
@@ -1342,6 +1505,8 @@ async def get_teacher_set_stats(
                         if latest is not None
                         else StudentAssignmentViewStatus.UNSUBMITTED
                     ),
+                    latest_submission_id=latest.id if latest is not None else None,
+                    best_submission_id=resolved_best_sub_id,
                 )
             )
 
@@ -1394,6 +1559,103 @@ async def get_teacher_set_stats(
             or (r.student_no is not None and kw in r.student_no.lower())
         ]
 
+    # 聚合跨题 Top 5 高频失败测试用例
+    failed_case_rank: list[tuple[int, float, int, str, TeacherSetTopFailedCaseDTO]] = []
+    for (aid, cid), fail_cnt in set_case_fail.items():
+        if fail_cnt <= 0:
+            continue
+        eval_cnt = max(fail_cnt, set_case_eval.get((aid, cid), fail_cnt))
+        fail_rate = round(fail_cnt / eval_cnt, 4)
+        meta = case_meta_by_asg.get((aid, cid)) or set_case_dyn_meta.get((aid, cid)) or {}
+        dto = TeacherSetTopFailedCaseDTO(
+            assignment_id=aid,
+            assignment_title=str(meta.get("assignment_title") or ""),
+            case_id=cid,
+            name=meta.get("name"),
+            is_public=bool(meta.get("is_public", True)),
+            fail_count=fail_cnt,
+            evaluated_count=eval_cnt,
+            fail_rate=fail_rate,
+        )
+        failed_case_rank.append((-fail_cnt, -fail_rate, int(meta.get("order", 9999)), cid, dto))
+    failed_case_rank.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    top_failed_cases = [item[4] for item in failed_case_rank[:5]]
+
+    # 聚合 AI Rubric 维度薄弱项（按平均得分率升序取 Top 6）
+    rubric_rank: list[tuple[float, int, str, TeacherSetRubricWeaknessDTO]] = []
+    for (aid, rid), total_sc in set_rubric_sum.items():
+        cnt = set_rubric_cnt.get((aid, rid), 0)
+        if cnt <= 0:
+            continue
+        meta = rubric_meta_by_asg.get((aid, rid)) or set_rubric_dyn.get((aid, rid)) or {}
+        max_sc = float(meta.get("max_score") or 0.0)
+        if max_sc <= 0:
+            continue
+        avg_sc = round(total_sc / cnt, 2)
+        avg_rate = round(min(1.0, max(0.0, avg_sc / max_sc)), 4)
+        dto = TeacherSetRubricWeaknessDTO(
+            assignment_id=aid,
+            assignment_title=str(meta.get("assignment_title") or ""),
+            item_id=rid,
+            title=str(meta.get("title") or rid),
+            avg_score=avg_sc,
+            max_score=max_sc,
+            avg_rate=avg_rate,
+            sample_count=cnt,
+        )
+        rubric_rank.append((avg_rate, -cnt, rid, dto))
+    rubric_rank.sort(key=lambda x: (x[0], x[1], x[2]))
+    rubric_weaknesses = [item[3] for item in rubric_rank[:6]]
+
+    # 统计每道题的通过人数、尝试人数、通过率及通过率最高/最低题目
+    total_stu_cnt = len(students_sorted)
+    passed_cnt_by_asg: dict[UUID, int] = {it.assignment_id: 0 for it in sorted_items}
+    attempted_cnt_by_asg: dict[UUID, int] = {it.assignment_id: 0 for it in sorted_items}
+    for row in all_rows:
+        for sc in row.item_scores:
+            if sc.is_ai_passed:
+                passed_cnt_by_asg[sc.assignment_id] = (
+                    passed_cnt_by_asg.get(sc.assignment_id, 0) + 1
+                )
+            if sc.latest_status != StudentAssignmentViewStatus.UNSUBMITTED:
+                attempted_cnt_by_asg[sc.assignment_id] = (
+                    attempted_cnt_by_asg.get(sc.assignment_id, 0) + 1
+                )
+
+    stats_item_rates: list[TeacherSetItemPassRateDTO] = []
+    item_headers_dto: list[TeacherSetStatsItemHeaderDTO] = []
+    for it in sorted_items:
+        p_cnt = passed_cnt_by_asg.get(it.assignment_id, 0)
+        a_cnt = attempted_cnt_by_asg.get(it.assignment_id, 0)
+        p_rate = round(p_cnt / total_stu_cnt, 4) if total_stu_cnt > 0 else 0.0
+        stats_item_rates.append(
+            TeacherSetItemPassRateDTO(
+                assignment_id=it.assignment_id,
+                title=it.assignment.title,
+                sort_order=it.sort_order,
+                weight_percent=float(it.weight_percent),
+                passed_count=p_cnt,
+                attempted_count=a_cnt,
+                total_students=total_stu_cnt,
+                pass_rate=p_rate,
+            )
+        )
+        item_headers_dto.append(
+            TeacherSetStatsItemHeaderDTO(
+                set_item_id=it.id,
+                assignment_id=it.assignment_id,
+                title=it.assignment.title,
+                language=AssignmentLanguage(it.assignment.language),
+                weight_percent=float(it.weight_percent),
+                ai_pass_threshold=float(it.assignment.ai_pass_threshold),
+                max_score=float(it.assignment.max_score),
+                passed_count=p_cnt,
+                attempted_count=a_cnt,
+                pass_rate=p_rate,
+            )
+        )
+    highest_pass_item, lowest_pass_item = _pick_pass_rate_extremes(stats_item_rates)
+
     return TeacherSetStatsResponse(
         set_id=aset.id,
         title=aset.title,
@@ -1404,19 +1666,8 @@ async def get_teacher_set_stats(
             for c in assigned_classes
         ],
         selected_class_id=class_id,
-        items=[
-            TeacherSetStatsItemHeaderDTO(
-                set_item_id=it.id,
-                assignment_id=it.assignment_id,
-                title=it.assignment.title,
-                language=AssignmentLanguage(it.assignment.language),
-                weight_percent=float(it.weight_percent),
-                ai_pass_threshold=float(it.assignment.ai_pass_threshold),
-                max_score=float(it.assignment.max_score),
-            )
-            for it in sorted_items
-        ],
-        total_students=len(students_sorted),
+        items=item_headers_dto,
+        total_students=total_stu_cnt,
         submitted_count=submitted_cnt,
         pending_teacher_count=pending_cnt,
         correct_count=correct_cnt,
@@ -1432,6 +1683,10 @@ async def get_teacher_set_stats(
             if final_scores_for_avg
             else None
         ),
+        highest_pass_rate_item=highest_pass_item,
+        lowest_pass_rate_item=lowest_pass_item,
+        top_failed_cases=top_failed_cases,
+        rubric_weaknesses=rubric_weaknesses,
         students=filtered_rows,
     )
 

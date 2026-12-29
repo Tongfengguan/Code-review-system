@@ -115,3 +115,13 @@ class AvailableStudentDTO(BaseModel):
     username: str
     display_name: str
     student_no: str | None = None
+
+
+class ClassStudentResetPasswordResponse(BaseModel):
+    """POST /api/v1/teacher/classes/{class_id}/students/{student_id}/reset-password 响应。"""
+
+    student_id: UUID
+    username: str
+    display_name: str
+    reset_password_hint: str
+    message: str

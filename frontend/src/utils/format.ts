@@ -212,3 +212,188 @@ export function formatPercent(rate: number | null | undefined, digits = 1): stri
   const normalized = rate <= 1 && rate >= 0 ? rate * 100 : rate;
   return `${normalized.toFixed(digits)}%`;
 }
+
+/**
+ * 从 Python 源码顶层 `def` 定义中解析入口函数名与参数个数（支持多行签名、类型注解与默认参数）。
+ */
+export function parsePythonEntrySignature(
+  code: string,
+  preferredName?: string
+): EntrySignatureSpec | null {
+  const src = (code || "").replace(/\r\n/g, "\n");
+  const defRe = /^(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm;
+  const candidates: EntrySignatureSpec[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = defRe.exec(src)) !== null) {
+    const fnName = match[1];
+    const openIdx = match.index + match[0].length - 1;
+    let i = openIdx + 1;
+    let depth = 1;
+    let quote: string | null = null;
+    let inComment = false;
+
+    while (i < src.length && depth > 0) {
+      const ch = src[i];
+      if (inComment) {
+        if (ch === "\n") inComment = false;
+        i += 1;
+        continue;
+      }
+      if (quote) {
+        if (quote.length === 3) {
+          if (src.slice(i, i + 3) === quote) {
+            quote = null;
+            i += 3;
+            continue;
+          }
+        } else if (ch === "\\") {
+          i += 2;
+          continue;
+        } else if (ch === quote) {
+          quote = null;
+        }
+        i += 1;
+        continue;
+      }
+      if (ch === "#") {
+        inComment = true;
+        i += 1;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        const tri = src.slice(i, i + 3);
+        if (tri === "'''" || tri === '"""') {
+          quote = tri;
+          i += 3;
+          continue;
+        }
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") {
+        depth += 1;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        depth -= 1;
+      }
+      i += 1;
+    }
+
+    if (depth !== 0) continue;
+
+    const paramsRaw = src.slice(openIdx + 1, i - 1);
+    const paramParts: string[] = [];
+    let cur = "";
+    let pDepth = 0;
+    let pQuote: string | null = null;
+    let pComment = false;
+
+    for (let j = 0; j < paramsRaw.length; j += 1) {
+      const ch = paramsRaw[j];
+      if (pComment) {
+        if (ch === "\n") pComment = false;
+        continue;
+      }
+      if (pQuote) {
+        if (pQuote.length === 3) {
+          if (paramsRaw.slice(j, j + 3) === pQuote) {
+            cur += pQuote;
+            pQuote = null;
+            j += 2;
+            continue;
+          }
+        } else if (ch === "\\") {
+          cur += paramsRaw.slice(j, j + 2);
+          j += 1;
+          continue;
+        } else if (ch === pQuote) {
+          pQuote = null;
+        }
+        cur += ch;
+        continue;
+      }
+      if (ch === "#") {
+        pComment = true;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        const tri = paramsRaw.slice(j, j + 3);
+        if (tri === "'''" || tri === '"""') {
+          pQuote = tri;
+          cur += tri;
+          j += 2;
+          continue;
+        }
+        pQuote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") {
+        pDepth += 1;
+        cur += ch;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        pDepth = Math.max(0, pDepth - 1);
+        cur += ch;
+      } else if (ch === "," && pDepth === 0) {
+        paramParts.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) {
+      paramParts.push(cur.trim());
+    }
+
+    let requiredArgs = 0;
+    let totalArgs = 0;
+    for (const part of paramParts) {
+      if (!part || part === "/" || part === "*" || part.startsWith("*")) {
+        continue;
+      }
+      totalArgs += 1;
+      let hasDefault = false;
+      let d = 0;
+      let q: string | null = null;
+      for (let k = 0; k < part.length; k += 1) {
+        const ch = part[k];
+        if (q) {
+          if (ch === "\\") {
+            k += 1;
+            continue;
+          }
+          if (ch === q) q = null;
+          continue;
+        }
+        if (ch === "'" || ch === '"') {
+          q = ch;
+        } else if (ch === "(" || ch === "[" || ch === "{") {
+          d += 1;
+        } else if (ch === ")" || ch === "]" || ch === "}") {
+          d = Math.max(0, d - 1);
+        } else if (ch === "=" && d === 0) {
+          hasDefault = true;
+          break;
+        }
+      }
+      if (!hasDefault) {
+        requiredArgs += 1;
+      }
+    }
+
+    candidates.push({
+      name: fnName,
+      required_args: requiredArgs,
+      total_args: totalArgs,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+  const preferred = preferredName?.trim();
+  if (preferred) {
+    const matched = candidates.find((c) => c.name === preferred);
+    if (matched) return matched;
+  }
+  return candidates[0];
+}

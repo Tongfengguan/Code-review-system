@@ -29,7 +29,7 @@ const emit = defineEmits<{
   (e: "update:languageFilter", val: "" | AssignmentLanguage): void;
   (e: "reset"): void;
   (e: "refresh"): void;
-  (e: "go-workbench", assignmentId: string): void;
+  (e: "go-workbench", assignmentId: string, submissionId?: string): void;
 }>();
 </script>
 
@@ -64,13 +64,13 @@ const emit = defineEmits<{
           "
         >
           <option value="">全部状态</option>
-          <option value="correct">已通过 (correct)</option>
-          <option value="ai_passed">AI 已达标 (ai_passed)</option>
-          <option value="pending_teacher">待教师终审 (pending_teacher)</option>
-          <option value="returned">教师退回 (returned)</option>
-          <option value="ai_rejected">AI 需修改 (ai_rejected)</option>
-          <option value="superseded">已被新版覆盖 (superseded)</option>
-          <option value="failed">评审异常 (failed)</option>
+          <option value="correct">已通过 / AC</option>
+          <option value="ai_passed">AI 已达标（待整组提交）</option>
+          <option value="pending_teacher">待教师终审</option>
+          <option value="returned">教师退回修改</option>
+          <option value="ai_rejected">未通过 / WA</option>
+          <option value="superseded">已被新版覆盖</option>
+          <option value="failed">评审异常</option>
         </select>
 
         <select
@@ -123,16 +123,44 @@ const emit = defineEmits<{
                 <span class="ver-pill">v{{ row.version_no }}</span>
               </td>
               <td class="col-title-td">
-                <button
-                  type="button"
-                  class="table-link"
-                  @click="emit('go-workbench', row.assignment_id)"
-                >
-                  {{ row.assignment_title }}
-                </button>
+                <div class="title-with-src">
+                  <button
+                    type="button"
+                    class="table-link"
+                    @click="emit('go-workbench', row.assignment_id, row.id)"
+                  >
+                    {{ row.assignment_title }}
+                  </button>
+                  <span
+                    class="ec-badge src-mini"
+                    :class="row.source_type === 'set' ? 'b-blue' : 'b-gray'"
+                    :title="row.set_title || undefined"
+                  >
+                    {{
+                      row.source_type === "set"
+                        ? row.set_title
+                          ? `套题 · ${row.set_title}`
+                          : "班级套题"
+                        : row.is_public_training
+                          ? "公开日常训练"
+                          : "公开题库"
+                    }}
+                  </span>
+                </div>
               </td>
               <td>
-                <span class="ec-badge" :class="getStudentStatusBadge(row.status).badgeClass">
+                <span
+                  v-if="row.is_public_training"
+                  class="ec-badge"
+                  :class="row.status === 'correct' ? 'b-green' : 'b-red'"
+                >
+                  {{ row.status === "correct" ? "AC" : "WA" }}
+                </span>
+                <span
+                  v-else
+                  class="ec-badge"
+                  :class="getStudentStatusBadge(row.status).badgeClass"
+                >
                   <AppIcon :name="getStudentStatusBadge(row.status).icon" :size="12" />
                   {{ getStudentStatusBadge(row.status).label }}
                 </span>
@@ -144,9 +172,12 @@ const emit = defineEmits<{
                     : "—"
                 }}
               </td>
-              <td class="ec-mono">{{ row.ai_score != null ? `${row.ai_score}` : "—" }}</td>
               <td class="ec-mono">
-                <strong v-if="row.final_score != null" class="teal-num">
+                {{ !row.is_public_training && row.ai_score != null ? `${row.ai_score}` : "—" }}
+              </td>
+              <td class="ec-mono">
+                <span v-if="row.is_public_training" class="muted-cell">不计分</span>
+                <strong v-else-if="row.final_score != null" class="teal-num">
                   {{ row.final_score }}
                 </strong>
                 <span v-else class="muted-cell">—</span>
@@ -161,9 +192,10 @@ const emit = defineEmits<{
                 <button
                   type="button"
                   class="ec-btn ec-btn-ghost ec-btn-sm"
-                  @click="emit('go-workbench', row.assignment_id)"
+                  title="直达该历史版本的只读代码与评审报告"
+                  @click="emit('go-workbench', row.assignment_id, row.id)"
                 >
-                  查看
+                  查看快照
                 </button>
               </td>
             </tr>
@@ -333,5 +365,19 @@ const emit = defineEmits<{
 
 .table-link:hover {
   text-decoration: underline;
+}
+.title-with-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.src-mini {
+  font-size: 10.8px;
+  padding: 1px 6px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>
