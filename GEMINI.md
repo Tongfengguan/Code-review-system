@@ -21,7 +21,7 @@
 - **后端**：Python 3.11+（标准 `venv + pip` 管理）、FastAPI、`asyncio`、Pydantic v2、SQLAlchemy 2.0 Async（`expire_on_commit=False`）、`asyncpg`、Alembic（`async` 模板）、`pyjwt`、`pwdlib[argon2,bcrypt]`、`docker`（`docker-py`）、`openai`（`AsyncOpenAI`）、`ruff`、`pytest`、`pytest-asyncio`。
 - **数据库**：PostgreSQL 16（通过 `docker-compose.yml` 本地运行）。
 - **沙箱镜像**：单容器定制镜像 `educode-sandbox:alpine`（基于 `python:3.11-alpine`，仅安装 `gcc g++ musl-dev`，非特权用户 `1000:1000`）。
-- **前端**：Vue 3（`<script setup lang="ts">`）+ TypeScript + Pinia + Vue Router + Vite + **UI 组件库（Element Plus）** + 路由级懒加载 Monaco Editor（Python / C / C++）+ `markdown-it` + `DOMPurify`。
+- **前端**：Vue 3（`<script setup lang="ts">`）+ TypeScript + Pinia + Vue Router + Vite + **UI 组件库（Element Plus）** + 路由级懒加载 Monaco Editor（Python / C / C++）+ `markdown-it` + `KaTeX` + `DOMPurify`。
 - **主力大模型**：**DeepSeek**（OpenAI 兼容接口，如 `LLM_BASE_URL=https://api.deepseek.com`、`LLM_MODEL=deepseek-chat`），通过 `.env` 注入配置。
 
 ### 1.3 严格裁剪红线（严禁过度设计）
@@ -60,15 +60,16 @@
 ```text
 Code review system/
 ├── backend/
-│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、12 表 ORM、状态机与 /api/v1 接口
-│   │   ├── api/              # 路由层（auth / assignments / submissions / review_stream / teacher_assignments / teacher_reviews / teacher_students / teacher_classes / teacher_bank / teacher_sets / teacher_set_reviews / student_sets / leaderboard / profile / solutions）
+│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、12 表 ORM、状态机与 53 个 /api/v1 接口
+│   │   ├── api/              # 15 个路由模块（auth / assignments / submissions / review_stream / teacher_assignments / teacher_reviews / teacher_students / teacher_classes / teacher_bank / teacher_sets / teacher_set_reviews / student_sets / leaderboard / profile / solutions）
 │   │   ├── core/             # config.py / security.py / database.py
 │   │   ├── models/           # 12 张物理表 ORM（5 张核心评审表 + solution_posts + 6 张班级/套题/整组提交表）
 │   │   ├── schemas/          # 业务网关 REST DTO（鉴权与注册导入/作业/提交/排行榜/终审/学情统计/公开题库/个人中心/题解/班级/私有题库/套题组卷）
-│   │   ├── services/         # 业务逻辑、ZIP 导题解析、班级与组题加权编排、两段短事务编排
-│   │   └── scripts/          # seed_db.py（幂等种子初始化）/ seed_demo_class.py（可选 50 人演示班级数据填充）
+│   │   ├── services/         # _common.py 公共辅助、业务逻辑、ZIP 导题解析、班级/私有题库/组题加权编排、两段短事务编排
+│   │   └── scripts/          # seed_db.py（幂等种子初始化，含演示班级/私有题库/分班套题）/ seed_demo_class.py（可选 50 人演示班级数据填充）
 │   ├── review_engine/        # 独立轻量 AI 评审内核子包（进程内直调，零 Web/ORM 依赖）
 │   │   ├── schemas.py        # 评审流水线核心 Pydantic 契约、SSE StageEvent 与 L1 校验规则（含 L1_SCORE_OOB）
+│   │   ├── redaction.py      # 换行归一化、隐藏用例脱敏与安全文本清洗公共模块
 │   │   ├── static_analyzer.py
 │   │   ├── sandbox_runner.py
 │   │   ├── truncator.py
@@ -80,17 +81,20 @@ Code review system/
 ├── sandbox/
 │   ├── Dockerfile            # educode-sandbox:alpine 多语言加固镜像
 │   └── exec_runner.py        # 容器内零第三方依赖双语言执行器（含动态 Nonce 哨兵与 Python 子进程隔离）
-├── frontend/                 # Vue 3 + TS + Pinia + Element Plus + Monaco
+├── frontend/                 # Vue 3 + TS + Pinia + Element Plus + Monaco + KaTeX
 │   └── src/
 │       ├── types/api.ts      # 与后端严格对齐的 TypeScript 镜像类型
 │       ├── api/              # http.ts / sseClient.ts / endpoints.ts
 │       ├── stores/
 │       ├── router/
-│       ├── components/       # 含 editor/MonacoAnnotationBridge、teacher/AssignmentFormDrawer、ReviewWorkspacePanel、StudentImportDialog 等
-│       └── views/            # 师生双端共 8 个路由视图页面（含登录/教师注册、公开题库、个人中心与单题学情统计）
-├── datasets/                 # seed_assignments.json（4 道课程题）/ public_problems.json（5 道 C++ 公开训练题）/ eval_20_samples.jsonl
+│       ├── styles/theme.css  # 奶油雾紫全局设计 Token 与 Element Plus 主题变量覆写
+│       ├── composables/      # useDebouncedWatch / useLogout / useMonacoBridge / useWorkbenchReviewStream
+│       ├── utils/            # browser / evidence / format / markdown（含 KaTeX + DOMPurify）
+│       ├── components/       # common / editor / profile / review / teacher / workbench 与抽屉弹窗（含 MascotFeedbackPopup 等）
+│       └── views/            # 师生双端共 13 个路由视图页面（通用 2 页 + 学生端 4 页 + 教师端 7 页）
+├── datasets/                 # seed_assignments.json（4 道课程题）/ public_problems.json（5 道 C++ 公开训练题）/ eval_20_samples.jsonl（20 份评测样本）/ demo_class_plans.json（50 人演示班级方案）
 ├── scripts/                  # start_dev.py（一键启动编排）与 20 份轻量对比评测脚本及报告
-├── tests/                    # FN-01~08 功能测试、SEC-01~06 安全测试、扩展接口与 ISS 回归单元测试
+├── tests/                    # 16 个测试文件（224 离线 + 4 live_llm）：FN-01~08、SEC-01~06、班级/私有题库/组题加权、扩展接口与 ISS 回归单元测试
 ├── start.ps1 / start.bat     # Windows 一键启动入口
 ├── docker-compose.yml        # PostgreSQL 16 本地开发编排
 ├── .env.example              # 环境变量模板（严禁提交真实 .env）
@@ -99,7 +103,7 @@ Code review system/
 
 **边界纪律**：
 - `backend/review_engine/` 必须保持纯净，**禁止导入 `fastapi`、`sqlalchemy` 或 `backend/app/` 下任何模块**；纯 Web 业务请求/响应 DTO 统一放入 `backend/app/schemas/`，不得塞入 `review_engine/schemas.py`。
-- 每次修改契约（评审 Schema / 6 张物理表字段 / 27 个 `/api/v1` 接口 DTO / SSE 事件格式），必须同步对齐 `backend/review_engine/schemas.py`、`backend/app/schemas/` 与 `frontend/src/types/api.ts`。
+- 每次修改契约（评审 Schema / 12 张物理表字段 / 53 个 `/api/v1` 接口 DTO / SSE 事件格式），必须同步对齐 `backend/review_engine/schemas.py`、`backend/app/schemas/` 与 `frontend/src/types/api.ts`。
 
 ---
 
@@ -147,7 +151,7 @@ Code review system/
    - **并发限流前置与零泄漏（防 `200` 后无法返 `429`）**：在返回 `StreamingResponse` 开始推流前（短事务 1 之前带超时等待获取 `REVIEW_CONCURRENCY_SEM = asyncio.Semaphore(4)`；若获取超时直接返回 HTTP `429 Too Many Requests`，不产生脏提交记录；一旦获取成功无论在短事务 1 异常、建流前中止还是流式生成器退出阶段均保证可靠释放，零信号量泄漏）。
    - **短事务 1 与 0-Token 缓存复用**：按 `(assignment_id, student_id)` 升序 `(version_no, id)` 加组级 `SELECT ... FOR UPDATE` 行锁，校验截止时间、`correct` 锁定与并发 `ai_reviewing` 冲突；命中同 `(assignment_id, student_id, filename, code_sha256)` 历史非降级有效报告（且晚于作业最后修改时间 `assignments.updated_at`）时可直接 0-Token 秒级复用，否则写入 `submissions(status='ai_reviewing')` 后**立即提交并关闭 DB 会话**。
    - **流式运行期（0 DB 连接占用）**：每 15s 无业务事件时发送 `: keep-alive\n\n` 心跳，监听 `request.is_disconnected()` 及时取消后台流水线任务。
-   - **短事务 2**：与 `tx1`、教师终审保持严格一致的 `(assignment_id, student_id)` 升序 `(version_no, id)` 组级 `SELECT ... FOR UPDATE` 行锁，校验 `sub.status == 'ai_reviewing'` 幂等前提及 `version_no` 单调版本保护（杜绝被僵尸巡检回收的旧版复活覆盖新版，消除 Read Committed 下与教师标 `correct` 的竞态与死锁）；落库 `review_reports`，按确定性综合门控 `evaluate_ai_gate` 裁决流转：仅当**全量公开与隐藏测试 100% 通过、非短路、非签名门控、非降级（`is_degraded=False`）且 `overall_score >= ai_pass_threshold`** 时过审——先将同生同题旧 `pending_teacher` 行更新为 `superseded` 并执行 `await session.flush()`，再将本次提交更新为 `pending_teacher`；若触发模型降级（`is_degraded=True`）、测试结果缺失或沙箱基础设施异常则置为 `failed`（绝不误放行入教师队列）；其余（语法/签名短路、任一测试用例未通过或建议分未达门槛）一律置 `ai_rejected`。
+   - **短事务 2**：与 `tx1`、教师终审保持严格一致的 `(assignment_id, student_id)` 升序 `(version_no, id)` 组级 `SELECT ... FOR UPDATE` 行锁，校验 `sub.status == 'ai_reviewing'` 幂等前提及 `version_no` 单调版本保护（杜绝被僵尸巡检回收的旧版复活覆盖新版，消除 Read Committed 下与教师标 `correct` 的竞态与死锁）；落库 `review_reports`，按确定性综合门控 `evaluate_ai_gate` 裁决流转：仅当**全量公开与隐藏测试 100% 通过、非短路、非签名门控、非降级（`is_degraded=False`）且 `overall_score >= ai_pass_threshold`** 时过审——若为套题子题（`scope == 'set_item'`）则暂存为 `ai_passed`（保留历次最高 AI 分且不入单题教师队列，待整组全部题目达标后由学生调用 `POST /api/v1/sets/{set_id}/submit` 整组送审 `set_submissions(status='pending_teacher')` 并锁定各子题）；若为公开题或独立题，则先将同生同题旧 `pending_teacher` 行更新为 `superseded` 并执行 `await session.flush()`，再将本次提交更新为 `pending_teacher`；若触发模型降级（`is_degraded=True`）、测试结果缺失或沙箱基础设施异常则置为 `failed`（绝不误放行入教师队列）；其余（语法/签名短路、任一测试用例未通过或建议分未达门槛）一律置 `ai_rejected`。
    - **异常与僵尸态兜底**：流式生成器 `finally` 捕获取消或异常时执行补偿短事务将记录置 `failed`；FastAPI `lifespan` 启动时及后台定时巡检协程自动回收超过 3 分钟（统一按 `datetime.now(timezone.utc)` 比对）仍停留在 `ai_reviewing` 的僵尸记录（置为 `failed`）。
 3. **试运行（Dry-Run）约束**：
    - `POST /api/v1/assignments/{id}/dry-run` 严格 0 LLM 调用、仅跑公开用例、不写入 `submissions` 表。
@@ -174,15 +178,15 @@ Code review system/
 
 ## 7. 前端工程与交互规范
 
-1. **Element Plus 组件库与原型视觉对齐**：
+1. **Element Plus 组件库与奶油雾紫视觉主题**：
    - 统一引入 **Element Plus** 作为基础交互组件库（Table、Drawer、Dialog、Form、Select、Tag、ElMessage 等），禁止混用多套 UI 组件库。
-   - **视觉还原准则**：页面骨架、紧凑信息密度与交互流程严格对齐外层 `原型预览/登录页.html`、`学生端.html`、`教师端.html`——在全局样式中以原型设计 Token（如主色 `#2563eb`、`6px` 圆角、`32px` 紧凑按钮、胶囊状态徽章与暗色编辑器栏 `#1e1e1e`/`#252526`）覆写 Element Plus CSS 主题变量，配合 Vue `<style scoped>` 还原紧凑刷题平台质感，避免落入松散的传统后台默认样式。
+   - **视觉主题准则**：在早期 `原型预览/*.html` 紧凑刷题平台信息密度骨架基础上，当前实现统一采用 `frontend/src/styles/theme.css` 定义的**「幽灵斗篷 · 奶油雾紫」暖象牙主题**（暖象牙画纸 `#F6F2EA`、云朵白卡片 `#FFFDF9`、雾紫主色 `#6C618A`、暖炭紫编辑器栏 `#282630` / `#1e1e1e`、`8px` 圆角、`32px` 紧凑按钮与胶囊状态徽章）覆写 Element Plus CSS 主题变量，配合 Vue `<style scoped>`、双侧独立收起展开工作台与 `MascotFeedbackPopup` 趣味贴纸互动反馈保持紧凑一致质感。
 2. **POST-SSE 消费与取消**：
    - 使用原生 `fetch` + `ReadableStream` + `TextDecoder({ stream: true })` + `AbortController` 封装 `frontend/src/api/sseClient.ts`，正确忽略 `: keep-alive` 心跳并防止中文跨 Chunk 乱码。
 3. **Monaco Editor 与安全渲染**：
    - 路由级按需懒加载 `monaco-editor`，注册 Python / C / C++ 高亮。
    - `MonacoAnnotationBridge` 必须通过 `model.uri` 隔离 Hover、禁用命令链接（`isTrusted: false`、`supportHtml: false`），在组件卸载及 `VersionDiffModal` 关闭时严格调用 `dispose()` 销毁实例与临时 `ITextModel`。
-   - AI 总结 Markdown 渲染强制使用 `markdown-it({ html: false })` + `DOMPurify.sanitize(dirty, { USE_PROFILES: { html: true } })` 严防 XSS。
+   - AI 总结、题面与题解 Markdown 渲染强制使用 `markdown-it({ html: false })` + `KaTeX` + `DOMPurify.sanitize(dirty, { USE_PROFILES: { html: true } })`（支持数学公式与安全净化）严防 XSS。
 4. **类型安全**：
    - 前端禁止滥用 `any`，所有接口请求与 SSE 载荷均引用 `frontend/src/types/api.ts`，提交前须通过 `npx vue-tsc --noEmit`。
 
@@ -192,7 +196,7 @@ Code review system/
 
 严格按照文档建议的**“契约冻结 → 最小垂直切片先行 → 四轨并行与双语扩展 → Eval-Driven TDD 收口”**推进：
 
-1. **Phase 0（契约冻结与骨架）**：在 `Code review system/` 内搭建 Monorepo、构建并验证 `educode-sandbox:alpine` 镜像、冻结 `review_engine/schemas.py` / 6 张物理表结构（5 张核心评审业务表 + `solution_posts` 题解社区扩展表，Alembic `0001`~`0004`） / 27 个 `/api/v1` 接口 `app/schemas/`（15 个核心业务闭环接口 + 12 个扩展接口） / `frontend/src/types/api.ts`。
+1. **Phase 0（契约冻结与骨架）**：在 `Code review system/` 内搭建 Monorepo、构建并验证 `educode-sandbox:alpine` 镜像、冻结 `review_engine/schemas.py` / 12 张物理表结构（5 张核心评审业务表 + `solution_posts` 题解社区表 + 6 张班级/私有题库/套题组卷与整组提交扩展表，Alembic `0001`~`0005`） / 53 个 `/api/v1` 接口 `app/schemas/`（15 个核心业务闭环接口 + 12 个账号/协同/训练扩展接口 + 26 个班级/私有题库/套题组卷加权接口） / `frontend/src/types/api.ts`。
 2. **最小垂直切片先行（Thin Vertical Slice）**：尽早用 1 道 Python 题打通“后端 POST-SSE 流式接口 ↔ 前端 Monaco 工作台”，提前消除行号偏移与 SSE 协议分歧。
 3. **Eval-Driven TDD**：在 Phase 1 建题库时同步产出 `datasets/eval_20_samples.jsonl`（2 道 Python + 2 道 C/C++，每题 5 份），供后续护栏回归与 Phase 6 一键评测复用。
 4. **Python 主干优先，C/C++ 独立分支扩展**：按 `language` 枚举清晰分发，互不侵入。
@@ -222,7 +226,7 @@ git commit -m "fix(guardrails): 修复L2代码片段行号提取边界"
 - `chore`：其他修改（如依赖更新）
 
 ### 9.2 AI 协作纪律
-- 修改已冻结的核心契约（Schema、6 张物理表字段、27 个 `/api/v1` API 路径、SSE 事件格式）前，必须先说明影响范围并征得确认。
+- 修改已冻结的核心契约（Schema、12 张物理表字段、53 个 `/api/v1` API 路径、SSE 事件格式）前，必须先说明影响范围并征得确认。
 - 每次修订 `GEMINI.md` 时，必须同步更新外层工作区根目录 `GEMINI.md` 与 `Code review system/GEMINI.md`。
 - 严禁向 Git 提交 `.env`、真实 `LLM_API_KEY`、数据库密码或本地临时运行文件（必须配置完善的 `.gitignore`）。
 - 每次阶段性开发结束，简明汇报已完成项、实测验证命令与结果，以及下一步计划。
