@@ -381,3 +381,39 @@ async def test_malformed_json_and_l1_error_separated_from_upstream_error() -> No
     # 独立校验辅助函数同样满足异常契约
     with pytest.raises(json.JSONDecodeError):
         parse_and_validate_review("{not_json")
+
+
+async def test_async_llm_client_aclose_and_shared_pool_reuse() -> None:
+    """验证 AsyncLLMClient 异步上下文关闭行为，以及服务层同循环单例复用与释放。"""
+    from app.services.review_service import close_shared_llm_clients, get_review_pipeline
+
+    # 1. 内部自建客户端支持 async with / aclose() 优雅释放
+    owned_sdk = MagicMock()
+    owned_sdk.close = AsyncMock()
+    with patch("review_engine.llm_client.AsyncOpenAI", return_value=owned_sdk):
+        async with AsyncLLMClient(api_key="sk-owned-close-test") as client:
+            assert client.openai_client is owned_sdk
+        owned_sdk.close.assert_awaited_once()
+        assert client.openai_client is None
+
+    # 2. 外部注入客户端不应被 AsyncLLMClient.aclose() 关闭
+    injected_sdk = MagicMock()
+    injected_sdk.close = AsyncMock()
+    injected_wrapper = AsyncLLMClient(openai_client=injected_sdk)
+    await injected_wrapper.aclose()
+    injected_sdk.close.assert_not_awaited()
+
+    # 3. 同一事件循环下 get_review_pipeline() 复用同一个 AsyncLLMClient 并在关闭时释放
+    pooled_sdk = MagicMock()
+    pooled_sdk.close = AsyncMock()
+    await close_shared_llm_clients()
+    with (
+        patch("app.services.review_service.settings.LLM_API_KEY", "sk-shared-pool-key"),
+        patch("review_engine.llm_client.AsyncOpenAI", return_value=pooled_sdk) as mock_cls,
+    ):
+        p1 = get_review_pipeline()
+        p2 = get_review_pipeline()
+        assert p1.llm_client is p2.llm_client
+        mock_cls.assert_called_once()
+        await close_shared_llm_clients()
+        pooled_sdk.close.assert_awaited_once()

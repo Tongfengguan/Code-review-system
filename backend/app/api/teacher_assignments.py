@@ -1,5 +1,6 @@
 """教师端发题管理与单题学情统计路由模块（接口 6~8）。"""
 
+import asyncio
 from typing import Annotated
 from uuid import UUID
 
@@ -41,7 +42,8 @@ async def parse_teacher_testcases_zip(
             detail=f"压缩包体积超过限制（最大 {MAX_ZIP_BYTES // (1024 * 1024)} MB）",
         )
     used_ids = {item.strip() for item in existing_case_ids.split(",") if item.strip()}
-    return parse_testcases_zip(
+    return await asyncio.to_thread(
+        parse_testcases_zip,
         zip_bytes=zip_bytes,
         language=language,
         existing_case_ids=used_ids,
@@ -95,7 +97,7 @@ async def get_assignment_stats(
                 parsed_status = StudentAssignmentViewStatus(clean)
             except ValueError as exc:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=f"非法的学生学情状态筛选值: {clean}",
                 ) from exc
 

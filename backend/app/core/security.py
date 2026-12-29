@@ -10,6 +10,8 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
+from pwdlib.hashers.argon2 import Argon2Hasher
+from pwdlib.hashers.bcrypt import BcryptHasher
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +20,9 @@ from app.core.database import get_db_session
 from app.models.user import User
 from app.schemas.enums import UserRole
 
-password_hasher = PasswordHash.recommended()
+# 默认使用 Argon2 生成新哈希，同时兼容验证旧 Bcrypt 哈希并支持 verify_and_update 透明升级
+password_hasher = PasswordHash((Argon2Hasher(), BcryptHasher()))
+DUMMY_PASSWORD_HASH = password_hasher.hash("educode_dummy_timing_guard")
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -49,6 +53,17 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return password_hasher.verify(plain_password, hashed_password)
     except Exception:
         return False
+
+
+def verify_and_update_password(
+    plain_password: str,
+    hashed_password: str,
+) -> tuple[bool, str | None]:
+    """校验明文密码并在算法/参数过时时返回升级后的新哈希，供登录路径无缝迁移。"""
+    try:
+        return password_hasher.verify_and_update(plain_password, hashed_password)
+    except Exception:
+        return False, None
 
 
 def create_access_token(
@@ -84,6 +99,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
             token,
             settings.JWT_SECRET,
             algorithms=[settings.JWT_ALGORITHM],
+            options={"require": ["exp", "sub", "iat"]},
         )
         if not isinstance(payload, dict) or "sub" not in payload or "role" not in payload:
             raise HTTPException(

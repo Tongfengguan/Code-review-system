@@ -13,12 +13,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import api_v1_router
 from app.core.config import settings
+from app.core.database import engine
 from app.services.review_service import (
+    close_shared_llm_clients,
     get_db_session_factory,
     recover_zombie_reviews,
     run_periodic_maintenance_loop,
 )
-from review_engine.sandbox_runner import cleanup_orphan_containers, configure_sandbox
+from review_engine.sandbox_runner import (
+    cleanup_orphan_containers,
+    close_docker_client,
+    configure_sandbox,
+)
 from review_engine.static_analyzer import ensure_ruff_available
 
 logger = logging.getLogger(__name__)
@@ -79,6 +85,12 @@ def create_app(
                 maintenance_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await maintenance_task
+            with contextlib.suppress(Exception):
+                await close_shared_llm_clients()
+            with contextlib.suppress(Exception):
+                await close_docker_client()
+            with contextlib.suppress(Exception):
+                await engine.dispose()
 
     application = FastAPI(
         title=settings.APP_NAME,
@@ -86,14 +98,17 @@ def create_app(
         lifespan=lifespan,
     )
 
+    cors_origins = (
+        list(settings.CORS_ORIGINS)
+        if settings.CORS_ORIGINS
+        else (["*"] if settings.is_development else [])
+    )
+    # 本系统全链路采用 Authorization: Bearer 令牌认证（非 Cookie），显式关闭 allow_credentials
+    # 以避免与通配 Origin / Methods / Headers 冲突并防范任意 Origin 反射风险
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=(
-            settings.CORS_ORIGINS
-            if settings.CORS_ORIGINS
-            else (["*"] if settings.is_development else [])
-        ),
-        allow_credentials=True,
+        allow_origins=cors_origins,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )

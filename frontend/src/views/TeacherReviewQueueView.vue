@@ -81,6 +81,7 @@ const diffBaseId = ref<string | null>(null);
 const diffTargetId = ref<string | null>(null);
 const diffLanguage = ref<AssignmentLanguage>("python");
 const diffTitle = ref<string>("代码历史版本差异对比");
+const diffTheme = ref<"vs-dark" | "vs">("vs-dark");
 
 const STATUS_TABS: readonly { key: QueueStatusTab; label: string }[] = [
   { key: "pending_teacher", label: "待终审" },
@@ -356,11 +357,13 @@ function handleOpenDiff(payload: {
   targetId: string;
   language: AssignmentLanguage;
   title: string;
+  theme: "vs-dark" | "vs";
 }): void {
   diffBaseId.value = payload.baseId;
   diffTargetId.value = payload.targetId;
   diffLanguage.value = payload.language;
   diffTitle.value = payload.title;
+  diffTheme.value = payload.theme;
   diffModalOpen.value = true;
 }
 
@@ -697,14 +700,14 @@ onBeforeUnmount(() => {
 
         <div v-if="totalItems > pageSize" class="queue-pagination">
           <el-pagination
-            small
+            v-model:current-page="page"
+            size="small"
             background
             layout="prev, pager, next"
-            :current-page="page"
             :page-size="pageSize"
             :total="totalItems"
             :pager-count="5"
-            @current-change="handlePageChange"
+            @change="handlePageChange"
           />
         </div>
       </aside>
@@ -721,6 +724,7 @@ onBeforeUnmount(() => {
         :can-next="canStepNext"
         @step="handleStep"
         @open-diff="handleOpenDiff"
+        @theme-change="(nextTheme) => (diffTheme = nextTheme)"
         @submit-decision="handleSubmitDecision"
         @retry-report="
           selectedSubmissionId ? loadSubmissionReport(selectedSubmissionId) : undefined
@@ -733,6 +737,7 @@ onBeforeUnmount(() => {
       v-model="diffModalOpen"
       :title="diffTitle"
       :language="diffLanguage"
+      :theme="diffTheme"
       :base-submission-id="diffBaseId"
       :target-submission-id="diffTargetId"
     />

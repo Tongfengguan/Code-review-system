@@ -123,7 +123,7 @@ async def create_teacher_class(
     name = req.name.strip()
     if not name:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="班级名称不能为空",
         )
     raw_code = (req.class_code or "").strip().upper()
@@ -181,7 +181,7 @@ async def update_teacher_class(
     name = req.name.strip()
     if not name:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="班级名称不能为空",
         )
     cls.name = name

@@ -51,7 +51,7 @@ def _normalize_solution_fields(
     code = normalize_newlines(req.code)
     if not title or not content_md or not code.strip():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="题解标题、思路说明与分享代码均不能为空",
         )
     return title, content_md, code

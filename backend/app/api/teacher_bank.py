@@ -43,7 +43,7 @@ async def get_bank_problems(
             parsed_status = BankProblemStatus(bank_status.strip())
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"非法的题库状态筛选值: {bank_status}",
             ) from exc
 

@@ -6,11 +6,11 @@ import json
 import tempfile
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from review_engine.sandbox_runner import SandboxRuntimeConfig, configure_sandbox
 
@@ -45,7 +45,10 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
     BACKEND_HOST: str = "127.0.0.1"
     BACKEND_PORT: int = Field(default=8000, ge=1, le=65535)
-    CORS_ORIGINS: list[str] = ["http://127.0.0.1:5173", "http://localhost:5173"]
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = [
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ]
     ALLOW_DEMO_ACCOUNTS: bool | None = None
 
     # 2. PostgreSQL 16 异步数据库连接

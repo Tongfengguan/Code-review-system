@@ -14,10 +14,16 @@ import asyncio
 import tempfile
 import tomllib
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
+from alembic.config import Config as AlembicConfig
+from fastapi import HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pwdlib.hashers.bcrypt import BcryptHasher
 from pydantic import ValidationError
 from pydantic_settings import SettingsError
 
@@ -28,13 +34,19 @@ from app.core.config import (
     REPO_ROOT,
     Settings,
 )
-from app.core.security import ensure_runtime_jwt_security
+from app.core.security import (
+    decode_access_token,
+    ensure_runtime_jwt_security,
+    verify_and_update_password,
+)
 from app.main import create_app
 from app.scripts.seed_db import ensure_demo_seed_allowed
+from review_engine import sandbox_runner
 from review_engine.sandbox_runner import (
     SandboxRuntimeConfig,
     _get_sandbox_semaphore,
     build_hardened_container_kwargs,
+    close_docker_client,
     configure_sandbox,
     get_runtime_dir,
     get_sandbox_config,
@@ -534,3 +546,109 @@ def test_docker_compose_postgres_binds_loopback_only() -> None:
     content = compose_path.read_text(encoding="utf-8")
     assert '"127.0.0.1:${POSTGRES_PORT:-5432}:5432"' in content
     assert '"${POSTGRES_PORT:-5432}:5432"' not in content
+
+
+# ==============================================================================
+# 6. Context7 代码审查专项回归：NoDecode CORS、代理隔离、Alembic 转义、JWT/pwdlib、CORS 策略
+# ==============================================================================
+
+
+def test_settings_cors_origins_supports_comma_separated_and_empty_env(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CORS_ORIGINS 标注 NoDecode 后可正常解析逗号分隔字符串、空字符串与 JSON 数组。"""
+    monkeypatch.setenv("CORS_ORIGINS", "http://a.example.com, http://b.example.com ")
+    cfg_csv = Settings(_env_file=None)
+    assert cfg_csv.CORS_ORIGINS == ["http://a.example.com", "http://b.example.com"]
+
+    monkeypatch.setenv("CORS_ORIGINS", "")
+    cfg_empty = Settings(_env_file=None)
+    assert cfg_empty.CORS_ORIGINS == []
+
+    monkeypatch.setenv("CORS_ORIGINS", '["http://c.example.com"]')
+    cfg_json = Settings(_env_file=None)
+    assert cfg_json.CORS_ORIGINS == ["http://c.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_hardened_kwargs_disables_config_proxy_and_closes_client() -> None:
+    """沙箱容器强制 use_config_proxy=False 防宿主机代理凭据注入，且支持优雅关闭 Docker 客户端。"""
+    kwargs = build_hardened_container_kwargs(
+        command=["python3", "-V"],
+        volumes={},
+        language="python",
+        run_id="proxy-isolation",
+    )
+    assert kwargs["environment"] == {}
+    assert kwargs["use_config_proxy"] is False
+
+    fake_client = MagicMock()
+    prev_client = sandbox_runner._DOCKER_CLIENT
+    sandbox_runner._DOCKER_CLIENT = fake_client
+    try:
+        await close_docker_client()
+        fake_client.close.assert_called_once()
+        assert sandbox_runner._DOCKER_CLIENT is None
+    finally:
+        sandbox_runner._DOCKER_CLIENT = prev_client
+
+
+def test_alembic_url_percent_escaping_preserves_encoded_password() -> None:
+    """Alembic ConfigParser 对 '%' 做插值转义后可无损还原含 URL 编码密码的连接串。"""
+    encoded_url = "postgresql+asyncpg://educode:P%40ssw%25rd@127.0.0.1:5432/educode_db"
+    cfg = AlembicConfig()
+    cfg.set_main_option("sqlalchemy.url", encoded_url.replace("%", "%%"))
+    assert cfg.get_main_option("sqlalchemy.url") == encoded_url
+
+
+def test_jwt_decode_requires_exp_sub_iat_claims() -> None:
+    """JWT 解码强制校验 exp / sub / iat 声明存在，拒绝缺少 exp 或 iat 的非标准令牌。"""
+    now = datetime.now(UTC)
+    secret = "replace_with_at_least_32_bytes_random_secret_key"
+    token_without_exp = jwt.encode(
+        {
+            "sub": "00000000-0000-0000-0000-000000000001",
+            "role": "student",
+            "iat": int(now.timestamp()),
+        },
+        secret,
+        algorithm="HS256",
+    )
+    token_without_iat = jwt.encode(
+        {
+            "sub": "00000000-0000-0000-0000-000000000001",
+            "role": "student",
+            "exp": int((now + timedelta(minutes=10)).timestamp()),
+        },
+        secret,
+        algorithm="HS256",
+    )
+
+    with pytest.raises(HTTPException) as exc_no_exp:
+        decode_access_token(token_without_exp)
+    assert exc_no_exp.value.status_code == 401
+
+    with pytest.raises(HTTPException) as exc_no_iat:
+        decode_access_token(token_without_iat)
+    assert exc_no_iat.value.status_code == 401
+
+
+def test_password_hasher_supports_bcrypt_verification_and_argon2_upgrade() -> None:
+    """pwdlib 支持校验旧 Bcrypt 哈希并返回升级后的 Argon2 新哈希。"""
+    bcrypt_hash = BcryptHasher().hash("LegacyPass123!")
+    valid, upgraded = verify_and_update_password("LegacyPass123!", bcrypt_hash)
+    assert valid is True
+    assert upgraded is not None
+    assert upgraded.startswith("$argon2")
+
+    bad_valid, bad_upgraded = verify_and_update_password("WrongPass!", bcrypt_hash)
+    assert bad_valid is False
+    assert bad_upgraded is None
+
+
+def test_cors_middleware_disables_credentials_for_bearer_api() -> None:
+    """Bearer 鉴权网关应关闭 allow_credentials，避免与通配 CORS 配置冲突。"""
+    app = create_app(enable_background_tasks=False)
+    cors_mw = next(mw for mw in app.user_middleware if mw.cls is CORSMiddleware)
+    assert cors_mw.kwargs.get("allow_credentials") is False

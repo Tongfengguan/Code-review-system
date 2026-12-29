@@ -1,7 +1,22 @@
 import { createPinia } from "pinia";
 import { createApp } from "vue";
-import ElementPlus from "element-plus";
-import "element-plus/dist/index.css";
+import {
+  ElConfigProvider,
+  ElDialog,
+  ElDrawer,
+  ElLoading,
+  ElPagination,
+  ElSelect,
+  ElTooltip,
+} from "element-plus";
+import "element-plus/es/components/dialog/style/css";
+import "element-plus/es/components/drawer/style/css";
+import "element-plus/es/components/loading/style/css";
+import "element-plus/es/components/message/style/css";
+import "element-plus/es/components/message-box/style/css";
+import "element-plus/es/components/pagination/style/css";
+import "element-plus/es/components/select/style/css";
+import "element-plus/es/components/tooltip/style/css";
 import "@/styles/theme.css";
 
 import App from "./App.vue";
@@ -13,7 +28,17 @@ const app = createApp(App);
 const pinia = createPinia();
 
 app.use(pinia);
-app.use(ElementPlus);
+for (const plugin of [
+  ElConfigProvider,
+  ElDialog,
+  ElDrawer,
+  ElLoading,
+  ElPagination,
+  ElSelect,
+  ElTooltip,
+]) {
+  app.use(plugin);
+}
 app.use(router);
 
 const authStore = useAuthStore(pinia);

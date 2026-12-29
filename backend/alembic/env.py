@@ -20,7 +20,8 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
 
 configured_url = (config.get_main_option("sqlalchemy.url") or "").strip()
 if not configured_url:
-    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+    # ConfigParser 对 '%' 启用插值语法，URL 编码密码（如 %40）须转义为 '%%'
+    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

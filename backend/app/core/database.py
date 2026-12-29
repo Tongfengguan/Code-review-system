@@ -22,7 +22,6 @@ class Base(DeclarativeBase):
 engine: AsyncEngine = create_async_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,
-    future=True,
 )
 
 # 强制开启 expire_on_commit=False，防止两段短事务或提交后属性访问触发 MissingGreenlet

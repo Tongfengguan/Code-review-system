@@ -331,7 +331,7 @@ async def get_teacher_review_queue(
             enum_status = SubmissionStatus(clean_status)
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"非法的队列状态筛选值: {clean_status}",
             ) from exc
         filters.append(Submission.status == enum_status.value)

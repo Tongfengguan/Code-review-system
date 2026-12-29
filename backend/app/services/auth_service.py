@@ -12,7 +12,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import DEMO_USERNAMES, settings
-from app.core.security import create_access_token, hash_password, verify_password
+from app.core.security import (
+    DUMMY_PASSWORD_HASH,
+    create_access_token,
+    hash_password,
+    verify_and_update_password,
+    verify_password,
+)
 from app.models.user import User
 from app.schemas.auth import (
     LoginRequest,
@@ -44,12 +50,31 @@ async def authenticate_and_issue_token(
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if user is None or not verify_password(req.password, user.password_hash):
+    if user is None:
+        # 对不存在账号同样在后台线程执行一次哑哈希校验，抵御响应耗时差异引发的账号枚举
+        await asyncio.to_thread(verify_password, req.password, DUMMY_PASSWORD_HASH)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号或密码错误",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    valid, updated_hash = await asyncio.to_thread(
+        verify_and_update_password,
+        req.password,
+        user.password_hash,
+    )
+    if not valid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="账号或密码错误",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if updated_hash is not None:
+        user.password_hash = updated_hash
+        user.updated_at = datetime.now(UTC)
+        await db.commit()
 
     access_token, expires_in = create_access_token(user_id=user.id, role=user.role)
     return TokenResponse(

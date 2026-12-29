@@ -254,6 +254,15 @@ function mathParenInlineRule(state: StateInline, silent: boolean): boolean {
   return true;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function renderKatexSafe(latex: string, displayMode: boolean): string {
   try {
     return katex.renderToString(latex, {
@@ -262,10 +271,27 @@ function renderKatexSafe(latex: string, displayMode: boolean): string {
       throwOnError: false,
       strict: false,
       trust: false,
+      maxSize: 10,
+      maxExpand: 1000,
     });
   } catch {
-    return latex;
+    return escapeHtml(latex);
   }
+}
+
+function externalLinkPlugin(markdown: MarkdownIt): void {
+  const defaultRender =
+    markdown.renderer.rules.link_open ??
+    ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+
+  markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+    const href = tokens[idx].attrGet("href") ?? "";
+    if (/^https?:\/\//i.test(href)) {
+      tokens[idx].attrSet("target", "_blank");
+      tokens[idx].attrSet("rel", "noopener noreferrer");
+    }
+    return defaultRender(tokens, idx, options, env, self);
+  };
 }
 
 function katexMathPlugin(markdown: MarkdownIt): void {
@@ -294,7 +320,9 @@ const md = new MarkdownIt({
   html: false,
   linkify: true,
   breaks: true,
-}).use(katexMathPlugin);
+})
+  .use(katexMathPlugin)
+  .use(externalLinkPlugin);
 
 export function renderSafeMarkdown(source: string | null | undefined): string {
   if (!source) {
@@ -303,6 +331,7 @@ export function renderSafeMarkdown(source: string | null | undefined): string {
   const rendered = md.render(source);
   return DOMPurify.sanitize(rendered, {
     USE_PROFILES: { html: true, svg: true },
+    ADD_ATTR: ["target"],
     FORBID_TAGS: ["style", "script", "iframe", "object", "embed"],
   });
 }

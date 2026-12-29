@@ -115,6 +115,7 @@ __all__ = [
     "build_sentinel_markers",
     "build_sentinel_regex",
     "cleanup_orphan_containers",
+    "close_docker_client",
     "configure_sandbox",
     "execute_in_hardened_container",
     "extract_last_sentinel_envelope",
@@ -270,6 +271,21 @@ async def _get_docker_client() -> docker.DockerClient:
     return _DOCKER_CLIENT
 
 
+def _reset_docker_client_sync() -> None:
+    """关闭并重置全局 docker-py 客户端，释放底层 HTTP/npipe 适配器连接池。"""
+    global _DOCKER_CLIENT
+    client = _DOCKER_CLIENT
+    _DOCKER_CLIENT = None
+    if client is not None:
+        with contextlib.suppress(Exception):
+            client.close()
+
+
+async def close_docker_client() -> None:
+    """异步关闭并重置全局 docker-py 客户端（供异常重建与 FastAPI lifespan 停机调用）。"""
+    await asyncio.to_thread(_reset_docker_client_sync)
+
+
 def validate_safe_filename(filename: str) -> str:
     """校验源码文件名不含任何目录分隔符或路径穿越特征。"""
     cleaned = filename.strip()
@@ -416,6 +432,7 @@ def build_hardened_container_kwargs(
         "tmpfs": tmpfs_mounts,
         "volumes": volumes,
         "environment": {},
+        "use_config_proxy": False,
         "labels": {
             "educode.sandbox": "true",
             "educode.run_id": run_id,
@@ -520,7 +537,7 @@ async def execute_in_hardened_container(
                 stderr=stderr_str,
             )
         except (DockerException, OSError):
-            _DOCKER_CLIENT = None
+            await close_docker_client()
             duration_ms = max(0, int((time.perf_counter() - t_infra0) * 1000))
             return RawContainerExecResult(
                 run_id=actual_run_id,
@@ -1310,7 +1327,7 @@ async def cleanup_orphan_containers(
             filters={"label": labels},
         )
     except (DockerException, OSError):
-        _DOCKER_CLIENT = None
+        await close_docker_client()
         return 0
     ref_utc = now_utc.astimezone(UTC) if now_utc is not None else datetime.now(UTC)
     removed_count = 0

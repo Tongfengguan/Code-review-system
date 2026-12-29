@@ -60,8 +60,10 @@ const emit = defineEmits<{
       targetId: string;
       language: AssignmentLanguage;
       title: string;
+      theme: "vs-dark" | "vs";
     }
   ): void;
+  (e: "theme-change", theme: "vs-dark" | "vs"): void;
   (e: "submit-decision", payload: TeacherReviewDecisionRequest): void;
   (e: "retry-report"): void;
 }>();
@@ -157,6 +159,11 @@ function jumpToCodeLine(lineNo: number | null | undefined): void {
   }
 }
 
+function handleToggleTheme(): void {
+  const nextTheme = monaco.toggleTheme();
+  emit("theme-change", nextTheme);
+}
+
 function handleOpenVersionDiff(): void {
   const item = props.queueItem;
   if (!item || !item.prev_submission_id) return;
@@ -165,6 +172,7 @@ function handleOpenVersionDiff(): void {
     targetId: item.submission_id,
     language: item.language,
     title: `${item.student_display_name} · 上一版本 vs 当前 v${item.version_no}`,
+    theme: editorTheme.value,
   });
 }
 </script>
@@ -190,7 +198,7 @@ function handleOpenVersionDiff(): void {
           variant="teacher"
           :theme="editorTheme"
           @adjust-font="(delta) => monaco.adjustFontSize(delta)"
-          @toggle-theme="monaco.toggleTheme()"
+          @toggle-theme="handleToggleTheme"
         >
           <template #left>
             <strong class="stu-name">

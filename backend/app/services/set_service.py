@@ -1527,7 +1527,7 @@ async def list_teacher_set_review_queue(
             enum_st = SetSubmissionStatus(clean_status)
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"非法的套题核验状态筛选值: {clean_status}",
             ) from exc
         filters.append(SetSubmission.status == enum_st.value)
@@ -1817,7 +1817,7 @@ async def submit_teacher_set_review_decision(
             item_final = override_map.get(asg.id, item_ai)
             if item_final < 0 or item_final > float(asg.max_score):
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=(
                         f"题目《{asg.title}》核定分 {item_final} 超出允许范围 "
                         f"[0, {float(asg.max_score)}]"

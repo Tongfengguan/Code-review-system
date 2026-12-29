@@ -216,6 +216,7 @@ class AsyncLLMClient:
         self.max_retries: int = int(raw_retries)
         self._sleep_fn = sleep_fn
 
+        self._owns_client: bool = False
         if openai_client is not None:
             self._client: AsyncOpenAI | None = openai_client
         elif self.api_key not in _API_KEY_PLACEHOLDERS:
@@ -226,6 +227,7 @@ class AsyncLLMClient:
                 max_retries=0,
                 timeout=self.timeout,
             )
+            self._owns_client = True
         else:
             self._client = None
 
@@ -233,6 +235,20 @@ class AsyncLLMClient:
     def openai_client(self) -> AsyncOpenAI | None:
         """暴露底层 AsyncOpenAI 实例（供测试校验 max_retries=0 等配置）。"""
         return self._client
+
+    async def aclose(self) -> None:
+        """显式关闭内部自建的 AsyncOpenAI 异步 HTTP 客户端以释放连接池（外部注入实例不关闭）。"""
+        if self._owns_client and self._client is not None:
+            client = self._client
+            self._client = None
+            self._owns_client = False
+            await client.close()
+
+    async def __aenter__(self) -> AsyncLLMClient:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.aclose()
 
     async def complete_json(
         self,

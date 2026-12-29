@@ -125,6 +125,13 @@ _LOOP_REVIEW_SEMAPHORES: weakref.WeakKeyDictionary[
     tuple[int, asyncio.Semaphore],
 ] = weakref.WeakKeyDictionary()
 
+_LLMClientConfigKey = tuple[str, str, str, float, int]
+_LOOP_LLM_CLIENTS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop,
+    tuple[_LLMClientConfigKey, AsyncLLMClient],
+] = weakref.WeakKeyDictionary()
+_PENDING_LLM_CLOSE_TASKS: set[asyncio.Task[None]] = set()
+
 
 @dataclass(frozen=True, slots=True)
 class PreparedStreamReview:
@@ -146,17 +153,66 @@ def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
     return AsyncSessionLocal
 
 
-def get_review_pipeline() -> ReviewPipeline:
-    """可覆盖的 4 步 AI 评审流水线依赖（生产环境直连真实 DeepSeek API，严禁内置伪造模型）。"""
-    llm_client = AsyncLLMClient(
+def _current_llm_config_key() -> _LLMClientConfigKey:
+    return (
+        settings.LLM_API_KEY,
+        settings.LLM_BASE_URL,
+        settings.LLM_MODEL,
+        float(settings.LLM_TIMEOUT_SEC),
+        int(settings.LLM_MAX_RETRIES),
+    )
+
+
+def _create_llm_client_from_settings() -> AsyncLLMClient:
+    return AsyncLLMClient(
         api_key=settings.LLM_API_KEY if settings.LLM_API_KEY else None,
         base_url=settings.LLM_BASE_URL,
         model=settings.LLM_MODEL,
         timeout=settings.LLM_TIMEOUT_SEC,
         max_retries=settings.LLM_MAX_RETRIES,
     )
+
+
+def get_shared_llm_client() -> AsyncLLMClient:
+    """按当前事件循环复用单例 AsyncLLMClient，避免每请求泄漏 AsyncOpenAI 连接池。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return _create_llm_client_from_settings()
+
+    cfg_key = _current_llm_config_key()
+    cached = _LOOP_LLM_CLIENTS.get(loop)
+    if cached is not None and cached[0] == cfg_key:
+        client = cached[1]
+        if client.openai_client is not None or not cfg_key[0]:
+            return client
+
+    if cached is not None:
+        old_client = cached[1]
+        close_task = loop.create_task(old_client.aclose())
+        _PENDING_LLM_CLOSE_TASKS.add(close_task)
+        close_task.add_done_callback(_PENDING_LLM_CLOSE_TASKS.discard)
+
+    new_client = _create_llm_client_from_settings()
+    _LOOP_LLM_CLIENTS[loop] = (cfg_key, new_client)
+    return new_client
+
+
+async def close_shared_llm_clients() -> None:
+    """在 FastAPI lifespan 关闭阶段释放当前事件循环缓存的 AsyncOpenAI 连接池。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    cached = _LOOP_LLM_CLIENTS.pop(loop, None)
+    if cached is not None:
+        await cached[1].aclose()
+
+
+def get_review_pipeline() -> ReviewPipeline:
+    """可覆盖的 4 步 AI 评审流水线依赖（生产环境直连真实 DeepSeek API，严禁内置伪造模型）。"""
     return ReviewPipeline(
-        llm_client=llm_client,
+        llm_client=get_shared_llm_client(),
         sandbox_config=settings.to_sandbox_config(),
     )
 

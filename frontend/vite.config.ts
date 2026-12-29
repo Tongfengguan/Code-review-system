@@ -17,9 +17,19 @@ export default defineConfig({
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
-        manualChunks: {
-          "vue-vendor": ["vue", "vue-router", "pinia"],
-          "element-plus": ["element-plus"],
+        manualChunks(id) {
+          if (id.includes("node_modules/element-plus") || id.includes("node_modules/@element-plus")) {
+            return "element-plus";
+          }
+          if (
+            id.includes("node_modules/vue/") ||
+            id.includes("node_modules/@vue/") ||
+            id.includes("node_modules/vue-router/") ||
+            id.includes("node_modules/pinia/")
+          ) {
+            return "vue-vendor";
+          }
+          return undefined;
         },
       },
     },

@@ -84,6 +84,7 @@ const diffBaseId = ref<string | null>(null);
 const diffTargetId = ref<string | null>(null);
 const diffLanguage = ref<AssignmentLanguage>("python");
 const diffTitle = ref<string>("代码历史版本差异对比");
+const diffTheme = ref<"vs-dark" | "vs">("vs-dark");
 
 const STATUS_TABS: readonly { key: SetQueueTab; label: string }[] = [
   { key: "pending_teacher", label: "待终审" },
@@ -359,11 +360,13 @@ function handleOpenDiff(payload: {
   targetId: string;
   language: AssignmentLanguage;
   title: string;
+  theme: "vs-dark" | "vs";
 }): void {
   diffBaseId.value = payload.baseId;
   diffTargetId.value = payload.targetId;
   diffLanguage.value = payload.language;
   diffTitle.value = payload.title;
+  diffTheme.value = payload.theme;
   diffModalOpen.value = true;
 }
 
@@ -543,6 +546,7 @@ onMounted(async () => {
             :report-error="reportError"
             :hide-grading-bar="true"
             @open-diff="handleOpenDiff"
+            @theme-change="(nextTheme) => (diffTheme = nextTheme)"
             @retry-report="activeSetItem && loadActiveProblemReport(activeSetItem)"
           />
         </div>
@@ -693,6 +697,7 @@ onMounted(async () => {
       :target-submission-id="diffTargetId"
       :language="diffLanguage"
       :title="diffTitle"
+      :theme="diffTheme"
     />
   </div>
 </template>
