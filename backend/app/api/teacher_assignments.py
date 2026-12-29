@@ -2,9 +2,20 @@
 
 import asyncio
 from typing import Annotated
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
@@ -20,9 +31,34 @@ from app.schemas.enums import AssignmentLanguage, StudentAssignmentViewStatus
 from app.schemas.teacher import TeacherAssignmentStatsResponse
 from app.services.assignment_service import create_assignment, update_assignment
 from app.services.teacher_service import get_teacher_assignment_stats
-from app.services.testcase_zip_service import MAX_ZIP_BYTES, parse_testcases_zip
+from app.services.testcase_zip_service import (
+    MAX_ZIP_BYTES,
+    build_testcases_template_zip,
+    parse_testcases_zip,
+)
 
 router = APIRouter(prefix="/teacher/assignments", tags=["teacher-assignments"])
+
+
+@router.get("/testcases-template-zip")
+async def download_teacher_testcases_template_zip(
+    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    language: Annotated[AssignmentLanguage, Query()] = AssignmentLanguage.CPP,
+) -> Response:
+    """教师端下载标准测试样例 .zip 模板（1.in/1.out ~ 6.in/6.out）。"""
+    _ = current_teacher
+    zip_bytes = await asyncio.to_thread(build_testcases_template_zip, language=language)
+    utf8_name = quote("样例模板.zip")
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="testcase_template.zip"; filename*=UTF-8\'\'{utf8_name}'
+            ),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/parse-testcases-zip", response_model=ZipTestCaseParseResponse)

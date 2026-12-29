@@ -2,8 +2,11 @@
 import { computed, ref } from "vue";
 import { ElMessage } from "element-plus";
 import type { AssignmentLanguage } from "@/types/api";
-import { parseTeacherTestcasesZipApi } from "@/api/endpoints";
-import { getApiErrorMessage } from "@/utils/browser";
+import {
+  downloadTeacherTestcasesTemplateZipApi,
+  parseTeacherTestcasesZipApi,
+} from "@/api/endpoints";
+import { downloadBlobFile, getApiErrorMessage } from "@/utils/browser";
 import { serializeCaseValueForLanguage } from "@/utils/evidence";
 import AppIcon from "@/components/AppIcon.vue";
 
@@ -40,6 +43,7 @@ const emit = defineEmits<{
 
 const zipInputRef = ref<HTMLInputElement | null>(null);
 const importingZip = ref<boolean>(false);
+const downloadingTemplate = ref<boolean>(false);
 const replaceExistingHiddenOnImport = ref<boolean>(false);
 const zipImportWarnings = ref<string[]>([]);
 
@@ -94,6 +98,22 @@ function removeTestCase(uid: number): void {
 function triggerZipPicker(): void {
   if (importingZip.value) return;
   zipInputRef.value?.click();
+}
+
+async function handleDownloadTemplateZip(): Promise<void> {
+  if (downloadingTemplate.value) return;
+  downloadingTemplate.value = true;
+  try {
+    const blob = await downloadTeacherTestcasesTemplateZipApi(props.language);
+    const filename =
+      props.language === "python" ? "样例模板_python.zip" : "样例模板.zip";
+    downloadBlobFile(blob, filename);
+    ElMessage.success(`已下载测试样例模板（${filename}，含 1.in/1.out ~ 6.in/6.out）`);
+  } catch (err: unknown) {
+    ElMessage.error(getApiErrorMessage(err, "下载测试样例模板失败，请稍后重试"));
+  } finally {
+    downloadingTemplate.value = false;
+  }
 }
 
 async function handleZipFileChange(event: Event): Promise<void> {
@@ -318,6 +338,16 @@ async function handleZipFileChange(event: Event): Promise<void> {
           @click="triggerZipPicker"
         >
           {{ importingZip ? "正在解析 .zip..." : "一键导入 .zip 隐藏样例" }}
+        </button>
+        <button
+          type="button"
+          class="ec-btn ec-btn-ghost ec-btn-sm"
+          :disabled="downloadingTemplate"
+          title="下载标准 .zip 测试样例模板（1.in/1.out ~ 6.in/6.out）"
+          @click="handleDownloadTemplateZip"
+        >
+          <AppIcon name="download" :size="13" />
+          {{ downloadingTemplate ? "正在下载..." : "下载样例模板" }}
         </button>
         <input
           ref="zipInputRef"

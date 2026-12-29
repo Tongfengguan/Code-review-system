@@ -19,12 +19,16 @@ export async function copyTextToClipboard(
   }
 }
 
-export function downloadCsvFile(csvContentWithBom: string, filename: string): void {
-  const blob = new Blob([csvContentWithBom], { type: "text/csv;charset=utf-8;" });
+export function downloadBlobFile(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+export function downloadCsvFile(csvContentWithBom: string, filename: string): void {
+  const blob = new Blob([csvContentWithBom], { type: "text/csv;charset=utf-8;" });
+  downloadBlobFile(blob, filename);
 }

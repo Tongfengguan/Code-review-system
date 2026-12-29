@@ -63,7 +63,14 @@ import type {
   UserProfileResponse,
   ZipTestCaseParseResponse,
 } from "@/types/api";
-import { httpDelete, httpGet, httpPost, httpPostFormData, httpPut } from "@/api/http";
+import {
+  httpDelete,
+  httpGet,
+  httpGetBlob,
+  httpPost,
+  httpPostFormData,
+  httpPut,
+} from "@/api/http";
 
 /** 接口 1: POST /api/v1/auth/login */
 export function loginApi(payload: LoginRequest): Promise<TokenResponse> {
@@ -241,6 +248,15 @@ export function runTeacherCustomSubmissionApi(
     `/api/v1/teacher/reviews/${encodeURIComponent(submissionId)}/run`,
     payload
   );
+}
+
+/** 教师端下载标准测试样例 .zip 模板（1.in/1.out ~ 6.in/6.out） */
+export function downloadTeacherTestcasesTemplateZipApi(
+  language: AssignmentLanguage
+): Promise<Blob> {
+  return httpGetBlob("/api/v1/teacher/assignments/testcases-template-zip", {
+    language,
+  });
 }
 
 /** 教师端上传 .zip 压缩包一键解析隐藏测试样例 */

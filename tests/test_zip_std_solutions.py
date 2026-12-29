@@ -31,7 +31,10 @@ from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models import Assignment, Submission, User
 from app.schemas.enums import AssignmentLanguage, SubmissionStatus, UserRole
-from app.services.testcase_zip_service import parse_testcases_zip
+from app.services.testcase_zip_service import (
+    build_testcases_template_zip,
+    parse_testcases_zip,
+)
 
 TEST_DB_NAME = "educode_test_db"
 
@@ -441,3 +444,88 @@ async def test_zip_upload_std_visibility_and_solution_forum_flow(api_env: dict[s
         headers=t1_headers,
     )
     assert t1_del_ok.status_code == 204
+
+    # 7. 教师可下载测试样例模板 .zip，且下载包可直接通过一键导入解析（学生调用返 403）
+    stu_tpl_denied = await client.get(
+        "/api/v1/teacher/assignments/testcases-template-zip",
+        headers=s1_headers,
+    )
+    assert stu_tpl_denied.status_code == 403
+
+    for lang_val in ("cpp", "c", "python"):
+        tpl_resp = await client.get(
+            "/api/v1/teacher/assignments/testcases-template-zip",
+            headers=t1_headers,
+            params={"language": lang_val},
+        )
+        assert tpl_resp.status_code == 200
+        assert tpl_resp.headers["content-type"].startswith("application/zip")
+        parsed_tpl = parse_testcases_zip(
+            zip_bytes=tpl_resp.content,
+            language=AssignmentLanguage(lang_val),
+        )
+        assert len(parsed_tpl.parsed_cases) == 6
+        assert parsed_tpl.warnings == []
+
+
+def test_build_testcases_template_zip_matches_expected_pairs() -> None:
+    cpp_zip = build_testcases_template_zip(AssignmentLanguage.CPP)
+    with zipfile.ZipFile(io.BytesIO(cpp_zip), "r") as zf:
+        assert sorted(zf.namelist()) == sorted(
+            [f"{i}.in" for i in range(1, 7)] + [f"{i}.out" for i in range(1, 7)]
+        )
+        assert zf.read("1.in") == b"1 1\n"
+        assert zf.read("1.out") == b"2\n"
+        assert zf.read("6.in") == b"99 1\n"
+        assert zf.read("6.out") == b"100\n"
+
+    py_zip = build_testcases_template_zip(AssignmentLanguage.PYTHON)
+    py_parsed = parse_testcases_zip(py_zip, AssignmentLanguage.PYTHON)
+    assert len(py_parsed.parsed_cases) == 6
+    assert py_parsed.warnings == []
+    assert py_parsed.parsed_cases[0].input == [1, 1]
+    assert py_parsed.parsed_cases[0].expected == 2
+    assert py_parsed.parsed_cases[5].input == [99, 1]
+    assert py_parsed.parsed_cases[5].expected == 100
+
+
+@pytest.mark.asyncio
+async def test_download_testcases_template_zip_route_offline() -> None:
+    from uuid import uuid4
+
+    from app.core.security import get_current_user
+
+    app = create_app(enable_background_tasks=False)
+    fake_teacher = User(
+        id=uuid4(),
+        username="tpl_teacher",
+        display_name="模板教师",
+        role=UserRole.TEACHER.value,
+        password_hash="x",
+    )
+    fake_student = User(
+        id=uuid4(),
+        username="tpl_student",
+        display_name="模板学生",
+        role=UserRole.STUDENT.value,
+        password_hash="x",
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        app.dependency_overrides[get_current_user] = lambda: fake_student
+        denied = await client.get("/api/v1/teacher/assignments/testcases-template-zip")
+        assert denied.status_code == 403
+
+        app.dependency_overrides[get_current_user] = lambda: fake_teacher
+        for lang_val in ("cpp", "c", "python"):
+            resp = await client.get(
+                "/api/v1/teacher/assignments/testcases-template-zip",
+                params={"language": lang_val},
+            )
+            assert resp.status_code == 200
+            assert resp.headers["content-type"].startswith("application/zip")
+            assert "attachment;" in resp.headers["content-disposition"]
+            parsed = parse_testcases_zip(resp.content, AssignmentLanguage(lang_val))
+            assert len(parsed.parsed_cases) == 6
+            assert parsed.warnings == []

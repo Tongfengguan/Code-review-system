@@ -237,3 +237,33 @@ export function httpPostFormData<TResponse>(
 ): Promise<TResponse> {
   return requestJson<TResponse>({ method: "POST", path, formData, signal });
 }
+
+export async function httpGetBlob(
+  path: string,
+  query?: QueryParams,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const url = buildUrl(path, query);
+  const headers = new Headers();
+  const token = getActiveAccessToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers,
+    signal,
+  });
+
+  if (!response.ok) {
+    const rawText = await response.text();
+    const { detail, code } = extractFastApiError(rawText, response.status);
+    if (response.status === 401 && !path.endsWith("/auth/login")) {
+      notifyUnauthorized();
+    }
+    throw new ApiHttpError(response.status, detail, code);
+  }
+
+  return response.blob();
+}

@@ -31,9 +31,44 @@ __all__ = [
     "MAX_TOTAL_UNCOMPRESSED_BYTES",
     "MAX_ZIP_BYTES",
     "ZipTestCaseParseResponse",
+    "build_testcases_template_zip",
     "parse_testcase_zip",
     "parse_testcases_zip",
 ]
+
+# 默认测试样例模板（6 组 1.in / 1.out ~ 6.in / 6.out）
+_TEMPLATE_CASE_PAIRS_CLIKE: tuple[tuple[str, str], ...] = (
+    ("1 1\n", "2\n"),
+    ("1 2\n", "3\n"),
+    ("2 2\n", "4\n"),
+    ("2 5\n", "7\n"),
+    ("8 8\n", "16\n"),
+    ("99 1\n", "100\n"),
+)
+
+_TEMPLATE_CASE_PAIRS_PYTHON: tuple[tuple[str, str], ...] = (
+    ("[1, 1]\n", "2\n"),
+    ("[1, 2]\n", "3\n"),
+    ("[2, 2]\n", "4\n"),
+    ("[2, 5]\n", "7\n"),
+    ("[8, 8]\n", "16\n"),
+    ("[99, 1]\n", "100\n"),
+)
+
+
+def build_testcases_template_zip(language: AssignmentLanguage) -> bytes:
+    """生成可直接通过一键导入解析的标准测试样例 .zip 模板（1.in/1.out ~ 6.in/6.out）。"""
+    pairs = (
+        _TEMPLATE_CASE_PAIRS_PYTHON
+        if language == AssignmentLanguage.PYTHON
+        else _TEMPLATE_CASE_PAIRS_CLIKE
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx, (in_text, out_text) in enumerate(pairs, start=1):
+            zf.writestr(f"{idx}.in", in_text.encode("utf-8"))
+            zf.writestr(f"{idx}.out", out_text.encode("utf-8"))
+    return buf.getvalue()
 
 
 def _natural_sort_key(text: str) -> list[int | str]:
