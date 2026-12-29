@@ -25,13 +25,24 @@ import {
 } from "@/api/endpoints";
 import { getApiErrorMessage } from "@/utils/browser";
 import { formatShortDateTime, getSetStatusBadge } from "@/utils/format";
+import AppIcon from "@/components/AppIcon.vue";
 import ReviewWorkspacePanel from "@/components/teacher/ReviewWorkspacePanel.vue";
 import VersionDiffModal from "@/components/VersionDiffModal.vue";
 
 type SetQueueTab = "pending_teacher" | "correct" | "returned";
 
+withDefaults(
+  defineProps<{
+    singlePendingCount?: number;
+  }>(),
+  {
+    singlePendingCount: 0,
+  }
+);
+
 const emit = defineEmits<{
   (e: "pending-count-change", count: number): void;
+  (e: "switch-mode", mode: "single" | "sets"): void;
 }>();
 
 const route = useRoute();
@@ -165,7 +176,23 @@ async function loadFilterOptions(): Promise<void> {
   }
 }
 
+let queueSeq = 0;
+
+function clearActiveSetSelection(): void {
+  detailSeq += 1;
+  reportSeq += 1;
+  loadingDetail.value = false;
+  loadingReport.value = false;
+  detailError.value = "";
+  reportError.value = "";
+  selectedSetSubmissionId.value = null;
+  activeSetDetail.value = null;
+  activeReport.value = null;
+  activeAssignmentDetail.value = null;
+}
+
 async function fetchQueue(preferId?: string | null): Promise<void> {
+  const qSeq = ++queueSeq;
   loadingQueue.value = true;
   queueError.value = "";
   try {
@@ -176,34 +203,38 @@ async function fetchQueue(preferId?: string | null): Promise<void> {
       page: 1,
       page_size: 50,
     });
+    if (qSeq !== queueSeq) return;
+
     queueItems.value = res.items;
     pendingTotalCount.value = res.pending_total_count;
     emit("pending-count-change", res.pending_total_count);
 
+    const visibleItems = displayedQueue.value;
     const target =
       preferId ??
       selectedSetSubmissionId.value ??
-      (res.items.length > 0 ? res.items[0].set_submission_id : null);
+      (visibleItems.length > 0 ? visibleItems[0].set_submission_id : null);
 
-    if (target && res.items.some((x) => x.set_submission_id === target)) {
+    if (target && visibleItems.some((x) => x.set_submission_id === target)) {
       selectedSetSubmissionId.value = target;
       await loadSetDetail(target);
-    } else if (res.items.length > 0) {
-      selectedSetSubmissionId.value = res.items[0].set_submission_id;
-      await loadSetDetail(res.items[0].set_submission_id);
+    } else if (visibleItems.length > 0) {
+      selectedSetSubmissionId.value = visibleItems[0].set_submission_id;
+      await loadSetDetail(visibleItems[0].set_submission_id);
     } else if (preferId) {
       // 从学情页直跳非当前 tab 的提交，直接加载详情
       selectedSetSubmissionId.value = preferId;
       await loadSetDetail(preferId);
     } else {
-      selectedSetSubmissionId.value = null;
-      activeSetDetail.value = null;
-      activeReport.value = null;
+      clearActiveSetSelection();
     }
   } catch (err: unknown) {
+    if (qSeq !== queueSeq) return;
     queueError.value = getApiErrorMessage(err, "加载套题待审队列失败");
   } finally {
-    loadingQueue.value = false;
+    if (qSeq === queueSeq) {
+      loadingQueue.value = false;
+    }
   }
 }
 
@@ -378,7 +409,22 @@ function handleOpenDiff(payload: {
 }
 
 watch([selectedClassId, selectedSetId, activeStatus], () => {
+  clearActiveSetSelection();
   void fetchQueue(null);
+});
+
+watch(displayedQueue, (items) => {
+  if (loadingQueue.value) return;
+  if (items.length === 0) {
+    if (selectedSetSubmissionId.value !== null || activeSetDetail.value !== null) {
+      clearActiveSetSelection();
+    }
+    return;
+  }
+  if (!items.some((x) => x.set_submission_id === selectedSetSubmissionId.value)) {
+    selectedSetSubmissionId.value = items[0].set_submission_id;
+    void loadSetDetail(items[0].set_submission_id);
+  }
 });
 
 defineExpose({
@@ -393,22 +439,21 @@ onMounted(async () => {
 
 <template>
   <div class="set-review-layout">
-    <!-- 左栏：套题待审队列 -->
+    <!-- 左栏：统一 3 行紧凑筛选 + 2 行学生套题卡 -->
     <aside class="col-list">
       <div class="list-filter">
-        <select v-model="selectedClassId" class="list-select" aria-label="按班级筛选">
-          <option value="">全部教学班级</option>
-          <option v-for="c in classes" :key="c.id" :value="c.id">
-            {{ c.name }} ({{ c.class_code }})
-          </option>
-        </select>
-
-        <select v-model="selectedSetId" class="list-select" aria-label="按作业套题筛选">
-          <option value="">全部作业套题</option>
-          <option v-for="s in sets" :key="s.id" :value="s.id">
-            {{ s.title }}
-          </option>
-        </select>
+        <div class="seg-mode-switch" role="tablist" aria-label="核验模式切换">
+          <button
+            type="button"
+            class="seg-btn"
+            @click="emit('switch-mode', 'single')"
+          >
+            独立题 ({{ singlePendingCount }})
+          </button>
+          <button type="button" class="seg-btn active">
+            套题整组 ({{ pendingTotalCount }})
+          </button>
+        </div>
 
         <div class="status-tabs">
           <button
@@ -426,12 +471,57 @@ onMounted(async () => {
           </button>
         </div>
 
-        <input
-          v-model="searchKeyword"
-          class="list-search"
-          type="text"
-          placeholder="搜索学生姓名 / 学号 / 套题名..."
-        />
+        <div class="filter-subrow">
+          <input
+            v-model="searchKeyword"
+            class="list-search"
+            type="text"
+            placeholder="搜姓名 / 学号 / 套题..."
+          />
+
+          <el-popover trigger="click" placement="bottom-start" :width="250">
+            <template #reference>
+              <button
+                type="button"
+                class="filter-pop-btn"
+                :class="{ 'has-filter': Boolean(selectedClassId || selectedSetId) }"
+              >
+                <span>筛选</span>
+                <AppIcon name="chevron-down" :size="11" />
+              </button>
+            </template>
+            <div class="filter-popover-body">
+              <div class="fp-field">
+                <label>教学班级</label>
+                <select v-model="selectedClassId" class="list-select" aria-label="按班级筛选">
+                  <option value="">全部教学班级</option>
+                  <option v-for="c in classes" :key="c.id" :value="c.id">
+                    {{ c.name }} ({{ c.class_code }})
+                  </option>
+                </select>
+              </div>
+              <div class="fp-field">
+                <label>作业套题</label>
+                <select v-model="selectedSetId" class="list-select" aria-label="按作业套题筛选">
+                  <option value="">全部作业套题</option>
+                  <option v-for="s in sets" :key="s.id" :value="s.id">
+                    {{ s.title }}
+                  </option>
+                </select>
+              </div>
+            </div>
+          </el-popover>
+
+          <button
+            type="button"
+            class="refresh-icon-btn"
+            title="刷新队列"
+            :disabled="loadingQueue"
+            @click="fetchQueue(selectedSetSubmissionId)"
+          >
+            <AppIcon name="refresh" :size="13" />
+          </button>
+        </div>
       </div>
 
       <div v-if="queueError" class="queue-err-box">
@@ -452,12 +542,11 @@ onMounted(async () => {
           @click="selectQueueItem(item.set_submission_id)"
         >
           <div class="si-top">
-            <div class="si-stu">
-              <strong>{{ item.student_display_name }}</strong>
-              <span v-if="item.student_no" class="si-no ec-mono">{{ item.student_no }}</span>
-            </div>
+            <strong class="si-name" :title="item.student_display_name">
+              {{ item.student_display_name }}
+            </strong>
             <span
-              class="ec-badge"
+              class="ec-badge si-badge"
               :class="getSetStatusBadge(item.status).badgeClass"
             >
               {{
@@ -468,62 +557,26 @@ onMounted(async () => {
             </span>
           </div>
 
-          <div class="si-title">{{ item.set_title }}</div>
-
-          <div class="si-meta">
-            <span>{{ item.class_names.join(" / ") || "教学班" }}</span>
-            <span>{{ item.item_count }} 题 · 第 {{ item.attempt_count }} 次提交</span>
-          </div>
-          <div v-if="item.submitted_at" class="si-time">
-            提交于 {{ formatShortDateTime(item.submitted_at) }}
+          <div class="si-sub-row">
+            <span class="si-title" :title="`${item.student_no || ''} · ${item.set_title}`">
+              <span v-if="item.student_no" class="ec-mono">{{ item.student_no }} · </span>
+              {{ item.set_title }}
+            </span>
+            <span class="si-cnt ec-mono">{{ item.item_count }}题</span>
           </div>
         </div>
       </div>
     </aside>
 
-    <!-- 右栏：整套核验工作区 -->
+    <!-- 右栏：整套核验工作区（合并原 2 层学生/切题条为单行 42px 切换条，释放代码区高度） -->
     <section v-loading="loadingDetail" class="set-workspace">
       <div v-if="!activeSetDetail && !loadingDetail" class="empty-ws">
         {{ detailError || "请从左侧队列选择一份学生整组作业提交进行人工核验" }}
       </div>
 
       <template v-else-if="activeSetDetail">
-        <!-- 顶部：套题汇总与切题栏 -->
+        <!-- 单行紧凑套题切题与加权汇总条 -->
         <div class="ws-top-strip">
-          <div class="ws-stu-row">
-            <div class="ws-stu-left">
-              <strong>{{ activeSetDetail.student_display_name }}</strong>
-              <span v-if="activeSetDetail.student_no" class="ec-mono muted">
-                ({{ activeSetDetail.student_no }})
-              </span>
-              <span class="sep">·</span>
-              <span class="set-name">{{ activeSetDetail.set_title }}</span>
-              <span
-                v-for="cn in activeSetDetail.class_names"
-                :key="cn"
-                class="ec-badge b-gray"
-              >
-                {{ cn }}
-              </span>
-            </div>
-
-            <div class="ws-score-pill">
-              <span>AI 加权总分：<strong class="ec-mono">{{ activeSetDetail.ai_weighted_score.toFixed(2) }}</strong></span>
-              <span class="sep">|</span>
-              <span>
-                当前核定加权分：
-                <strong class="ec-mono final-hl">
-                  {{
-                    activeSetDetail.status === "correct" && activeSetDetail.final_weighted_score != null
-                      ? activeSetDetail.final_weighted_score.toFixed(2)
-                      : projectedFinalWeightedScore.toFixed(2)
-                  }}
-                </strong>
-              </span>
-            </div>
-          </div>
-
-          <!-- 切题标签栏 -->
           <div class="prob-tabs">
             <button
               v-for="(it, idx) in activeSetDetail.items"
@@ -531,15 +584,28 @@ onMounted(async () => {
               type="button"
               class="ptab"
               :class="{ active: activeProblemIndex === idx }"
+              :title="`题 ${idx + 1}：${it.title}（权重 ${it.weight_percent}% · AI ${it.ai_score} 分）`"
               @click="selectProblemTab(idx)"
             >
               <span class="ptab-num">题 {{ idx + 1 }}</span>
               <span class="ptab-title">{{ it.title }}</span>
               <span class="ptab-w ec-mono">{{ it.weight_percent }}%</span>
-              <span class="ptab-sc ec-mono">
-                AI {{ it.ai_score.toFixed(0) }}
-              </span>
             </button>
+          </div>
+
+          <div class="ws-score-pill">
+            <span>AI <strong class="ec-mono">{{ activeSetDetail.ai_weighted_score.toFixed(1) }}</strong></span>
+            <span class="sep">·</span>
+            <span>
+              核定
+              <strong class="ec-mono final-hl">
+                {{
+                  activeSetDetail.status === "correct" && activeSetDetail.final_weighted_score != null
+                    ? activeSetDetail.final_weighted_score.toFixed(1)
+                    : projectedFinalWeightedScore.toFixed(1)
+                }}
+              </strong>
+            </span>
           </div>
         </div>
 
@@ -714,44 +780,142 @@ onMounted(async () => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: clamp(236px, 21vw, 290px) 1fr;
+  grid-template-columns: clamp(238px, 21vw, 290px) minmax(0, 1fr);
   overflow: hidden;
 }
 
 .col-list {
   border-right: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--subtle-2);
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
 .list-filter {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+}
+
+.seg-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  background: var(--subtle);
+  border-radius: 8px;
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  height: 27px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg-btn.active {
+  background: var(--ink-ribbon);
+  color: #fffdf9;
+  font-weight: 600;
+}
+
+.filter-subrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.filter-pop-btn {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.filter-pop-btn.has-filter {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+  font-weight: 600;
+}
+
+.refresh-icon-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.filter-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fp-field label {
+  font-size: 11.8px;
+  font-weight: 600;
+  color: var(--text-2);
 }
 
 .list-select,
 .list-search {
   width: 100%;
-  height: 32px;
-  border: 1px solid var(--border);
+  height: 30px;
+  border: 1px solid var(--border-strong);
   border-radius: 7px;
   padding: 0 9px;
-  font-size: 12.6px;
+  font-size: 12.4px;
   color: var(--text);
+  background: var(--subtle-2);
+  min-width: 0;
+}
+
+.list-search:focus,
+.list-select:focus {
+  outline: none;
   background: var(--surface);
+  border-color: var(--primary);
 }
 
 .status-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-  background: var(--subtle);
-  padding: 3px;
+  gap: 2px;
+  background: var(--subtle-2);
+  border: 1px solid var(--border-subtle);
+  padding: 2px;
   border-radius: 8px;
 }
 
@@ -759,36 +923,37 @@ onMounted(async () => {
   border: none;
   background: transparent;
   border-radius: 6px;
-  height: 28px;
-  font-size: 12px;
-  color: var(--text-2);
+  height: 26px;
+  font-size: 11.8px;
+  color: var(--muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
+  white-space: nowrap;
 }
 
 .ltab.active {
   background: var(--surface);
-  color: var(--primary);
-  font-weight: 600;
+  color: var(--primary-hover);
+  font-weight: 700;
   box-shadow: var(--shadow-xs);
 }
 
 .ltab-cnt {
-  background: var(--primary);
-  color: #fff;
-  font-size: 10.5px;
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+  font-size: 10.4px;
   padding: 0 5px;
   border-radius: 999px;
-  line-height: 16px;
+  font-weight: 700;
 }
 
 .queue-err-box {
   padding: 10px 12px;
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--red-soft);
+  color: var(--red-text);
   font-size: 12px;
   display: flex;
   justify-content: space-between;
@@ -813,17 +978,20 @@ onMounted(async () => {
 }
 
 .stu-item {
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border);
   border-radius: 9px;
-  padding: 10px 11px;
+  padding: 9px 10px;
   cursor: pointer;
   background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   transition: all 0.14s ease;
 }
 
 .stu-item:hover {
   border-color: var(--primary-border);
-  background: var(--subtle-2);
+  background: #fcfafe;
 }
 
 .stu-item.active {
@@ -836,42 +1004,47 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
 }
 
-.si-stu {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
+.si-name {
+  flex: 1;
+  min-width: 0;
   font-size: 13.2px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.si-no {
-  font-size: 11.4px;
+.si-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  flex-shrink: 0;
+}
+
+.si-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.6px;
   color: var(--muted);
+  min-width: 0;
 }
 
 .si-title {
-  margin-top: 4px;
-  font-size: 12.4px;
-  color: var(--text);
-  font-weight: 500;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.si-meta {
-  margin-top: 5px;
-  display: flex;
-  justify-content: space-between;
-  font-size: 11.4px;
-  color: var(--muted);
-}
-
-.si-time {
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--muted);
+.si-cnt {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--primary-hover);
 }
 
 .set-workspace {
@@ -891,33 +1064,15 @@ onMounted(async () => {
 }
 
 .ws-top-strip {
+  height: 42px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 10px 16px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.ws-stu-row {
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.ws-stu-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13.5px;
-}
-
-.set-name {
-  font-weight: 600;
-  color: var(--text);
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .sep {
@@ -927,43 +1082,53 @@ onMounted(async () => {
 .ws-score-pill {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
+  gap: 6px;
+  padding: 3px 10px;
   border-radius: 999px;
   background: var(--subtle);
   border: 1px solid var(--border-subtle);
-  font-size: 12.5px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .final-hl {
-  color: #16a34a;
-  font-size: 14px;
+  color: var(--green-text);
+  font-size: 13px;
 }
 
 .prob-tabs {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  flex-wrap: nowrap;
   gap: 6px;
-  padding-bottom: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.prob-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .ptab {
+  height: 28px;
   border: 1px solid var(--border);
-  background: var(--surface);
-  border-radius: 8px;
-  padding: 5px 10px;
-  font-size: 12.4px;
+  background: var(--subtle-2);
+  border-radius: 7px;
+  padding: 0 10px;
+  font-size: 12px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
-  max-width: 100%;
+  flex-shrink: 0;
   color: var(--text-2);
 }
 
 .ptab-title {
-  max-width: 180px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -971,8 +1136,8 @@ onMounted(async () => {
 .ptab.active {
   border-color: var(--primary);
   background: var(--primary-soft);
-  color: var(--primary);
-  font-weight: 600;
+  color: var(--primary-hover);
+  font-weight: 700;
 }
 
 .ptab-num {
@@ -981,14 +1146,7 @@ onMounted(async () => {
 
 .ptab-w {
   font-size: 11px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(37, 99, 235, 0.1);
-}
-
-.ptab-sc {
-  font-size: 11.4px;
-  color: #15803d;
+  color: var(--muted);
 }
 
 .ws-middle {

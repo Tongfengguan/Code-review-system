@@ -163,6 +163,11 @@ export class MonacoAnnotationBridge {
     this.editor.updateOptions({ fontSize, lineHeight });
   }
 
+  public layout(): void {
+    if (this.isDisposed) return;
+    this.editor.layout();
+  }
+
   public clearAnnotations(): void {
     if (this.isDisposed) return;
     this.monaco.editor.setModelMarkers(this.targetModel, "educode-review", []);

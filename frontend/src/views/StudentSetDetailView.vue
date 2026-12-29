@@ -19,14 +19,10 @@ import AppTopbarShell, { type StudentNavKey } from "@/components/common/AppTopba
 import ErrorBanner from "@/components/common/ErrorBanner.vue";
 import AppIcon from "@/components/AppIcon.vue";
 
-const WEIGHT_COLORS = [
-  "#2563eb",
-  "#0891b2",
-  "#7c3aed",
-  "#d97706",
-  "#059669",
-  "#db2777",
-];
+const progressPct = computed<number>(() => {
+  if (!detail.value || detail.value.item_count <= 0) return 0;
+  return Math.round((detail.value.ai_passed_count / detail.value.item_count) * 100);
+});
 
 const route = useRoute();
 const router = useRouter();
@@ -137,7 +133,6 @@ onMounted(() => {
   <div class="set-detail-page">
     <AppTopbarShell
       active-nav="assignments"
-      course-tag="班级套题作答"
       brand-clickable
       :display-name="authStore.user?.display_name"
       :identity-no="authStore.user?.student_no || authStore.user?.username"
@@ -145,19 +140,16 @@ onMounted(() => {
       @navigate="handleTopNav"
       @profile-click="handleTopNav('profile')"
       @logout="handleLogout"
-    >
-      <template #right-actions>
-        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchDetail">
-          <AppIcon name="refresh" :size="13" />
-          刷新进度
-        </button>
-      </template>
-    </AppTopbarShell>
+    />
 
     <main v-loading="loading" class="set-main">
       <div class="back-row">
         <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="router.push('/hall')">
           ← 返回班级作业大厅
+        </button>
+        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchDetail">
+          <AppIcon name="refresh" :size="13" />
+          刷新
         </button>
       </div>
 
@@ -222,23 +214,18 @@ onMounted(() => {
 
             <div class="sb-sub">
               <span>AI 达标进度：<strong>{{ detail.ai_passed_count }} / {{ detail.item_count }}</strong> 题</span>
-              <span v-if="detail.final_weighted_score != null">
-                AI 原加权分：{{ detail.current_ai_weighted_score.toFixed(2) }}
+              <span v-if="detail.final_weighted_score != null" class="ec-mono">
+                AI 原分 {{ detail.current_ai_weighted_score.toFixed(1) }}
               </span>
+              <span v-else class="ec-mono muted">{{ progressPct }}%</span>
             </div>
 
-            <!-- 权重占比条 -->
-            <div class="weight-bar" title="各题百分比权重分布">
+            <!-- 真实达标进度条（0/2 时为 0% 空槽，避免彩色权重段误导） -->
+            <div class="honest-prog-bar" :title="`AI 达标进度 ${detail.ai_passed_count}/${detail.item_count} (${progressPct}%)`">
               <div
-                v-for="(it, idx) in detail.items"
-                :key="it.set_item_id"
-                class="wb-seg"
-                :style="{
-                  width: `${it.weight_percent}%`,
-                  background: WEIGHT_COLORS[idx % WEIGHT_COLORS.length],
-                  opacity: it.is_ai_passed ? 1 : 0.3,
-                }"
-                :title="`题 ${idx + 1}《${it.title}》：权重 ${it.weight_percent}%`"
+                class="honest-prog-fill"
+                :class="{ full: progressPct >= 100 }"
+                :style="{ width: `${progressPct}%` }"
               ></div>
             </div>
           </div>
@@ -256,50 +243,42 @@ onMounted(() => {
           <span>{{ detail.teacher_comment }}</span>
         </div>
 
-        <!-- 套题题目明细与加权折算表 -->
+        <!-- 套题题目明细与加权折算表（9 列精简为 5 列） -->
         <section class="ec-table-card">
           <table class="ec-table">
             <thead>
               <tr>
-                <th style="width: 64px">题号</th>
-                <th>题目名称与规格</th>
-                <th style="width: 92px">语言</th>
-                <th style="width: 84px">权重</th>
-                <th style="width: 112px">AI 要求</th>
-                <th style="width: 120px">本题状态</th>
-                <th style="width: 130px">最高 AI 达标分</th>
-                <th style="width: 120px">折算加权分</th>
-                <th style="width: 132px; text-align: right">操作</th>
+                <th>题目名称与评测规格</th>
+                <th style="width: 175px">语言 · 权重</th>
+                <th style="width: 124px">本题状态</th>
+                <th style="width: 185px">最高分 · 加权折算</th>
+                <th style="width: 118px; text-align: right">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="(it, idx) in detail.items" :key="it.set_item_id">
                 <td>
-                  <span
-                    class="idx-dot"
-                    :style="{ background: WEIGHT_COLORS[idx % WEIGHT_COLORS.length] }"
-                  >
-                    {{ idx + 1 }}
-                  </span>
-                </td>
-                <td>
-                  <div class="item-title" @click="openProblemWorkbench(it.assignment_id)">
-                    {{ it.title }}
-                  </div>
-                  <div class="item-sub">
-                    {{ formatEntryModeHint(it.language, it.entry_signature) }}
+                  <div class="title-cell-flex">
+                    <span class="idx-dot">{{ idx + 1 }}</span>
+                    <div>
+                      <div class="item-title" @click="openProblemWorkbench(it.assignment_id)">
+                        {{ it.title }}
+                      </div>
+                      <div class="item-sub">
+                        {{ formatEntryModeHint(it.language, it.entry_signature) }} · AI 门槛 ≥ {{ it.ai_pass_threshold }} 分
+                      </div>
+                    </div>
                   </div>
                 </td>
                 <td>
-                  <span class="ec-badge b-gray">{{ formatLanguageLabel(it.language) }}</span>
+                  <div class="lang-weight-cell">
+                    <span class="ec-badge b-gray ec-mono">{{ formatLanguageLabel(it.language) }}</span>
+                    <strong class="ec-mono weight-txt">{{ it.weight_percent }}%</strong>
+                  </div>
                 </td>
-                <td class="ec-mono">
-                  <strong>{{ it.weight_percent }}%</strong>
-                </td>
-                <td class="ec-mono muted">≥ {{ it.ai_pass_threshold }} 分</td>
                 <td>
                   <span v-if="it.needs_revision" class="ec-badge b-amber">
-                    教师打回需修改
+                    需修改
                   </span>
                   <span v-else-if="it.is_ai_passed" class="ec-badge b-green">
                     <AppIcon name="check" :size="11" />
@@ -316,25 +295,18 @@ onMounted(() => {
                 <td class="ec-mono">
                   <template v-if="it.final_score != null">
                     <strong class="green">{{ it.final_score.toFixed(1) }}</strong>
-                    <span class="muted small"> (终审)</span>
+                    <span class="muted small"> (终) → </span>
+                    <strong class="green">+{{ (it.weighted_final_score ?? 0).toFixed(2) }}</strong>
                   </template>
                   <template v-else-if="it.best_ai_score != null">
                     <strong class="blue">{{ it.best_ai_score.toFixed(1) }}</strong>
-                    <span class="muted small"> (v{{ it.best_version_no }})</span>
+                    <span class="muted small"> → </span>
+                    <strong class="blue">+{{ it.weighted_ai_score.toFixed(2) }}</strong>
                   </template>
                   <template v-else-if="it.latest_ai_score != null">
                     <span class="muted">{{ it.latest_ai_score.toFixed(1) }} (未达标)</span>
                   </template>
-                  <span v-else class="muted">—</span>
-                </td>
-                <td class="ec-mono">
-                  <strong v-if="it.weighted_final_score != null" class="green">
-                    +{{ it.weighted_final_score.toFixed(2) }}
-                  </strong>
-                  <strong v-else-if="it.is_ai_passed" class="blue">
-                    +{{ it.weighted_ai_score.toFixed(2) }}
-                  </strong>
-                  <span v-else class="muted">0.00</span>
+                  <span v-else class="muted">— · 0.00</span>
                 </td>
                 <td style="text-align: right">
                   <button
@@ -359,8 +331,8 @@ onMounted(() => {
           </table>
         </section>
 
-        <!-- 底部：整组提交门控栏 -->
-        <section class="submit-gate-card">
+        <!-- 底部：精简整组提交门控栏（不再逐条复述表格已有状态） -->
+        <section class="submit-gate-card" :class="{ ready: detail.can_submit && !isLocked }">
           <div class="gate-left">
             <template v-if="detail.status === 'correct'">
               <div class="gate-title ok">
@@ -388,8 +360,8 @@ onMounted(() => {
                 <span>全部 {{ detail.item_count }} 道题均已完成并达到 AI 评分要求！</span>
               </div>
               <p class="gate-sub">
-                系统将自动选取每道题历次 AI 达标最高分提交给任课教师，当前预计加权总分
-                <strong>{{ detail.current_ai_weighted_score.toFixed(2) }} 分</strong>（提交前仍可继续优化单题刷高分）。
+                将按每题历次 AI 达标最高分整组送审，预计加权总分
+                <strong>{{ detail.current_ai_weighted_score.toFixed(2) }} 分</strong>（提交前仍可优化单题刷分）。
               </p>
             </template>
 
@@ -398,11 +370,9 @@ onMounted(() => {
                 <AppIcon name="alert-circle" :size="16" />
                 <span>尚未满足整组提交条件（已完成达标 {{ detail.ai_passed_count }} / {{ detail.item_count }} 题）</span>
               </div>
-              <ul class="missing-list">
-                <li v-for="(reason, idx) in detail.missing_requirements" :key="idx">
-                  {{ reason }}
-                </li>
-              </ul>
+              <p class="gate-sub">
+                完成上方未达标题目并达到 AI 评分门槛后即可一键提交整组作业。
+              </p>
             </template>
           </div>
 
@@ -447,6 +417,8 @@ onMounted(() => {
 
 .back-row {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .hero-card {
@@ -535,7 +507,7 @@ onMounted(() => {
 
 .sb-big.green,
 .green {
-  color: #16a34a;
+  color: var(--green-text);
 }
 
 .sb-sub {
@@ -545,18 +517,22 @@ onMounted(() => {
   color: var(--text-2);
 }
 
-.weight-bar {
+.honest-prog-bar {
   height: 8px;
   border-radius: 999px;
   overflow: hidden;
-  display: flex;
   background: var(--subtle);
-  gap: 2px;
 }
 
-.wb-seg {
+.honest-prog-fill {
   height: 100%;
-  transition: opacity 0.2s ease;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.25s ease;
+}
+
+.honest-prog-fill.full {
+  background: var(--green);
 }
 
 .comment-banner {
@@ -567,26 +543,52 @@ onMounted(() => {
 }
 
 .comment-banner.warn {
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-text);
 }
 
 .comment-banner.ok {
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  color: #166534;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  color: var(--green-text);
+}
+
+.title-cell-flex {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .idx-dot {
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  color: #fff;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary-hover);
+  font-family: var(--mono);
   font-size: 12px;
   font-weight: 700;
   display: inline-grid;
   place-items: center;
+  flex-shrink: 0;
+}
+
+.lang-weight-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.weight-txt {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.submit-gate-card.ready {
+  border-color: var(--green-border);
+  background: var(--green-soft);
 }
 
 .item-title {
@@ -632,7 +634,7 @@ onMounted(() => {
 }
 
 .gate-title.ok {
-  color: #15803d;
+  color: var(--green-text);
 }
 
 .gate-title.blue {
@@ -640,7 +642,7 @@ onMounted(() => {
 }
 
 .gate-title.warn {
-  color: #b45309;
+  color: var(--amber-text);
 }
 
 .gate-sub {

@@ -31,22 +31,14 @@ const emit = defineEmits<{
 
 <template>
   <section class="tab-section">
-    <div class="intro-box">
-      <div class="intro-icon-tile">
-        <AppIcon name="file-code" :size="24" />
-      </div>
-      <h1 class="intro-title">我的题目</h1>
-      <p class="intro-desc">
-        汇总已提交过的通过与未通过题目，快速定位待修改与已归档作业
-      </p>
-
-      <div class="intro-filter-bar">
+    <div class="compact-toolbar">
+      <div class="toolbar-l">
         <select
           :value="scope"
           class="f-select"
           @change="emit('update:scope', ($event.target as HTMLSelectElement).value as ProfileProblemScope)"
         >
-          <option value="submitted">提交过的题目 ({{ submittedCount }})</option>
+          <option value="submitted">提交过的题目</option>
           <option value="passed">已通过的题目 ({{ passedCount }})</option>
           <option value="unpassed">未通过的题目 ({{ unpassedCount }})</option>
           <option value="all">全部可见题目 ({{ totalPublicCount }})</option>
@@ -86,19 +78,9 @@ const emit = defineEmits<{
           重置
         </button>
       </div>
-    </div>
 
-    <div class="prob-summary-strip">
-      <span class="sum-chip sum-pass">
-        <AppIcon name="check" :size="13" />
-        已通过：<strong>{{ passedCount }}</strong> 题
-      </span>
-      <span class="sum-chip sum-fail">
-        <AppIcon name="minus" :size="13" />
-        已提交未通过：<strong>{{ unpassedCount }}</strong> 题
-      </span>
-      <span class="sum-chip sum-total">
-        当前筛选结果：<strong>{{ items.length }}</strong> 题
+      <span class="match-meta">
+        匹配 <strong>{{ items.length }}</strong> 题
       </span>
     </div>
 
@@ -107,28 +89,22 @@ const emit = defineEmits<{
         <table class="ec-table prof-tbl">
           <thead>
             <tr>
-              <th style="width: 50px; text-align: center">结果</th>
-              <th style="width: 56px">序号</th>
-              <th>题目</th>
-              <th style="width: 82px">语言</th>
-              <th style="width: 116px">当前状态</th>
-              <th style="width: 82px">我的得分</th>
-              <th style="width: 72px">提交</th>
+              <th>题目与来源</th>
+              <th style="width: 90px">语言</th>
+              <th style="width: 118px">当前状态</th>
+              <th style="width: 138px">得分 · 提交</th>
               <th style="width: 96px">AC / 参与</th>
-              <th style="width: 126px; text-align: right">操作</th>
+              <th style="width: 152px; text-align: right">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="items.length === 0">
-              <td colspan="9" class="ec-empty-td">当前筛选条件下暂无符合条件的题目</td>
+              <td colspan="6" class="ec-empty-td">当前筛选条件下暂无符合条件的题目</td>
             </tr>
-            <tr v-for="(item, idx) in items" :key="item.id">
-              <td style="text-align: center">
-                <StatusGlyph :status="item.my_latest_status" />
-              </td>
-              <td class="ec-mono muted-cell">#{{ String(idx + 1).padStart(2, "0") }}</td>
+            <tr v-for="item in items" :key="item.id">
               <td class="col-title-td">
                 <div class="title-with-src">
+                  <StatusGlyph :status="item.my_latest_status" />
                   <button
                     type="button"
                     class="table-link"
@@ -147,7 +123,7 @@ const emit = defineEmits<{
                           ? `套题 · ${item.set_title}`
                           : "班级套题"
                         : item.is_public_training
-                          ? "公开日常训练"
+                          ? "公开训练"
                           : "公开题库"
                     }}
                   </span>
@@ -199,13 +175,13 @@ const emit = defineEmits<{
                   {{ item.my_latest_ai_score }} 分
                 </span>
                 <span v-else class="muted-cell">—</span>
+                <span class="muted-cell"> · {{ item.my_submission_count }} 次</span>
               </td>
-              <td class="ec-mono">{{ item.my_submission_count }} 次</td>
               <td class="ec-mono muted-cell">
                 {{ item.passed_count }} / {{ item.participant_count }}
               </td>
               <td style="text-align: right">
-                <div class="ec-row-actions">
+                <div class="prof-row-actions">
                   <button
                     type="button"
                     class="ec-btn ec-btn-ghost ec-btn-sm"
@@ -219,7 +195,6 @@ const emit = defineEmits<{
                     class="ec-btn ec-btn-sm ec-btn-primary"
                     @click="emit('go-workbench', item.id)"
                   >
-                    <AppIcon name="send" :size="12" />
                     作答
                   </button>
                 </div>
@@ -239,55 +214,28 @@ const emit = defineEmits<{
   gap: 16px;
 }
 
-.intro-box {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 20px 24px;
-  box-shadow: var(--shadow-card);
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-}
-
-.intro-icon-tile {
-  width: 46px;
-  height: 46px;
-  border-radius: 13px;
-  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--blush-soft) 100%);
-  border: 1.5px solid var(--primary-border);
-  color: var(--primary-hover);
+.compact-toolbar {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.intro-title {
-  margin: 2px 0 0;
-  font-size: 19px;
-  font-weight: 700;
-  color: var(--text);
-  letter-spacing: -0.015em;
+.toolbar-l {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.intro-desc {
-  margin: 0;
-  font-size: 12.8px;
+.match-meta {
+  font-size: 12.6px;
   color: var(--muted);
 }
 
-.intro-filter-bar {
-  margin-top: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  width: 100%;
+.match-meta strong {
+  color: var(--text);
 }
 
 .f-select,
@@ -296,22 +244,22 @@ const emit = defineEmits<{
   padding: 0 11px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  background: #fafbfd;
+  background: var(--surface);
   color: var(--text);
   font-size: 13px;
   transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 
 .f-select {
-  min-width: 168px;
+  min-width: 150px;
 }
 
 .f-select-sm {
-  min-width: 112px;
+  min-width: 108px;
 }
 
 .f-input {
-  min-width: 224px;
+  min-width: 210px;
 }
 
 .f-select:focus,
@@ -319,39 +267,16 @@ const emit = defineEmits<{
   outline: none;
   background: var(--surface);
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
 }
 
-.prob-summary-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.sum-chip {
+.prof-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border-radius: 8px;
-  font-size: 12.6px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text-2);
-  box-shadow: var(--shadow-xs);
-}
-
-.sum-pass {
-  color: var(--green-text);
-  background: var(--green-soft);
-  border-color: var(--green-border);
-}
-
-.sum-fail {
-  color: var(--amber-text);
-  background: var(--amber-soft);
-  border-color: var(--amber-border);
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 5px;
 }
 
 .table-wrap {

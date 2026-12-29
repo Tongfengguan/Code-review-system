@@ -189,64 +189,10 @@ function getStatusMeta(res: StudentCustomRunResponse): { label: string; cls: str
             ></span>
           </button>
         </template>
-      </div>
 
-      <div class="runner-bar-r">
-        <span v-if="expanded && loadedSampleLabel" class="sample-pill">
-          已载入：{{ loadedSampleLabel }}
-        </span>
-        <button
-          type="button"
-          class="ec-btn ec-btn-sm runner-exec-btn"
-          :disabled="!assignmentId || disabled || isRunning"
-          @click="handleRunCustom"
-        >
-          <AppIcon v-if="!isRunning" name="play" :size="11" />
-          {{ isRunning ? "运行中..." : "运行自定义样例" }}
-        </button>
-      </div>
-    </div>
-
-    <div v-show="expanded" class="runner-body">
-      <div v-if="activeTab === 'input'" class="runner-input-pane">
-        <div class="runner-io-inputs">
-          <div class="io-col">
-            <div class="io-col-lbl">
-              {{
-                language === "python"
-                  ? "输入参数（JSON 位置参数列表，如 [[1, 3, 5], 3]）"
-                  : "标准输入（stdin 多行文本）"
-              }}
-            </div>
-            <textarea
-              v-model="customInputText"
-              class="runner-textarea ec-mono"
-              rows="3"
-              :placeholder="
-                language === 'python'
-                  ? '例如 [[], 0] 或 [[1, 2, 3], 2]'
-                  : '输入自定义 stdin 测试数据...'
-              "
-              @input="handleInputEdited"
-            ></textarea>
-          </div>
-
-          <div class="io-col">
-            <div class="io-col-lbl">期望输出（可选，留空仅查看实际输出）</div>
-            <textarea
-              v-model="expectedOutputText"
-              class="runner-textarea ec-mono"
-              rows="3"
-              placeholder="可选：填写预期返回值或 stdout，便于自动比对..."
-              @input="handleInputEdited"
-            ></textarea>
-          </div>
-        </div>
-
-        <div class="runner-sample-strip">
-          <span class="strip-lbl">快捷填入公开示例：</span>
+        <div v-if="expanded && activeTab === 'input'" class="inline-samples">
           <button
-            v-for="(tc, idx) in publicTestCases"
+            v-for="(tc, idx) in publicTestCases.slice(0, 3)"
             :key="tc.case_id"
             type="button"
             class="sample-chip"
@@ -265,8 +211,63 @@ function getStatusMeta(res: StudentCustomRunResponse): { label: string; cls: str
               loadedSampleExpected = null;
             "
           >
-            清空自填
+            清空
           </button>
+        </div>
+      </div>
+
+      <div class="runner-bar-r">
+        <button
+          type="button"
+          class="ec-btn ec-btn-sm runner-exec-btn"
+          :disabled="!assignmentId || disabled || isRunning"
+          @click="handleRunCustom"
+        >
+          <AppIcon v-if="!isRunning" name="play" :size="11" />
+          {{ isRunning ? "运行中..." : "运行样例" }}
+        </button>
+      </div>
+    </div>
+
+    <div v-show="expanded" class="runner-body">
+      <div v-if="activeTab === 'input'" class="runner-input-pane">
+        <div class="runner-io-inputs">
+          <div class="io-col">
+            <div
+              class="io-col-lbl"
+              :title="
+                language === 'python'
+                  ? '输入参数（JSON 位置参数列表，如 [[1, 3, 5], 3]）'
+                  : '标准输入（stdin 多行文本）'
+              "
+            >
+              {{ language === "python" ? "输入参数 (JSON 列表)" : "标准输入 (stdin)" }}
+            </div>
+            <textarea
+              v-model="customInputText"
+              class="runner-textarea ec-mono"
+              rows="3"
+              :placeholder="
+                language === 'python'
+                  ? '例如 [[], 0] 或 [[1, 2, 3], 2]'
+                  : '输入自定义 stdin 测试数据...'
+              "
+              @input="handleInputEdited"
+            ></textarea>
+          </div>
+
+          <div class="io-col">
+            <div class="io-col-lbl" title="期望输出（可选，留空仅查看实际输出）">
+              期望输出（选填）
+            </div>
+            <textarea
+              v-model="expectedOutputText"
+              class="runner-textarea ec-mono"
+              rows="3"
+              placeholder="可选：填写预期返回值或 stdout..."
+              @input="handleInputEdited"
+            ></textarea>
+          </div>
         </div>
       </div>
 
@@ -348,14 +349,28 @@ function getStatusMeta(res: StudentCustomRunResponse): { label: string; cls: str
 }
 
 .runner-bar {
-  padding: 6px 12px;
+  min-height: 36px;
+  padding: 4px 12px;
   background: var(--subtle-2);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.inline-samples {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.inline-samples::-webkit-scrollbar {
+  display: none;
 }
 
 .stu-runner-dock.collapsed .runner-bar {
@@ -449,20 +464,24 @@ function getStatusMeta(res: StudentCustomRunResponse): { label: string; cls: str
 
 .runner-io-inputs {
   display: grid;
-  grid-template-columns: 1.35fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .io-col {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .io-col-lbl {
-  font-size: 11.3px;
+  font-size: 11.4px;
   color: var(--muted);
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .runner-textarea {

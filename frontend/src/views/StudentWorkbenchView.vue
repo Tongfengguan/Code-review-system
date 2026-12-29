@@ -20,7 +20,6 @@ import { useWorkbenchReviewStream } from "@/composables/useWorkbenchReviewStream
 import { getApiErrorMessage } from "@/utils/browser";
 import {
   defaultFilenameForLanguage,
-  formatEntryModeHint,
   formatLanguageLabel,
   getStudentStatusBadge,
   isPastDeadline,
@@ -575,7 +574,7 @@ onMounted(() => {
 
 <template>
   <div class="wb-shell">
-    <!-- 顶部工作台导航栏 -->
+    <!-- 顶部工作台导航栏（精简为 3 组核心动作，辅助弹窗收纳进「更多」） -->
     <header class="wb-topbar">
       <div class="wb-top-l">
         <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="goBackParent">
@@ -618,18 +617,13 @@ onMounted(() => {
         </button>
 
         <button
+          v-if="leftProblemCollapsed"
           type="button"
           class="ec-btn ec-btn-ghost ec-btn-sm"
-          @click="leftProblemCollapsed = !leftProblemCollapsed"
+          @click="leftProblemCollapsed = false"
         >
-          <template v-if="leftProblemCollapsed">
-            展开题面
-            <AppIcon name="chevron-right" :size="13" />
-          </template>
-          <template v-else>
-            <AppIcon name="chevron-left" :size="13" />
-            收起题面
-          </template>
+          展开题面
+          <AppIcon name="chevron-right" :size="13" />
         </button>
       </div>
 
@@ -642,7 +636,7 @@ onMounted(() => {
           @click="review.handleDryRun(canDryRun)"
         >
           <AppIcon v-if="!review.isDryRunning.value" name="play" :size="12" />
-          {{ review.isDryRunning.value ? "试运行中..." : "一键试运行公开用例 (0 AI)" }}
+          {{ review.isDryRunning.value ? "试运行中..." : "试运行" }}
           <span class="kbd-hint">Ctrl+↵</span>
         </button>
 
@@ -665,16 +659,6 @@ onMounted(() => {
         >
           <AppIcon name="x" :size="14" />
           中止初审
-        </button>
-
-        <button
-          type="button"
-          class="ec-btn ec-btn-sm"
-          :disabled="historyList.length < 2"
-          @click="openHistoryDiff()"
-        >
-          <AppIcon name="diff" :size="13" />
-          历史版本与 Diff
         </button>
       </div>
 
@@ -736,36 +720,35 @@ onMounted(() => {
             }}
           </template>
         </span>
+
+        <el-dropdown v-if="assignment" trigger="click" placement="bottom-end">
+          <button type="button" class="ec-btn ec-btn-sm">
+            更多
+            <AppIcon name="chevron-down" :size="12" />
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item :disabled="historyList.length < 2" @click="openHistoryDiff()">
+                历史版本与 Diff（{{ historyList.length }}）
+              </el-dropdown-item>
+              <el-dropdown-item @click="solutionDrawerOpen = true">
+                题解讨论区
+              </el-dropdown-item>
+              <el-dropdown-item @click="leaderboardOpen = true">
+                班级排行榜
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+
         <button
-          v-if="assignment"
-          type="button"
-          class="ec-btn ec-btn-sm"
-          @click="solutionDrawerOpen = true"
-        >
-          题解区
-        </button>
-        <button
-          v-if="assignment"
-          type="button"
-          class="ec-btn ec-btn-sm"
-          @click="leaderboardOpen = true"
-        >
-          <AppIcon name="trophy" :size="13" />
-          排行榜
-        </button>
-        <button
+          v-if="rightFeedbackCollapsed"
           type="button"
           class="ec-btn ec-btn-ghost ec-btn-sm"
-          @click="rightFeedbackCollapsed = !rightFeedbackCollapsed"
+          @click="rightFeedbackCollapsed = false"
         >
-          <template v-if="rightFeedbackCollapsed">
-            <AppIcon name="chevron-left" :size="13" />
-            展开反馈
-          </template>
-          <template v-else>
-            收起反馈
-            <AppIcon name="chevron-right" :size="13" />
-          </template>
+          <AppIcon name="chevron-left" :size="13" />
+          展开反馈
         </button>
       </div>
     </header>
@@ -795,6 +778,7 @@ onMounted(() => {
         v-model:active-tab="leftPaneTab"
         :assignment="assignment"
         :is-locked-correct="isLockedCorrect || isPublicTrainingAC"
+        @collapse="leftProblemCollapsed = true"
       />
 
       <div
@@ -818,9 +802,6 @@ onMounted(() => {
               {{ formatLanguageLabel(assignment.language) }}
             </span>
             <span class="file-tag">{{ currentFilename }}</span>
-            <span v-if="assignment" class="mode-mini">
-              {{ formatEntryModeHint(assignment.language, assignment.entry_signature) }}
-            </span>
           </template>
           <template #actions-after>
             <button
@@ -1032,11 +1013,13 @@ onMounted(() => {
 
 .kbd-hint {
   font-family: var(--mono);
-  font-size: 10.8px;
-  opacity: 0.78;
-  padding: 1px 5px;
+  font-size: 10.6px;
+  opacity: 0.8;
+  padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(15, 23, 42, 0.06);
+  background: rgba(43, 40, 50, 0.08);
+  display: inline-flex;
+  align-items: center;
 }
 
 .wb-top-r {

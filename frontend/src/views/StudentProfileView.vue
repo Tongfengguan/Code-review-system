@@ -21,14 +21,14 @@ import { useAuthStore } from "@/stores/auth";
 import { useDebouncedWatch } from "@/composables/useDebouncedWatch";
 import { useLogout } from "@/composables/useLogout";
 import { getApiErrorMessage } from "@/utils/browser";
-import { formatShortDateTime } from "@/utils/format";
-import AppIcon from "@/components/AppIcon.vue";
+import { formatLanguageLabel, formatShortDateTime } from "@/utils/format";
+import AppTopbarShell, { type StudentNavKey } from "@/components/common/AppTopbarShell.vue";
 import ErrorBanner from "@/components/common/ErrorBanner.vue";
 import ProfileOverviewTab from "@/components/profile/ProfileOverviewTab.vue";
 import ProfileProblemsTab from "@/components/profile/ProfileProblemsTab.vue";
 import ProfileSubmissionsTab from "@/components/profile/ProfileSubmissionsTab.vue";
 
-type ProfileMainTab = "info" | "class" | "problems" | "submissions";
+type ProfileMainTab = "info" | "class" | "problems" | "submissions" | "settings";
 
 const SUB_PAGE_SIZE = 12;
 
@@ -54,7 +54,9 @@ const subLangFilter = ref<"" | AssignmentLanguage>("");
 const subPage = ref<number>(1);
 
 function normalizeTab(raw: unknown): ProfileMainTab {
-  if (raw === "class" || raw === "problems" || raw === "submissions") return raw;
+  if (raw === "class" || raw === "problems" || raw === "submissions" || raw === "settings") {
+    return raw;
+  }
   return "info";
 }
 
@@ -146,6 +148,30 @@ const primaryClassSummaryText = computed<string>(() => {
     .join(" / ");
 });
 
+const userInitial = computed<string>(() => {
+  const name =
+    overviewData.value?.user.display_name?.trim() || authStore.user?.display_name?.trim() || "U";
+  return name.slice(0, 1).toUpperCase();
+});
+
+const gradeBadgeText = computed<string>(() => {
+  const no = authStore.user?.student_no || authStore.user?.username || "";
+  const m = no.match(/^(20\d{2})/);
+  return m ? `${m[1]} 级` : "课程学生";
+});
+
+const dominantLangText = computed<string>(() => {
+  const saved =
+    typeof window !== "undefined"
+      ? window.localStorage.getItem("educode_profile_pref_lang")
+      : null;
+  if (saved && saved !== "auto") {
+    return formatLanguageLabel(saved as AssignmentLanguage);
+  }
+  const backendLang = overviewData.value?.stats.dominant_language;
+  return backendLang ? formatLanguageLabel(backendLang) : "Python 3";
+});
+
 const filteredProblems = computed<ProfileProblemItemDTO[]>(
   () => problemsData.value?.items ?? []
 );
@@ -155,7 +181,6 @@ const pagedSubmissions = computed<ProfileSubmissionItemDTO[]>(
 
 function reloadSubmissionsFromFirstPage(): void {
   if (subPage.value !== 1) {
-    // 变更 subPage 会自动触发 watch(subPage)，避免发出重复双请求
     subPage.value = 1;
     return;
   }
@@ -215,12 +240,14 @@ function viewProblemSubmissions(title: string): void {
   switchMainTab("submissions");
 }
 
-function goHall(): void {
-  void router.push("/hall");
-}
-
-function goPublicProblems(): void {
-  void router.push("/problems");
+function handleTopNav(nav: StudentNavKey): void {
+  if (nav === "assignments") {
+    void router.push("/hall");
+  } else if (nav === "problems") {
+    void router.push("/problems");
+  } else if (nav === "profile") {
+    switchMainTab("info");
+  }
 }
 
 onMounted(() => {
@@ -230,76 +257,106 @@ onMounted(() => {
 
 <template>
   <div class="profile-page">
-    <header class="prof-topbar">
-      <div class="prof-topbar-inner">
-        <div class="tb-left">
-          <button type="button" class="brand-btn" @click="goHall">
-            <span class="logo">&lt;/&gt;</span>
-            <span class="brand-name">EduCode</span>
-          </button>
-
-          <nav class="main-nav" aria-label="个人中心导航">
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'info' }"
-              @click="switchMainTab('info')"
-            >
-              <AppIcon name="user" :size="14" />
-              <span>个人信息</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'class' }"
-              @click="switchMainTab('class')"
-            >
-              <AppIcon name="users" :size="14" />
-              <span>我的班级</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'problems' }"
-              @click="switchMainTab('problems')"
-            >
-              <AppIcon name="file-code" :size="14" />
-              <span>我的题目</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'submissions' }"
-              @click="switchMainTab('submissions')"
-            >
-              <AppIcon name="history" :size="14" />
-              <span>提交记录</span>
-            </button>
-          </nav>
-        </div>
-
-        <div class="tb-right">
-          <button type="button" class="ec-btn ec-btn-sm" @click="goPublicProblems">
-            <AppIcon name="file-code" :size="13" />
-            公开题库
-          </button>
-          <button type="button" class="ec-btn ec-btn-sm" @click="goHall">
-            <AppIcon name="arrow-left" :size="13" />
-            返回作业大厅
-          </button>
-          <span v-if="authStore.user" class="user-pill">{{ authStore.user.display_name }}</span>
-          <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="handleLogout">
-            退出
-          </button>
-        </div>
-      </div>
-    </header>
+    <!-- 与大厅、套题、公开题库 100% 统一的学生端顶栏 -->
+    <AppTopbarShell
+      active-nav="profile"
+      brand-clickable
+      :display-name="authStore.user?.display_name"
+      :identity-no="authStore.user?.student_no || authStore.user?.username"
+      @brand-click="handleTopNav('assignments')"
+      @navigate="handleTopNav"
+      @profile-click="switchMainTab('info')"
+      @logout="handleLogout"
+    />
 
     <main v-loading="loading" class="prof-main">
       <ErrorBanner :message="errorMsg" retry-text="重试" @retry="loadProfileData" />
 
+      <!-- 紧凑身份横卡（取代原 144px 空装饰渐变图） -->
+      <section class="prof-header-card">
+        <div class="prof-id">
+          <div class="prof-avatar" aria-hidden="true">{{ userInitial }}</div>
+          <div class="prof-id-meta">
+            <div class="prof-name-row">
+              <h1>{{ authStore.user?.display_name || "未命名用户" }}</h1>
+              <span class="ec-badge b-green">{{ gradeBadgeText }}</span>
+              <span class="ec-badge b-blue ec-mono">{{ dominantLangText }}</span>
+            </div>
+            <div class="prof-sub">
+              学号 <span class="ec-mono">{{ authStore.user?.student_no || authStore.user?.username || "—" }}</span>
+              <span class="sub-dot">·</span>
+              <span>{{ primaryClassSummaryText }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="prof-stats-row">
+          <div class="ps-item">
+            <strong class="ec-mono">
+              {{ overviewData?.stats.passed_assignment_count ?? 0 }} / {{ overviewData?.stats.total_public_assignments ?? 0 }}
+            </strong>
+            <span>公开题通过</span>
+          </div>
+          <div class="ps-item">
+            <strong class="ec-mono">
+              {{ overviewData?.stats.avg_final_score != null ? overviewData.stats.avg_final_score : "—" }}
+            </strong>
+            <span>终审均分</span>
+          </div>
+          <div class="ps-item">
+            <strong class="ec-mono">{{ overviewData?.stats.total_submission_count ?? 0 }}</strong>
+            <span>累计提交</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 页内平级 5 Tab（取消二级嵌套「最近提交」） -->
+      <div class="prof-tabs" role="tablist">
+        <button
+          type="button"
+          class="prof-tab"
+          :class="{ active: activeTab === 'info' }"
+          @click="switchMainTab('info')"
+        >
+          学习概览
+        </button>
+        <button
+          type="button"
+          class="prof-tab"
+          :class="{ active: activeTab === 'class' }"
+          @click="switchMainTab('class')"
+        >
+          我的班级 ({{ myClasses.length }})
+        </button>
+        <button
+          type="button"
+          class="prof-tab"
+          :class="{ active: activeTab === 'problems' }"
+          @click="switchMainTab('problems')"
+        >
+          我的题目
+        </button>
+        <button
+          type="button"
+          class="prof-tab"
+          :class="{ active: activeTab === 'submissions' }"
+          @click="switchMainTab('submissions')"
+        >
+          提交记录 ({{ submissionsData?.total ?? overviewData?.stats.total_submission_count ?? 0 }})
+        </button>
+        <button
+          type="button"
+          class="prof-tab"
+          :class="{ active: activeTab === 'settings' }"
+          @click="switchMainTab('settings')"
+        >
+          账号设置
+        </button>
+      </div>
+
       <ProfileOverviewTab
-        v-if="activeTab === 'info'"
+        v-if="activeTab === 'info' || activeTab === 'settings'"
+        :mode="activeTab === 'settings' ? 'settings' : 'overview'"
         :overview="overviewData"
         :user="authStore.user"
         :primary-class-summary-text="primaryClassSummaryText"
@@ -308,50 +365,42 @@ onMounted(() => {
       />
 
       <section v-else-if="activeTab === 'class'" class="tab-section">
-        <div class="intro-box">
-          <div class="intro-icon-tile">
-            <AppIcon name="users" :size="24" />
-          </div>
-          <h1 class="intro-title">我的班级</h1>
-          <p class="intro-desc">
-            专注课程编程训练，按时完成作业并通过 AI 初审与教师终审核定成绩
-          </p>
-        </div>
-
         <div class="ec-table-card">
           <div class="table-wrap">
             <table class="ec-table prof-tbl">
               <thead>
                 <tr>
                   <th style="width: 130px">班级号</th>
-                  <th style="width: 120px">班级类型</th>
                   <th>班级名称</th>
-                  <th style="width: 140px">创建者</th>
-                  <th style="width: 130px">套题进度</th>
-                  <th style="width: 150px">最后更新于</th>
-                  <th style="width: 120px; text-align: right">操作</th>
+                  <th style="width: 130px">任课教师</th>
+                  <th style="width: 120px">套题进度</th>
+                  <th style="width: 145px">最后更新于</th>
+                  <th style="width: 128px; text-align: right">操作</th>
                 </tr>
               </thead>
               <tbody>
+                <tr v-if="myClasses.length === 0">
+                  <td colspan="6" class="ec-empty-td">暂未加入任何课程教学班级</td>
+                </tr>
                 <tr v-for="cls in myClasses" :key="cls.class_no">
                   <td class="ec-mono"><strong>{{ cls.class_no }}</strong></td>
-                  <td><span class="ec-badge b-blue">{{ cls.class_type }}</span></td>
                   <td>
-                    <button type="button" class="table-link" @click="goHall">
+                    <button type="button" class="table-link" @click="router.push('/hall')">
                       {{ cls.class_name }}
                     </button>
+                    <span class="ec-badge b-blue cls-type-badge">{{ cls.class_type }}</span>
                   </td>
                   <td>{{ cls.creator }}</td>
                   <td class="ec-mono">
                     <strong class="teal-num">{{ cls.passed_count }}</strong> /
                     {{ cls.assignment_count }} 套
                   </td>
-                  <td class="muted-cell">{{ cls.updated_at_text }}</td>
+                  <td class="muted-cell ec-mono">{{ cls.updated_at_text }}</td>
                   <td style="text-align: right">
                     <button
                       type="button"
                       class="ec-btn ec-btn-sm ec-btn-primary"
-                      @click="goHall"
+                      @click="router.push('/hall')"
                     >
                       进入作业大厅
                     </button>
@@ -403,181 +452,143 @@ onMounted(() => {
   flex-direction: column;
 }
 
-.prof-topbar {
-  min-height: 56px;
-  background: var(--topbar-bg);
-  backdrop-filter: saturate(180%) blur(12px);
-  border-bottom: 1.5px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 30;
-}
-
-.prof-topbar-inner {
-  max-width: 1180px;
-  min-height: 56px;
-  margin: 0 auto;
-  padding: 6px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.tb-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-  flex-shrink: 1;
-}
-
-.brand-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  border: none;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  color: var(--text);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.logo {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #433e4e 0%, #2e2c34 100%);
-  color: #fffdf9;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 8px rgba(46, 44, 52, 0.24);
-}
-
-.brand-name {
-  font-size: 15.5px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-}
-
-.main-nav {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.main-nav::-webkit-scrollbar {
-  display: none;
-}
-
-.nav-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 34px;
-  padding: 0 11px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13.2px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.nav-item:hover {
-  background: var(--subtle);
-  color: var(--text);
-}
-
-.nav-item.active {
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.tb-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.user-pill {
-  font-size: 12.6px;
-  font-weight: 600;
-  color: var(--text);
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--subtle);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 .prof-main {
   width: 100%;
   max-width: 1180px;
   margin: 0 auto;
-  padding: 26px 24px 56px;
+  padding: 22px 24px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   flex: 1;
+}
+
+.prof-header-card {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 22px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.prof-id {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.prof-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #6c618a 0%, #8e82ad 100%);
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.prof-id-meta {
+  min-width: 0;
+}
+
+.prof-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prof-name-row h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.prof-sub {
+  margin-top: 4px;
+  font-size: 12.6px;
+  color: var(--muted);
+}
+
+.sub-dot {
+  margin: 0 6px;
+}
+
+.prof-stats-row {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.ps-item {
+  text-align: right;
+}
+
+.ps-item strong {
+  display: block;
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--primary-hover);
+  line-height: 1.15;
+}
+
+.ps-item span {
+  font-size: 11.8px;
+  color: var(--muted);
+}
+
+.prof-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1.5px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.prof-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.prof-tab {
+  border: none;
+  background: transparent;
+  padding: 9px 14px;
+  font-size: 13.4px;
+  font-weight: 500;
+  color: var(--muted);
+  border-bottom: 2.5px solid transparent;
+  margin-bottom: -1.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease;
+}
+
+.prof-tab:hover {
+  color: var(--text);
+}
+
+.prof-tab.active {
+  color: var(--primary-hover);
+  border-bottom-color: var(--primary);
+  font-weight: 700;
 }
 
 .tab-section {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.intro-box {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 20px 24px;
-  box-shadow: var(--shadow-card);
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-}
-
-.intro-icon-tile {
-  width: 46px;
-  height: 46px;
-  border-radius: 13px;
-  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--blush-soft) 100%);
-  border: 1.5px solid var(--primary-border);
-  color: var(--primary-hover);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.intro-title {
-  margin: 2px 0 0;
-  font-size: 19px;
-  font-weight: 700;
-  color: var(--text);
-  letter-spacing: -0.015em;
-}
-
-.intro-desc {
-  margin: 0;
-  font-size: 12.8px;
-  color: var(--muted);
+  gap: 14px;
 }
 
 .table-wrap {
@@ -596,6 +607,12 @@ onMounted(() => {
 .prof-tbl th,
 .prof-tbl td {
   white-space: nowrap;
+}
+
+.cls-type-badge {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 1px 7px;
 }
 
 .teal-num {
@@ -621,45 +638,5 @@ onMounted(() => {
 
 .table-link:hover {
   text-decoration: underline;
-}
-
-@media (max-width: 1080px) {
-  .prof-topbar-inner {
-    padding: 6px 14px;
-    gap: 8px;
-  }
-
-  .tb-left {
-    gap: 8px;
-  }
-
-  .nav-item {
-    padding: 0 8px;
-    font-size: 12.5px;
-  }
-
-  .tb-right :deep(.ec-btn-sm) {
-    padding: 0 8px;
-    font-size: 12px;
-  }
-}
-
-@media (max-width: 880px) {
-  .prof-topbar-inner {
-    flex-wrap: wrap;
-    padding: 8px 14px;
-  }
-
-  .tb-left {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .tb-right {
-    width: 100%;
-    justify-content: flex-end;
-    padding-top: 4px;
-    border-top: 1px solid var(--border-subtle);
-  }
 }
 </style>

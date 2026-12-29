@@ -20,6 +20,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "update:activeTab", val: "problem" | "std"): void;
+  (e: "collapse"): void;
 }>();
 
 const isStdLocked = computed<boolean>(() => {
@@ -40,7 +41,37 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
 
 <template>
   <section class="pane-problem">
-    <template v-if="assignment">
+    <div class="pane-top-bar">
+      <div class="left-pane-tabs">
+        <button
+          type="button"
+          class="lp-tab"
+          :class="{ active: activeTab === 'problem' }"
+          @click="emit('update:activeTab', 'problem')"
+        >
+          题目描述
+        </button>
+        <button
+          type="button"
+          class="lp-tab"
+          :class="{ active: activeTab === 'std' }"
+          @click="emit('update:activeTab', 'std')"
+        >
+          <AppIcon v-if="isStdLocked" name="lock" :size="12" />
+          参考答案 (std)
+        </button>
+      </div>
+      <button
+        type="button"
+        class="pane-collapse-btn"
+        title="收起题面面板"
+        @click="emit('collapse')"
+      >
+        <AppIcon name="chevron-left" :size="13" />
+      </button>
+    </div>
+
+    <div v-if="assignment" class="pane-scroll-body">
       <div class="prob-pane-head">
         <h2>{{ assignment.title }}</h2>
         <div class="prob-tags">
@@ -48,44 +79,21 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
             {{ formatLanguageLabel(assignment.language) }}
           </span>
           <span v-if="assignment.is_public_training" class="ec-badge b-green">
-            日常训练 · 仅判 AC / WA（免教师核验）
+            日常训练 · AC / WA
           </span>
           <span v-else class="ec-badge b-gray">
-            AI 初审门槛 ≥ {{ assignment.ai_pass_threshold }} / {{ assignment.max_score }} 分
+            AI 门槛 ≥ {{ assignment.ai_pass_threshold }} 分
           </span>
-          <span class="ec-badge b-gray">
-            已通过 {{ assignment.passed_count }} / {{ assignment.participant_count }} 人
+          <span class="dl-inline">
+            通过 {{ assignment.passed_count }}/{{ assignment.participant_count }}
           </span>
           <span
             v-if="assignment.deadline"
             class="dl-inline"
             :class="{ urgent: getDeadlineCountdown(assignment.deadline).urgent }"
           >
-            截止 {{ formatShortDateTime(assignment.deadline) }}（{{
-              getDeadlineCountdown(assignment.deadline).text
-            }}）
+            · 截止 {{ formatShortDateTime(assignment.deadline) }}
           </span>
-          <span v-else class="dl-inline">不限时间 · 公开日常训练</span>
-        </div>
-
-        <div class="left-pane-tabs">
-          <button
-            type="button"
-            class="lp-tab"
-            :class="{ active: activeTab === 'problem' }"
-            @click="emit('update:activeTab', 'problem')"
-          >
-            题目描述
-          </button>
-          <button
-            type="button"
-            class="lp-tab"
-            :class="{ active: activeTab === 'std' }"
-            @click="emit('update:activeTab', 'std')"
-          >
-            <AppIcon v-if="isStdLocked" name="lock" :size="12" />
-            参考答案 (std)
-          </button>
         </div>
       </div>
 
@@ -116,42 +124,28 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
       </template>
 
       <template v-else>
-        <div class="mode-spec-card">
+        <div class="spec-inline">
           <template
             v-if="
               assignment.language === 'python' &&
               isEntrySignatureSpec(assignment.entry_signature)
             "
           >
-            <div class="ms-title">
-              <AppIcon name="python" :size="15" />
-              Python 3 函数级评测规格
-            </div>
-            <div class="ms-body">
-              请保持入口函数签名
-              <code>def {{ assignment.entry_signature.name }}(...)</code>（<template
-                v-if="
-                  assignment.entry_signature.required_args ===
-                  assignment.entry_signature.total_args
-                "
-              >共 <strong>{{ assignment.entry_signature.required_args }}</strong> 个参数</template
-              ><template v-else
-                >必填参数
-                <strong>{{ assignment.entry_signature.required_args }}</strong> 个，最多
-                <strong>{{ assignment.entry_signature.total_args }}</strong> 个参数</template
-              >），通过 <code>return</code> 返回计算结果，无需自行调用 <code>input()</code>。
-            </div>
+            <strong>规格：</strong>实现 <code>def {{ assignment.entry_signature.name }}(...)</code>（<template
+              v-if="
+                assignment.entry_signature.required_args ===
+                assignment.entry_signature.total_args
+              "
+            >{{ assignment.entry_signature.required_args }} 个参数</template
+            ><template v-else
+              >{{ assignment.entry_signature.required_args }}~{{
+                assignment.entry_signature.total_args
+              }} 个参数</template
+            >），直接 <code>return</code> 返回结果。
           </template>
           <template v-else>
-            <div class="ms-title">
-              <AppIcon name="settings" :size="14" />
-              {{ formatLanguageLabel(assignment.language) }} 标准输入输出评测规格
-            </div>
-            <div class="ms-body">
-              单文件可执行模式：请实现标准入口函数
-              <code>int main()</code>，从标准输入（<code>stdin</code>）读取测试数据并向标准输出（<code>stdout</code>）打印结果，正常退出返回
-              <code>0</code>。
-            </div>
+            <strong>规格：</strong>单文件 <code>int main()</code>，从 <code>stdin</code> 读入并向
+            <code>stdout</code> 打印结果（5s / 256MB）。
           </template>
         </div>
 
@@ -159,9 +153,9 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
         <div class="ec-markdown-prose" v-html="safeProblemHtml"></div>
 
         <div class="sec-heading">
-          <span>公开示例用例（{{ assignment.public_test_cases.length }} 组）</span>
+          <span>公开示例（{{ assignment.public_test_cases.length }} 组）</span>
           <span v-if="assignment.hidden_case_count > 0" class="sec-sub-note">
-            另含 {{ assignment.hidden_case_count }} 组隐藏边界测试
+            另含 {{ assignment.hidden_case_count }} 组隐藏边界
           </span>
         </div>
 
@@ -203,7 +197,7 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
           </div>
         </template>
       </template>
-    </template>
+    </div>
   </section>
 </template>
 
@@ -212,21 +206,91 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
   background: var(--surface);
   border: 1.5px solid var(--border);
   border-radius: 13px;
-  padding: 18px 18px 28px;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
+  overflow: hidden;
   box-shadow: var(--shadow-sm);
 }
 
+.pane-top-bar {
+  height: 40px;
+  padding: 0 12px;
+  background: var(--subtle-2);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.left-pane-tabs {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 100%;
+}
+
+.lp-tab {
+  border: none;
+  background: transparent;
+  height: 100%;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 12.8px;
+  font-weight: 500;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: color 0.14s ease;
+}
+
+.lp-tab:hover {
+  color: var(--text);
+}
+
+.lp-tab.active {
+  color: var(--primary-hover);
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+
+.pane-collapse-btn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.pane-collapse-btn:hover {
+  background: var(--subtle);
+  color: var(--text);
+}
+
+.pane-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 24px;
+}
+
 .prob-pane-head {
-  padding-bottom: 13px;
+  padding-bottom: 11px;
   border-bottom: 1px solid var(--border-subtle);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .prob-pane-head h2 {
-  margin: 0 0 9px;
-  font-size: 17.5px;
+  margin: 0 0 7px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--text);
   letter-spacing: -0.015em;
@@ -250,48 +314,12 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
   font-weight: 600;
 }
 
-.left-pane-tabs {
-  margin-top: 12px;
-  display: inline-flex;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--subtle);
-  border: 1px solid var(--border-subtle);
-}
-
-.lp-tab {
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  border-radius: 7px;
-  padding: 5px 11px;
-  font-size: 12.4px;
-  font-weight: 500;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: all 0.14s ease;
-}
-
-.lp-tab:hover {
-  color: var(--text);
-}
-
-.lp-tab.active {
-  background: var(--surface);
-  color: var(--primary);
-  font-weight: 600;
-  box-shadow: var(--shadow-xs);
-}
-
 .std-state-card {
-  margin-top: 16px;
+  margin-top: 12px;
   padding: 26px 18px;
   border-radius: 11px;
   border: 1px dashed var(--border-strong);
-  background: #fafbfd;
+  background: var(--subtle-2);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -308,28 +336,18 @@ const descriptionAlreadyHasHeading = computed<boolean>(() => {
 }
 
 .std-code-holder {
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
-.mode-spec-card {
-  background: linear-gradient(180deg, var(--subtle-2) 0%, var(--primary-soft) 100%);
-  border: 1px solid var(--primary-border);
-  border-left: 3px solid var(--primary);
-  border-radius: 9px;
-  padding: 10px 13px;
-  margin-bottom: 14px;
-  font-size: 12.6px;
-}
-
-.ms-title {
-  font-weight: 700;
-  color: var(--text);
-  margin-bottom: 4px;
-}
-
-.ms-body {
+.spec-inline {
+  font-size: 12.2px;
   color: var(--text-2);
-  line-height: 1.62;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--subtle-2);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+  line-height: 1.58;
 }
 
 .sec-heading {

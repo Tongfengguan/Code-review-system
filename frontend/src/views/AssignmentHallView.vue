@@ -127,20 +127,12 @@ onMounted(() => {
   <div class="hall-page">
     <AppTopbarShell
       active-nav="assignments"
-      course-tag="班级课程作业"
       :display-name="authStore.user?.display_name"
       :identity-no="authStore.user?.student_no || authStore.user?.username"
       @navigate="handleTopNav"
       @profile-click="handleTopNav('profile')"
       @logout="handleLogout"
-    >
-      <template #right-actions>
-        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchSets">
-          <AppIcon name="refresh" :size="13" />
-          刷新
-        </button>
-      </template>
-    </AppTopbarShell>
+    />
 
     <main class="hall-main">
       <div class="hall-header">
@@ -151,20 +143,26 @@ onMounted(() => {
           <div>
             <h1>我的班级作业套题</h1>
             <p class="hall-subtitle">
-              仅展示你所在班级收到的专属作业套题；套题内全部题目达到 AI 评分要求后，按百分比加权总分整组提交教师终审
+              完成套题内全部题目并达到 AI 评分门槛后，按权重自动汇总整组提交教师终审
             </p>
           </div>
         </div>
 
-        <div class="progress-pill">
-          <div class="prog-meta">
-            <span class="prog-label">套题通过进度</span>
-            <strong class="prog-num">{{ passedCount }} / {{ sets.length }}</strong>
-            <span class="prog-pct">{{ completionPercentage }}%</span>
+        <div class="hall-header-r">
+          <div class="summary-pill">
+            <span class="sp-lbl">套题通过</span>
+            <strong class="sp-val ec-mono">{{ passedCount }} / {{ sets.length }}</strong>
+            <span class="sp-pct ec-mono">({{ completionPercentage }}%)</span>
           </div>
-          <div class="prog-bar">
-            <div class="prog-fill" :style="{ width: `${completionPercentage}%` }"></div>
-          </div>
+          <button
+            type="button"
+            class="ec-btn ec-btn-ghost ec-btn-sm"
+            title="刷新套题列表"
+            @click="fetchSets"
+          >
+            <AppIcon name="refresh" :size="13" />
+            刷新
+          </button>
         </div>
       </div>
 
@@ -414,48 +412,36 @@ onMounted(() => {
   color: var(--muted);
 }
 
-.progress-pill {
+.hall-header-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 10px 14px;
-  min-width: 220px;
+  font-size: 12.6px;
+  box-shadow: var(--shadow-xs);
 }
 
-.prog-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12.4px;
-  margin-bottom: 6px;
-}
-
-.prog-label {
+.sp-lbl {
   color: var(--muted);
 }
 
-.prog-num {
-  color: var(--text);
+.sp-val {
+  color: var(--primary-hover);
+  font-size: 13.8px;
 }
 
-.prog-pct {
-  color: var(--primary);
-  font-weight: 700;
-}
-
-.prog-bar {
-  height: 6px;
-  background: var(--subtle);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.prog-fill {
-  height: 100%;
-  background: var(--primary);
-  border-radius: 999px;
-  transition: width 0.25s ease;
+.sp-pct {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .right-filters {
@@ -541,7 +527,7 @@ onMounted(() => {
 }
 
 .dl-chip.urgent {
-  color: #dc2626;
+  color: var(--red-text);
   font-weight: 600;
 }
 
@@ -601,7 +587,7 @@ onMounted(() => {
 }
 
 .m-val.green {
-  color: #16a34a;
+  color: var(--green-text);
 }
 
 .sc-prog-bar {
@@ -619,7 +605,7 @@ onMounted(() => {
 }
 
 .sc-prog-fill.ready {
-  background: #16a34a;
+  background: var(--green);
 }
 
 .sc-foot {
@@ -635,13 +621,13 @@ onMounted(() => {
   align-items: center;
   gap: 5px;
   font-size: 12.2px;
-  color: #15803d;
+  color: var(--green-text);
   font-weight: 600;
 }
 
 .warn-tip {
   font-size: 12.2px;
-  color: #b45309;
+  color: var(--amber-text);
   font-weight: 600;
 }
 

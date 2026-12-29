@@ -14,7 +14,6 @@ import type {
 import { useMonacoBridge } from "@/composables/useMonacoBridge";
 import { extractSandboxRunResult, isStaticAnalysisResult } from "@/utils/evidence";
 import {
-  formatDateTime,
   formatEntryModeHint,
   formatLanguageLabel,
   formatPercent,
@@ -140,8 +139,12 @@ watch(
 );
 
 watch(
-  () => props.report,
-  async (nextReport) => {
+  [() => props.report, editorHostRef] as const,
+  async ([nextReport, host]) => {
+    if (!host) {
+      monaco.dispose();
+      return;
+    }
     if (!nextReport) {
       monaco.clearAnnotations();
       monaco.setValue("", true);
@@ -150,7 +153,7 @@ watch(
     await nextTick();
     await monaco.mountOrLoad(nextReport.source_code, nextReport.language, nextReport.annotations, true);
   },
-  { immediate: true }
+  { immediate: true, flush: "post" }
 );
 
 function jumpToCodeLine(lineNo: number | null | undefined): void {
@@ -201,24 +204,23 @@ function handleOpenVersionDiff(): void {
           @toggle-theme="handleToggleTheme"
         >
           <template #left>
-            <strong class="stu-name">
-              {{ queueItem?.student_display_name || "学生提交快照" }}
-              <span v-if="queueItem?.student_no" class="stu-no">
-                （{{ queueItem.student_no }}）
-              </span>
-            </strong>
-            <span class="meta-sep">|</span>
-            <span class="asg-title">
+            <span class="ed-lang-pill ec-mono">
+              {{ formatLanguageLabel(effectiveLanguage) }}
+            </span>
+            <span
+              class="asg-title"
+              :title="`${queueItem?.assignment_title || assignmentDetail?.title || '课程作业'} · ${queueItem?.student_display_name || ''}`"
+            >
               {{ queueItem?.assignment_title || assignmentDetail?.title || "课程作业" }}
             </span>
-            <span class="ec-badge b-gray ec-mono lang-chip">
-              {{ formatLanguageLabel(effectiveLanguage) }} · v{{
-                report?.version_no ?? queueItem?.version_no ?? 1
-              }}
+            <span class="meta-sep">·</span>
+            <span class="ver-mini ec-mono">
+              v{{ report?.version_no ?? queueItem?.version_no ?? 1 }}
             </span>
-            <span v-if="queueItem?.submitted_at || report?.created_at" class="sub-time">
-              提交于 {{ formatDateTime(queueItem?.submitted_at ?? report?.created_at) }}
-            </span>
+            <span class="meta-sep">·</span>
+            <strong class="stu-name">
+              {{ queueItem?.student_display_name || "学生快照" }}
+            </strong>
           </template>
 
           <template #actions-before>
@@ -230,7 +232,7 @@ function handleOpenVersionDiff(): void {
               @click="problemBriefOpen = !problemBriefOpen"
             >
               <AppIcon name="book-open" :size="13" />
-              {{ problemBriefOpen ? "收起原题" : "原题要求" }}
+              {{ problemBriefOpen ? "收起" : "原题" }}
             </button>
 
             <button
@@ -241,7 +243,7 @@ function handleOpenVersionDiff(): void {
               @click="handleOpenVersionDiff"
             >
               <AppIcon name="diff" :size="13" />
-              对比上一版
+              Diff
             </button>
           </template>
         </EditorToolbar>
@@ -309,7 +311,7 @@ function handleOpenVersionDiff(): void {
               :class="{ active: activeRightTab === 'diag' }"
               @click="activeRightTab = 'diag'"
             >
-              AI 诊断与批注
+              AI 诊断
               <span v-if="report" class="tab-pill">{{ report.annotations.length }}</span>
             </button>
             <button
@@ -318,7 +320,7 @@ function handleOpenVersionDiff(): void {
               :class="{ active: activeRightTab === 'cases' }"
               @click="activeRightTab = 'cases'"
             >
-              全量测试点 ({{ totalTestCounts.passed }}/{{ totalTestCounts.total }})
+              测试点 ({{ totalTestCounts.passed }}/{{ totalTestCounts.total }})
             </button>
           </div>
 
@@ -548,19 +550,20 @@ function handleOpenVersionDiff(): void {
 <style scoped>
 .workspace-split {
   display: grid;
-  grid-template-columns: minmax(320px, 1fr) clamp(320px, 31vw, 410px);
+  grid-template-columns: minmax(0, 1fr) clamp(304px, 29vw, 390px);
   height: 100%;
   min-height: 0;
   background: var(--surface);
   overflow: hidden;
 }
 
-/* ==================== 中栏：代码阅读器 ==================== */
+/* ==================== 中栏：代码阅读器（严禁溢出遮挡右栏） ==================== */
 .col-code {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--ed-bg);
   position: relative;
 }
@@ -595,36 +598,47 @@ function handleOpenVersionDiff(): void {
   flex-shrink: 0;
 }
 
-.stu-name {
-  font-size: 13.5px;
+.ed-lang-pill {
+  padding: 1.5px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(108, 97, 138, 0.34);
+  color: #e4ddf7;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.stu-no {
-  font-weight: 400;
+.ed-theme-light .ed-lang-pill {
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+}
+
+.stu-name {
+  font-size: 12.6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ver-mini {
+  font-size: 11.8px;
   opacity: 0.78;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .meta-sep {
-  opacity: 0.35;
+  opacity: 0.4;
+  flex-shrink: 0;
 }
 
 .asg-title {
   font-weight: 600;
-  color: #60a5fa;
-}
-
-.ed-theme-light .asg-title {
-  color: var(--primary);
-}
-
-.lang-chip {
-  font-size: 11.6px;
-  padding: 2px 7px;
-}
-
-.sub-time {
-  font-size: 11.8px;
-  opacity: 0.7;
+  color: var(--ed-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .prob-brief-drawer {
@@ -730,10 +744,10 @@ function handleOpenVersionDiff(): void {
 }
 
 .rev-tabs {
-  height: 48px;
-  padding: 0 15px;
+  height: 40px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border);
-  background: #fafbfd;
+  background: var(--subtle-2);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -742,8 +756,9 @@ function handleOpenVersionDiff(): void {
 
 .rev-tab-group {
   display: flex;
-  gap: 16px;
+  gap: 12px;
   height: 100%;
+  min-width: 0;
 }
 
 .rtab {
@@ -751,14 +766,15 @@ function handleOpenVersionDiff(): void {
   background: transparent;
   height: 100%;
   padding: 0 2px;
-  font-size: 13.2px;
+  font-size: 12.6px;
   font-weight: 500;
   color: var(--muted);
-  border-bottom: 2.5px solid transparent;
+  border-bottom: 2px solid transparent;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  white-space: nowrap;
   transition: color 0.14s ease;
 }
 
@@ -767,40 +783,43 @@ function handleOpenVersionDiff(): void {
 }
 
 .rtab.active {
-  color: var(--primary);
+  color: var(--primary-hover);
   border-bottom-color: var(--primary);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .tab-pill {
-  background: var(--subtle);
-  color: var(--text-2);
-  font-size: 11px;
-  padding: 1px 6px;
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+  font-size: 10.6px;
+  font-family: var(--mono);
+  font-weight: 700;
+  padding: 0 5px;
   border-radius: 99px;
 }
 
 .step-btns {
   display: flex;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
 }
 
 .rev-body {
   flex: 1;
   overflow-y: auto;
-  padding: 15px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 11px;
 }
 
 .ai-score-card {
-  background: linear-gradient(135deg, #f8fbff 0%, #f1f6ff 100%);
-  border: 1px solid rgba(37, 99, 235, 0.16);
-  border-radius: 12px;
-  padding: 13px 15px;
+  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--subtle-2) 100%);
+  border: 1px solid var(--primary-border);
+  border-radius: 10px;
+  padding: 11px 13px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
@@ -808,20 +827,22 @@ function handleOpenVersionDiff(): void {
 .score-left {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
 .score-label-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .score-lbl {
-  font-size: 13px;
+  font-size: 12.6px;
   font-weight: 700;
   color: var(--text);
+  white-space: nowrap;
 }
 
 .score-sub {

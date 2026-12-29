@@ -73,23 +73,24 @@ const emit = defineEmits<{
 }
 
 .ec-ed-bar--teacher {
-  min-height: 48px;
-  padding: 6px 15px;
-  font-size: 13px;
-  flex-wrap: wrap;
+  height: 40px;
+  padding: 0 12px;
+  font-size: 12.6px;
+  flex-wrap: nowrap;
 }
 
 .ec-ed-bar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  flex: 1;
   min-width: 0;
   overflow: hidden;
 }
 
 .ec-ed-bar--teacher .ec-ed-bar-left {
-  flex-wrap: wrap;
-  overflow: visible;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 .ec-ed-bar-actions {
@@ -149,7 +150,7 @@ const emit = defineEmits<{
 
 .ec-ed-bar--teacher .ec-ed-bar-actions :deep(.ec-ed-tool-btn.active),
 .ec-ed-bar--teacher .ec-ed-bar-actions :deep(.ec-ed-tool-btn.diff-btn) {
-  border-color: rgba(96, 165, 250, 0.45);
-  background: rgba(37, 99, 235, 0.24);
+  border-color: rgba(180, 169, 210, 0.55);
+  background: rgba(108, 97, 138, 0.34);
 }
 </style>

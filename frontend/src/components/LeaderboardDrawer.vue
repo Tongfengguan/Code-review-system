@@ -198,7 +198,7 @@ watch(
 
 .my-rank-banner.unranked {
   display: block;
-  background: #fafbfd;
+  background: var(--subtle-2);
   border: 1px solid var(--border);
   color: var(--text-2);
 }
@@ -260,7 +260,7 @@ watch(
   padding: 42px 16px;
   text-align: center;
   color: var(--muted);
-  background: #fafbfd;
+  background: var(--subtle-2);
   border: 1px dashed var(--border-strong);
   border-radius: 11px;
   font-size: 13.4px;

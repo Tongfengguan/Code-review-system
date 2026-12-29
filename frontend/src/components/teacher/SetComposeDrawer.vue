@@ -389,7 +389,7 @@ async function handleSave(): Promise<void> {
           </div>
         </section>
 
-        <!-- 3. 已选套题题目与百分比权重配置 -->
+        <!-- 3. 左右双栏：左选私有题库、右调已选题目与权重 -->
         <section class="sec-card">
           <div class="sec-head-row">
             <div class="sec-title" style="margin-bottom: 0">
@@ -417,102 +417,114 @@ async function handleSave(): Promise<void> {
             该套题已有学生提交记录：仅允许调整现有题目的权重、排序、截止时间与发布班级，不可增删题目。
           </div>
 
-          <div v-if="selectedItems.length === 0" class="empty-hint">
-            尚未添加题目，请从下方「我的私有题库（已完成）」中拉取题目。
-          </div>
-
-          <div v-else class="selected-list">
-            <div
-              v-for="(it, idx) in selectedItems"
-              :key="it.set_item_id || it.source_problem_id || idx"
-              class="sel-row"
-            >
-              <span class="sel-idx">{{ idx + 1 }}</span>
-              <div class="sel-info">
-                <strong>{{ it.title }}</strong>
-                <span class="sel-meta">
-                  {{ formatLanguageLabel(it.language) }} · AI 门槛 ≥ {{ it.ai_pass_threshold }} 分
-                </span>
+          <div class="compose-split" :class="{ 'single-col': hasStudentSubmissions }">
+            <!-- 左栏：私有题库选择器 -->
+            <div v-if="!hasStudentSubmissions" class="compose-col">
+              <div class="col-sub-head">
+                <strong>我的私有题库（已完成）</strong>
               </div>
-              <div class="sel-weight">
-                <input
-                  v-model.number="it.weight_percent"
-                  type="number"
-                  min="0.01"
-                  max="100"
-                  step="1"
-                  class="weight-inp ec-mono"
-                />
-                <span class="pct-unit">%</span>
-              </div>
-              <div class="sel-ops">
-                <button
-                  type="button"
-                  class="ec-btn ec-btn-ghost ec-btn-sm"
-                  :disabled="idx === 0"
-                  @click="moveItem(idx, -1)"
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  class="ec-btn ec-btn-ghost ec-btn-sm"
-                  :disabled="idx === selectedItems.length - 1"
-                  @click="moveItem(idx, 1)"
-                >
-                  ↓
-                </button>
-                <button
-                  type="button"
-                  class="ec-btn ec-btn-ghost ec-btn-sm danger-text"
-                  :disabled="hasStudentSubmissions"
-                  @click="removeSelectedItem(idx)"
-                >
-                  移除
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 从私有题库拉取 -->
-          <div v-if="!hasStudentSubmissions" class="bank-picker">
-            <div class="bp-head">
-              <strong>从私有题库拉取（仅显示「已完成」就绪题）</strong>
-              <div class="ec-search-wrap" style="width: 240px">
+              <div class="ec-search-wrap" style="width: 100%">
                 <AppIcon name="search" :size="13" class="ec-search-ico" />
                 <input
                   v-model="bankSearch"
                   class="ec-search-inp"
+                  style="width: 100%"
                   type="text"
                   placeholder="筛选题库题目..."
                 />
               </div>
-            </div>
 
-            <div v-if="filteredBankProblems.length === 0" class="empty-hint small">
-              {{
-                readyBankProblems.length === 0
-                  ? "私有题库中暂无「已完成」题目，请先到「私有题库」完成题目编辑"
-                  : "没有更多可拉取的题库题目"
-              }}
-            </div>
+              <div v-if="filteredBankProblems.length === 0" class="empty-hint small">
+                {{
+                  readyBankProblems.length === 0
+                    ? "私有题库中暂无「已完成」题目，请先前往「私有题库」完成编辑"
+                    : "没有更多可拉取的题库题目"
+                }}
+              </div>
 
-            <div v-else class="bp-list">
-              <div v-for="prob in filteredBankProblems" :key="prob.id" class="bp-item">
-                <div class="bp-info">
-                  <strong>{{ prob.title }}</strong>
-                  <span class="sel-meta">
-                    {{ formatLanguageLabel(prob.language) }} · 公开 {{ prob.public_case_count }} /
-                    隐藏 {{ prob.hidden_case_count }} · AI 门槛 ≥ {{ prob.ai_pass_threshold }}
-                  </span>
+              <div v-else class="bp-list">
+                <div v-for="prob in filteredBankProblems" :key="prob.id" class="bp-item">
+                  <div class="bp-info">
+                    <strong class="bp-title" :title="prob.title">{{ prob.title }}</strong>
+                    <span class="sel-meta">
+                      {{ formatLanguageLabel(prob.language) }} · 公开 {{ prob.public_case_count }}/隐藏 {{ prob.hidden_case_count }}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    class="ec-btn ec-btn-primary ec-btn-sm"
+                    @click="addProblemFromBank(prob)"
+                  >
+                    + 加入
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  class="ec-btn ec-btn-sm"
-                  @click="addProblemFromBank(prob)"
+              </div>
+            </div>
+
+            <!-- 右栏：已选题目与权重配置 -->
+            <div class="compose-col">
+              <div class="col-sub-head">
+                <strong>已选题目与权重（{{ selectedItems.length }} 题）</strong>
+              </div>
+
+              <div v-if="selectedItems.length === 0" class="empty-hint">
+                尚未添加题目，请从左侧私有题库点击「+ 加入」
+              </div>
+
+              <div v-else class="selected-list">
+                <div
+                  v-for="(it, idx) in selectedItems"
+                  :key="it.set_item_id || it.source_problem_id || idx"
+                  class="sel-row"
                 >
-                  + 拉入套题
-                </button>
+                  <span class="sel-idx">{{ idx + 1 }}</span>
+                  <div class="sel-info">
+                    <strong class="sel-title" :title="it.title">{{ it.title }}</strong>
+                    <span class="sel-meta">
+                      {{ formatLanguageLabel(it.language) }} · ≥{{ it.ai_pass_threshold }}分
+                    </span>
+                  </div>
+                  <div class="sel-weight">
+                    <input
+                      v-model.number="it.weight_percent"
+                      type="number"
+                      min="0.01"
+                      max="100"
+                      step="1"
+                      class="weight-inp ec-mono"
+                    />
+                    <span class="pct-unit">%</span>
+                  </div>
+                  <div class="sel-ops">
+                    <button
+                      type="button"
+                      class="ec-btn ec-btn-ghost ec-btn-sm op-mini"
+                      :disabled="idx === 0"
+                      title="上移"
+                      @click="moveItem(idx, -1)"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      class="ec-btn ec-btn-ghost ec-btn-sm op-mini"
+                      :disabled="idx === selectedItems.length - 1"
+                      title="下移"
+                      @click="moveItem(idx, 1)"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      class="ec-btn ec-btn-ghost ec-btn-sm op-mini danger-text"
+                      :disabled="hasStudentSubmissions"
+                      title="移除"
+                      @click="removeSelectedItem(idx)"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -700,20 +712,95 @@ async function handleSave(): Promise<void> {
   margin-bottom: 10px;
 }
 
+.compose-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.compose-split.single-col {
+  grid-template-columns: 1fr;
+}
+
+.compose-col {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--subtle-2);
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.col-sub-head {
+  font-size: 12.6px;
+  color: var(--text);
+}
+
 .selected-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
 }
 
 .sel-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 8px;
+  background: var(--surface);
+  min-width: 0;
+}
+
+.sel-title,
+.bp-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.op-mini {
+  padding: 0 6px;
+}
+
+.bp-list {
+  max-height: 250px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bp-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
-  background: var(--subtle-2);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.bp-item .ec-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.bp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.4px;
+  min-width: 0;
+  flex: 1;
 }
 
 .sel-idx {
@@ -844,7 +931,8 @@ async function handleSave(): Promise<void> {
 }
 
 @media (max-width: 760px) {
-  .grid-2 {
+  .grid-2,
+  .compose-split {
     grid-template-columns: 1fr;
   }
 }

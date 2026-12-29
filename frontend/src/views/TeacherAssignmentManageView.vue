@@ -121,31 +121,31 @@ onMounted(() => {
 
 <template>
   <div class="manage-page">
-    <TeacherTopbar active-tab="assignments">
-      <template #actions>
-        <button
-          type="button"
-          class="ec-btn ec-btn-ghost ec-btn-sm"
-          :disabled="loading"
-          @click="fetchAssignments"
-        >
-          刷新列表
-        </button>
-      </template>
-    </TeacherTopbar>
+    <TeacherTopbar active-tab="assignments" />
 
     <main class="page-wrap">
       <div class="page-top">
         <div>
-          <h1>公开题与独立作业管理</h1>
+          <h1>公开题管理</h1>
           <p class="page-subtitle">
-            管理面向全平台「公开题库」自由练习的题目；如需分班出题与加权组卷，请使用「私有题库」与「作业组卷」
+            管理面向全平台「公开题库」的开放训练题与独立课程题；分班套题请前往「私有题库」与「作业组卷」
           </p>
         </div>
 
-        <button type="button" class="ec-btn ec-btn-primary create-btn" @click="openCreateDrawer">
-          + 新建公开练习题
-        </button>
+        <div class="top-acts">
+          <button
+            type="button"
+            class="ec-btn ec-btn-ghost ec-btn-sm"
+            :disabled="loading"
+            @click="fetchAssignments"
+          >
+            <AppIcon name="refresh" :size="13" />
+            刷新
+          </button>
+          <button type="button" class="ec-btn ec-btn-primary create-btn" @click="openCreateDrawer">
+            + 新建公开题
+          </button>
+        </div>
       </div>
 
       <div class="ec-filter-bar">
@@ -175,25 +175,24 @@ onMounted(() => {
 
       <ErrorBanner :message="errorMsg" retry-text="重新加载" @retry="fetchAssignments" />
 
+      <!-- 8 列精简为 6 列，单行操作列（学情统计 + ··· 菜单，彻底消灭双行换行按钮） -->
       <div v-loading="loading" class="ec-table-card">
         <table class="ec-table manage-table">
           <thead>
             <tr>
               <th>题目名称与评测规格</th>
-              <th style="width: 78px">语言</th>
-              <th style="width: 70px">状态</th>
-              <th style="width: 104px">门槛 / 满分</th>
-              <th style="width: 88px">待终审</th>
-              <th style="width: 96px">通过 / 参与</th>
-              <th style="width: 108px">截止时间</th>
-              <th style="width: 244px; text-align: right">操作</th>
+              <th style="width: 88px">语言</th>
+              <th style="width: 140px">状态 · 门槛</th>
+              <th style="width: 148px">通过 / 参与 · 待审</th>
+              <th style="width: 122px">截止时间</th>
+              <th style="width: 140px; text-align: right">操作</th>
             </tr>
           </thead>
 
           <tbody>
             <tr v-if="!loading && filteredAssignments.length === 0">
-              <td colspan="8" class="ec-empty-td">
-                暂无符合当前筛选条件的公开练习题，点击右上角「+ 新建公开练习题」开始发题
+              <td colspan="6" class="ec-empty-td">
+                暂无符合当前筛选条件的公开练习题，点击右上角「+ 新建公开题」开始发题
               </td>
             </tr>
 
@@ -214,52 +213,39 @@ onMounted(() => {
               </td>
 
               <td>
-                <span
-                  class="ec-badge"
-                  :class="item.is_published ? 'b-green' : 'b-gray'"
-                >
-                  {{ item.is_published ? "已发布" : "草稿" }}
-                </span>
+                <div class="meta-stack">
+                  <span
+                    class="ec-badge"
+                    :class="item.is_published ? 'b-green' : 'b-gray'"
+                  >
+                    {{ item.is_published ? "已发布" : "草稿" }}
+                  </span>
+                  <span v-if="item.is_public_training" class="ec-badge b-green">
+                    AC/WA
+                  </span>
+                  <span v-else class="policy-sub ec-mono">
+                    ≥{{ item.ai_pass_threshold }}/{{ item.max_score }}
+                  </span>
+                </div>
               </td>
 
               <td class="num-cell">
-                <template v-if="item.is_public_training">
-                  <span class="ec-badge b-green">日常训练 AC/WA</span>
-                </template>
-                <template v-else>
-                  <div class="threshold-line">
-                    ≥ <strong>{{ item.ai_pass_threshold }}</strong> / {{ item.max_score }} 分
-                  </div>
-                  <div class="policy-sub">
-                    {{
-                      item.policy_level === "strict_socratic"
-                        ? "严格启发"
-                        : "适度引导"
-                    }}
-                  </div>
-                </template>
-              </td>
-
-              <td class="num-cell">
-                <span v-if="item.is_public_training" class="zero-muted">免核验</span>
-                <button
-                  v-else-if="item.pending_teacher_count > 0"
-                  type="button"
-                  class="ec-badge b-blue pending-jump-btn"
-                  @click="goReviewQueue(item.id)"
-                >
-                  {{ item.pending_teacher_count }} 份待审 →
-                </button>
-                <span v-else class="zero-muted">0</span>
-              </td>
-
-              <td class="num-cell">
-                <strong>{{ item.passed_count }}</strong> / {{ item.participant_count }} 人
+                <div class="meta-stack">
+                  <span><strong>{{ item.passed_count }}</strong> / {{ item.participant_count }} 人</span>
+                  <button
+                    v-if="!item.is_public_training && item.pending_teacher_count > 0"
+                    type="button"
+                    class="ec-badge b-blue pending-jump-btn"
+                    @click="goReviewQueue(item.id)"
+                  >
+                    待审 {{ item.pending_teacher_count }}
+                  </button>
+                </div>
               </td>
 
               <td>
                 <template v-if="item.deadline">
-                  <div class="dl-main">{{ formatShortDateTime(item.deadline) }}</div>
+                  <div class="dl-main ec-mono">{{ formatShortDateTime(item.deadline) }}</div>
                   <div
                     class="dl-sub"
                     :class="{ urgent: getDeadlineCountdown(item.deadline).urgent }"
@@ -268,42 +254,45 @@ onMounted(() => {
                   </div>
                 </template>
                 <template v-else>
-                  <div class="dl-main">不限时间</div>
-                  <div class="dl-sub">公开日常训练</div>
+                  <div class="dl-main">长期开放</div>
+                  <div class="dl-sub">日常训练</div>
                 </template>
               </td>
 
               <td class="action-td">
-                <div class="ec-row-actions">
+                <div class="manage-row-actions">
                   <button
                     type="button"
                     class="ec-btn ec-btn-sm"
-                    @click="goStats(item.id)"
+                    :class="item.pending_teacher_count > 0 ? 'ec-btn-primary' : ''"
+                    @click="item.pending_teacher_count > 0 ? goReviewQueue(item.id) : goStats(item.id)"
                   >
-                    提交统计
+                    {{ item.pending_teacher_count > 0 ? "去核验" : "学情统计" }}
                   </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-sm"
-                    :class="{ 'ec-btn-primary': item.pending_teacher_count > 0 }"
-                    @click="goReviewQueue(item.id)"
-                  >
-                    去核验
-                  </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-sm"
-                    @click="openSolutionDrawer(item)"
-                  >
-                    题解区
-                  </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-sm"
-                    @click="openEditDrawer(item.id)"
-                  >
-                    编辑配置
-                  </button>
+                  <el-dropdown trigger="click" placement="bottom-end">
+                    <button type="button" class="ec-btn ec-btn-sm more-icon-btn" title="更多操作">
+                      <AppIcon name="ellipsis" :size="14" />
+                    </button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item @click="goStats(item.id)">
+                          提交统计与学情
+                        </el-dropdown-item>
+                        <el-dropdown-item
+                          v-if="!item.is_public_training"
+                          @click="goReviewQueue(item.id)"
+                        >
+                          进入核验台
+                        </el-dropdown-item>
+                        <el-dropdown-item @click="openSolutionDrawer(item)">
+                          题解讨论区
+                        </el-dropdown-item>
+                        <el-dropdown-item @click="openEditDrawer(item.id)">
+                          编辑题目配置
+                        </el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
                 </div>
               </td>
             </tr>
@@ -443,6 +432,33 @@ onMounted(() => {
 .dl-sub.urgent {
   color: var(--amber-text);
   font-weight: 600;
+}
+
+.top-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.meta-stack {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.manage-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 5px;
+}
+
+.more-icon-btn {
+  width: 29px;
+  padding: 0;
 }
 
 .action-td {

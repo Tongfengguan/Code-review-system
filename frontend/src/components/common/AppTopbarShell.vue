@@ -91,7 +91,7 @@ const emit = defineEmits<{
           title="进入个人中心"
           @click="emit('profile-click')"
         >
-          <span class="st-avatar-dot">{{ displayName.slice(0, 1) }}</span>
+          <span class="st-avatar-dot" aria-hidden="true">{{ displayName.slice(0, 1) }}</span>
           <span>{{ displayName }}</span>
           <span v-if="identityNo" class="st-user-no">{{ identityNo }}</span>
         </button>

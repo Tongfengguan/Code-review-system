@@ -4,7 +4,6 @@ import { useRouter } from "vue-router";
 import { getTeacherReviewQueueApi, getTeacherSetReviewQueueApi } from "@/api/endpoints";
 import { useAuthStore } from "@/stores/auth";
 import { useLogout } from "@/composables/useLogout";
-import StudentImportDialog from "@/components/teacher/StudentImportDialog.vue";
 
 export type TeacherTopbarTab = "queue" | "classes" | "bank" | "sets" | "assignments";
 
@@ -22,7 +21,6 @@ const router = useRouter();
 const authStore = useAuthStore();
 const { handleLogout } = useLogout("已安全退出教师工作台");
 const fetchedPendingCount = ref<number | null>(null);
-const importDialogOpen = ref<boolean>(false);
 
 const effectivePendingCount = computed<number | null>(() => {
   if (props.pendingCount !== null && props.pendingCount !== undefined) {
@@ -77,7 +75,7 @@ onMounted(() => {
     <div class="top-left">
       <div class="brand" role="button" tabindex="0" @click="goTab('queue')">
         <div class="logo">师</div>
-        <span class="brand-title">EduCode <span class="brand-sub">教师工作台</span></span>
+        <span class="brand-title">EduCode</span>
       </div>
 
       <nav class="nav-tabs" aria-label="教师端主导航">
@@ -138,41 +136,29 @@ onMounted(() => {
     <div class="top-right">
       <slot name="actions" />
 
-      <button
-        type="button"
-        class="ec-btn ec-btn-sm"
-        @click="importDialogOpen = true"
-      >
-        一键导入学生
-      </button>
-
       <span v-if="authStore.user" class="teacher-chip">
         <strong>{{ authStore.user.display_name }}</strong> 老师
-        <span class="teacher-id">（{{ authStore.user.username }}）</span>
       </span>
 
       <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="handleLogout">
-        退出登录
+        退出
       </button>
     </div>
-
-    <StudentImportDialog v-model="importDialogOpen" />
   </header>
 </template>
 
 <style scoped>
 .teacher-topbar {
-  min-height: 56px;
-  height: auto;
+  height: 54px;
   background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1.5px solid var(--border);
-  padding: 6px 16px;
+  padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: nowrap;
-  gap: 8px 10px;
+  gap: 12px;
   position: sticky;
   top: 0;
   z-index: 40;
@@ -181,7 +167,7 @@ onMounted(() => {
 .top-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -190,7 +176,7 @@ onMounted(() => {
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   font-weight: 700;
   font-size: 15px;
   color: var(--text);
@@ -202,9 +188,9 @@ onMounted(() => {
 }
 
 .logo {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
   background: linear-gradient(135deg, #433e4e 0%, #2e2c34 100%);
   color: #fffdf9;
   font-size: 12.5px;
@@ -231,10 +217,10 @@ onMounted(() => {
   border: none;
   background: transparent;
   color: var(--text-2);
-  height: 35px;
+  height: 34px;
   padding: 0 11px;
   border-radius: 8px;
-  font-size: 13.4px;
+  font-size: 13.2px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
@@ -252,18 +238,19 @@ onMounted(() => {
 
 .nav-btn.active {
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--primary-hover);
   font-weight: 600;
 }
 
 .cnt-badge {
   background: linear-gradient(180deg, #786c99 0%, #655983 100%);
   color: #ffffff;
-  font-size: 11px;
+  font-size: 10.8px;
   font-weight: 700;
-  padding: 0 6.5px;
+  padding: 0 6px;
   border-radius: 999px;
-  line-height: 18px;
+  line-height: 17px;
+  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -277,7 +264,7 @@ onMounted(() => {
   align-items: center;
   justify-content: flex-end;
   flex-wrap: nowrap;
-  gap: 6px;
+  gap: 7px;
   font-size: 13px;
   color: var(--text-2);
   white-space: nowrap;
@@ -287,7 +274,7 @@ onMounted(() => {
 
 .teacher-chip {
   color: var(--text);
-  padding: 4px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   background: var(--subtle);
   border: 1px solid var(--border-subtle);
@@ -295,56 +282,25 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.teacher-id {
-  color: var(--muted);
-  font-size: 11.8px;
-  font-family: var(--mono);
-}
-
-@media (max-width: 1460px) {
-  .teacher-id,
-  .brand-sub {
-    display: none;
+@media (max-width: 1160px) {
+  .teacher-topbar {
+    padding: 0 12px;
+    gap: 8px;
   }
 
-  .teacher-topbar {
-    padding: 5px 12px;
-    gap: 6px;
+  .top-left {
+    gap: 10px;
   }
 
   .nav-btn {
     padding: 0 8px;
-    font-size: 12.6px;
-    height: 32px;
+    font-size: 12.4px;
+    height: 31px;
   }
 
   .teacher-chip {
     padding: 3px 8px;
     font-size: 12px;
-  }
-
-  .top-right :deep(.ec-btn-sm) {
-    padding: 0 7px;
-    font-size: 11.8px;
-    height: 28px;
-  }
-}
-
-@media (max-width: 1120px) {
-  .teacher-topbar {
-    flex-wrap: wrap;
-  }
-
-  .top-left {
-    flex-basis: 100%;
-  }
-
-  .top-right {
-    width: 100%;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    padding-top: 2px;
-    border-top: 1px solid var(--border-subtle);
   }
 }
 </style>

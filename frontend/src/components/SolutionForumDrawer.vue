@@ -374,7 +374,7 @@ async function handleDeletePost(post: SolutionPostItemResponse): Promise<void> {
   padding: 32px 22px;
   border-radius: 14px;
   border: 1px dashed var(--border-strong);
-  background: #fafbfd;
+  background: var(--subtle-2);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -484,7 +484,7 @@ async function handleDeletePost(post: SolutionPostItemResponse): Promise<void> {
 .fg input:focus,
 .fg textarea:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
 }
 
 .code-inp {
@@ -515,7 +515,7 @@ async function handleDeletePost(post: SolutionPostItemResponse): Promise<void> {
   color: var(--muted);
   font-size: 13.2px;
   border: 1px dashed var(--border-strong);
-  background: #fafbfd;
+  background: var(--subtle-2);
   border-radius: 12px;
 }
 

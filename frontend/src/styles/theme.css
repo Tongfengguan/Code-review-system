@@ -658,6 +658,30 @@ pre code {
   box-shadow: 0 0 0 1px var(--primary) inset, 0 0 0 3px rgba(108, 97, 138, 0.16) !important;
 }
 
+.el-popper.is-light {
+  background: var(--surface) !important;
+  border-color: var(--border-strong) !important;
+  border-radius: 11px !important;
+  box-shadow: var(--shadow-md) !important;
+}
+
+.el-dropdown-menu {
+  background: var(--surface) !important;
+  padding: 5px !important;
+}
+
+.el-dropdown-menu__item {
+  border-radius: 7px !important;
+  font-size: 12.8px !important;
+  color: var(--text) !important;
+}
+
+.el-dropdown-menu__item:not(.is-disabled):hover,
+.el-dropdown-menu__item:not(.is-disabled):focus {
+  background: var(--primary-soft) !important;
+  color: var(--primary-hover) !important;
+}
+
 .el-message {
   border-radius: 11px !important;
   box-shadow: var(--shadow-md) !important;

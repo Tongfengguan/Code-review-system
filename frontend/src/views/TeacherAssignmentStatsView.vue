@@ -13,6 +13,7 @@ import AssignmentFormDrawer from "@/components/teacher/AssignmentFormDrawer.vue"
 import StudentReportPreviewDialog from "@/components/teacher/StudentReportPreviewDialog.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
 import ErrorBanner from "@/components/common/ErrorBanner.vue";
+import SimplePagerBar from "@/components/common/SimplePagerBar.vue";
 import AppIcon from "@/components/AppIcon.vue";
 import {
   formatDateTime,
@@ -81,7 +82,7 @@ const distributionSegments = computed<DistributionSegment[]>(() => {
       key: "pending_teacher",
       label: "待教师终审",
       count: dist.pending_teacher,
-      color: "#2563eb",
+      color: "#6c618a",
     },
     { key: "returned", label: "已退回", count: dist.returned, color: "#f59e0b" },
     { key: "ai_rejected", label: "AI 需修改", count: dist.ai_rejected, color: "#ef4444" },
@@ -174,6 +175,18 @@ const filteredStudents = computed<StudentAssignmentStatRowDTO[]>(() => {
   }
 
   return matched;
+});
+
+const STATS_PAGE_SIZE = 15;
+const studentPage = ref<number>(1);
+
+watch([activeFilter, searchKeyword, selectedClassId, sortField, sortAsc], () => {
+  studentPage.value = 1;
+});
+
+const pagedStudents = computed<StudentAssignmentStatRowDTO[]>(() => {
+  const start = (studentPage.value - 1) * STATS_PAGE_SIZE;
+  return filteredStudents.value.slice(start, start + STATS_PAGE_SIZE);
 });
 
 async function fetchStats(): Promise<void> {
@@ -295,24 +308,13 @@ onMounted(() => {
 
 <template>
   <div class="stats-page">
-    <TeacherTopbar active-tab="assignments">
-      <template #actions>
-        <button
-          type="button"
-          class="ec-btn ec-btn-ghost ec-btn-sm"
-          :disabled="loading"
-          @click="fetchStats"
-        >
-          刷新统计
-        </button>
-      </template>
-    </TeacherTopbar>
+    <TeacherTopbar active-tab="assignments" />
 
     <main v-loading="loading" class="page-wrap">
       <div class="page-top">
         <div class="top-title-group">
           <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="goBackManage">
-            ← 返回作业管理
+            ← 返回公开题管理
           </button>
           <h1 v-if="stats">{{ stats.title }}</h1>
           <h1 v-else>单题学情统计</h1>
@@ -342,6 +344,15 @@ onMounted(() => {
               {{ c.name }} ({{ c.class_code }})
             </option>
           </select>
+          <button
+            type="button"
+            class="ec-btn ec-btn-ghost ec-btn-sm"
+            :disabled="loading"
+            @click="fetchStats"
+          >
+            <AppIcon name="refresh" :size="13" />
+            刷新
+          </button>
           <button
             type="button"
             class="ec-btn ec-btn-sm"
@@ -554,11 +565,11 @@ onMounted(() => {
             </thead>
 
             <tbody>
-              <tr v-if="filteredStudents.length === 0">
+              <tr v-if="pagedStudents.length === 0">
                 <td colspan="7" class="ec-empty-td">没有找到符合筛选条件的学生记录</td>
               </tr>
 
-              <tr v-for="row in filteredStudents" :key="row.student_id">
+              <tr v-for="row in pagedStudents" :key="row.student_id">
                 <td>
                   <strong>{{ row.display_name }}</strong>
                   <span v-if="row.student_no" class="stu-no">{{ row.student_no }}</span>
@@ -617,24 +628,17 @@ onMounted(() => {
                 </td>
 
                 <td class="action-td">
-                  <div v-if="row.latest_submission_id" class="ec-row-actions">
+                  <div v-if="row.latest_submission_id" class="stats-row-actions">
                     <button
                       v-if="row.latest_status === 'pending_teacher'"
                       type="button"
                       class="ec-btn ec-btn-primary ec-btn-sm"
                       @click="jumpToReviewQueue(row)"
                     >
-                      去核验 →
+                      去核验
                     </button>
                     <button
-                      type="button"
-                      class="ec-btn ec-btn-sm"
-                      @click="openStudentReportDialog(row)"
-                    >
-                      查看报告
-                    </button>
-                    <button
-                      v-if="
+                      v-else-if="
                         row.latest_status === 'correct' ||
                         row.latest_status === 'returned'
                       "
@@ -642,7 +646,14 @@ onMounted(() => {
                       class="ec-btn ec-btn-ghost ec-btn-sm"
                       @click="jumpToReviewQueue(row)"
                     >
-                      核验台定位
+                      定位
+                    </button>
+                    <button
+                      type="button"
+                      class="ec-btn ec-btn-sm"
+                      @click="openStudentReportDialog(row)"
+                    >
+                      报告
                     </button>
                   </div>
                   <span v-else class="muted-dash">—</span>
@@ -650,6 +661,13 @@ onMounted(() => {
               </tr>
             </tbody>
           </table>
+
+          <SimplePagerBar
+            v-model:page="studentPage"
+            :page-size="STATS_PAGE_SIZE"
+            :total="filteredStudents.length"
+            unit-label="名学生"
+          />
         </div>
       </template>
     </main>
@@ -870,18 +888,28 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 13px 14px;
-  background: #fafbfd;
-  border: 1px solid var(--border-subtle);
+  padding: 11px 14px;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
   border-radius: 9px;
-  font-size: 12.8px;
-  color: var(--text-2);
+  font-size: 12.6px;
+  color: var(--green-text);
+  font-weight: 600;
 }
 
 .ft-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 12px;
+}
+
+.stats-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 6px;
 }
 
 .ft-item {

@@ -25,7 +25,6 @@ import {
   formatPercent,
   formatShortDateTime,
   getDeadlineCountdown,
-  getStudentStatusBadge,
 } from "@/utils/format";
 
 type StatusFilterKey = PublicProblemStatusFilter;
@@ -157,21 +156,15 @@ onMounted(() => {
     <AppTopbarShell
       active-nav="problems"
       :is-teacher="isTeacher"
-      :assignments-label="isTeacher ? '教师工作台' : '作业大厅'"
+      :assignments-label="isTeacher ? '教师工作台' : '课程作业'"
       brand-clickable
       :display-name="authStore.user?.display_name"
+      :identity-no="authStore.user?.student_no || authStore.user?.username"
       @brand-click="handleTopNav('assignments')"
       @navigate="handleTopNav"
       @profile-click="handleTopNav('profile')"
       @logout="handleLogout"
-    >
-      <template #right-actions>
-        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchProblems">
-          <AppIcon name="refresh" :size="13" />
-          刷新
-        </button>
-      </template>
-    </AppTopbarShell>
+    />
 
     <main v-loading="loading" class="prob-main">
       <!-- 顶部简洁标题与筛选工具栏 -->
@@ -184,7 +177,7 @@ onMounted(() => {
             <div>
               <h1 class="intro-title">公开题目列表</h1>
               <p class="intro-desc">
-                公开题库不设截止时间，长期开放用于日常编程训练；支持按语言、完成状态与通过率快速检索练习
+                汇聚日常开放练习题（AC / WA 即时判题）与课程公开练习题，支持按语言、完成状态与通过率检索
               </p>
             </div>
           </div>
@@ -203,6 +196,14 @@ onMounted(() => {
               <span class="st-label">已通过</span>
               <strong class="st-val">{{ passedCount }} / {{ totalPublicCount }}</strong>
             </div>
+            <button
+              type="button"
+              class="ec-btn ec-btn-ghost ec-btn-sm"
+              title="刷新列表"
+              @click="fetchProblems"
+            >
+              <AppIcon name="refresh" :size="13" />
+            </button>
           </div>
         </div>
 
@@ -255,25 +256,23 @@ onMounted(() => {
 
       <ErrorBanner :message="errorMsg" retry-text="重试" @retry="fetchProblems" />
 
-      <!-- 公开题目表格 -->
+      <!-- 公开题目表格（精简至 6 列，消除双重状态编码与双行叠放按钮） -->
       <section class="ec-table-card">
         <div class="table-wrap">
           <table class="ec-table prob-data-table">
             <thead>
               <tr>
-                <th v-if="!isTeacher" style="width: 44px; text-align: center">状态</th>
-                <th style="width: 60px">题号</th>
-                <th class="col-title">题目名称</th>
-                <th style="width: 78px">编程语言</th>
-                <th style="width: 96px">评测方式</th>
-                <th style="width: 118px">通过 / 参与</th>
-                <th style="width: 108px">出题教师</th>
-                <th style="width: 132px; text-align: right">操作</th>
+                <th style="width: 96px">{{ isTeacher ? "题号" : "状态 · 题号" }}</th>
+                <th class="col-title">题目名称与规格</th>
+                <th style="width: 90px">编程语言</th>
+                <th style="width: 98px">评测方式</th>
+                <th style="width: 128px">通过 / 参与</th>
+                <th style="width: 168px; text-align: right">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="pagedProblems.length === 0">
-                <td :colspan="isTeacher ? 7 : 8" class="ec-empty-td">
+                <td colspan="6" class="ec-empty-td">
                   没有找到符合筛选条件的公开题目
                 </td>
               </tr>
@@ -285,12 +284,13 @@ onMounted(() => {
                 :class="{ 'is-readonly-row': isTeacher && !isOwnAssignment(item) }"
                 @click="openProblem(item)"
               >
-                <td v-if="!isTeacher" style="text-align: center">
-                  <StatusGlyph :status="item.my_latest_status" />
-                </td>
-
-                <td class="ec-mono muted-cell">
-                  {{ item.problem_code || `P${String((page - 1) * PAGE_SIZE + idx + 1).padStart(3, "0")}` }}
+                <td>
+                  <div class="status-code-cell">
+                    <StatusGlyph v-if="!isTeacher" :status="item.my_latest_status" />
+                    <span class="ec-mono muted-cell">
+                      {{ item.problem_code || `P${String((page - 1) * PAGE_SIZE + idx + 1).padStart(3, "0")}` }}
+                    </span>
+                  </div>
                 </td>
 
                 <td class="col-title-td">
@@ -302,28 +302,19 @@ onMounted(() => {
                     >
                       我发布的
                     </span>
-                    <span
-                      v-if="!isTeacher && item.my_latest_status !== 'unsubmitted'"
-                      class="ec-badge mini-badge"
-                      :class="
-                        item.is_public_training
-                          ? item.my_latest_status === 'correct'
-                            ? 'b-green'
-                            : 'b-red'
-                          : getStudentStatusBadge(item.my_latest_status).badgeClass
-                      "
-                    >
-                      {{
-                        item.is_public_training
-                          ? item.my_latest_status === "correct"
-                            ? "AC"
-                            : "WA"
-                          : getStudentStatusBadge(item.my_latest_status).label
-                      }}
-                    </span>
                   </div>
                   <div class="prob-sub-hint">
-                    {{ formatEntryModeHint(item.language, item.entry_signature) }}
+                    <span>{{ formatEntryModeHint(item.language, item.entry_signature) }}</span>
+                    <span class="sub-sep">·</span>
+                    <span>{{ item.teacher_display_name }}</span>
+                    <span class="sub-sep">·</span>
+                    <span
+                      v-if="item.deadline"
+                      :class="{ 'dl-urgent': getDeadlineCountdown(item.deadline).urgent }"
+                    >
+                      截止 {{ formatShortDateTime(item.deadline) }}
+                    </span>
+                    <span v-else>长期开放</span>
                   </div>
                 </td>
 
@@ -359,20 +350,8 @@ onMounted(() => {
                   </div>
                 </td>
 
-                <td>
-                  <div class="dl-date">{{ item.teacher_display_name }}</div>
-                  <div
-                    v-if="item.deadline"
-                    class="dl-sub"
-                    :class="{ urgent: getDeadlineCountdown(item.deadline).urgent }"
-                  >
-                    截止 {{ formatShortDateTime(item.deadline) }}
-                  </div>
-                  <div v-else class="dl-sub">日常训练 · 长期开放</div>
-                </td>
-
                 <td style="text-align: right" @click.stop>
-                  <div v-if="!isTeacher || isOwnAssignment(item)" class="ec-row-actions">
+                  <div v-if="!isTeacher || isOwnAssignment(item)" class="prob-row-actions">
                     <button
                       type="button"
                       class="ec-btn ec-btn-ghost ec-btn-sm"
@@ -391,7 +370,7 @@ onMounted(() => {
                       {{ isTeacher ? "学情" : "去作答" }}
                     </button>
                   </div>
-                  <div v-else class="ec-row-actions">
+                  <div v-else class="prob-row-actions">
                     <el-tooltip
                       content="仅题目创建教师可查看学情与榜单"
                       placement="top"
@@ -576,7 +555,7 @@ onMounted(() => {
   gap: 6px;
   padding: 5px 11px;
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--subtle-2);
   border: 1px solid var(--border);
   font-size: 12.4px;
   color: var(--text-2);
@@ -722,19 +701,27 @@ onMounted(() => {
   transition: width 0.25s ease;
 }
 
-.dl-date {
-  font-size: 12.8px;
-  font-weight: 500;
-  color: var(--text);
+.status-code-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.dl-sub {
-  font-size: 11.4px;
-  color: var(--muted);
-  margin-top: 2px;
+.prob-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 6px;
 }
 
-.dl-sub.urgent {
+.sub-sep {
+  margin: 0 5px;
+  color: var(--border-strong);
+}
+
+.dl-urgent {
   color: var(--amber-text);
   font-weight: 600;
 }

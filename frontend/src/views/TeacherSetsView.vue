@@ -9,7 +9,7 @@ import {
   listTeacherSetsApi,
 } from "@/api/endpoints";
 import { getApiErrorMessage } from "@/utils/browser";
-import { formatPercent, formatShortDateTime, getDeadlineCountdown } from "@/utils/format";
+import { formatShortDateTime, getDeadlineCountdown } from "@/utils/format";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
 import SetComposeDrawer from "@/components/teacher/SetComposeDrawer.vue";
 import ErrorBanner from "@/components/common/ErrorBanner.vue";
@@ -128,31 +128,31 @@ onMounted(() => {
 
 <template>
   <div class="sets-page">
-    <TeacherTopbar active-tab="sets">
-      <template #actions>
-        <button
-          type="button"
-          class="ec-btn ec-btn-ghost ec-btn-sm"
-          :disabled="loading"
-          @click="fetchData"
-        >
-          刷新
-        </button>
-      </template>
-    </TeacherTopbar>
+    <TeacherTopbar active-tab="sets" />
 
     <main class="page-wrap">
       <div class="page-top">
         <div>
           <h1>作业组卷与班级发布</h1>
           <p class="page-subtitle">
-            从私有题库拉取题目组成套题并配置每题百分比权重（合计 100%），支持勾选多班发布；学生全题达标后整组提交进核验台
+            从私有题库拉取题目组成套题并配置每题百分比权重（合计 100%），支持勾选多班发布
           </p>
         </div>
 
-        <button type="button" class="ec-btn ec-btn-primary" @click="openCreateSet">
-          + 新建作业组卷
-        </button>
+        <div class="top-acts">
+          <button
+            type="button"
+            class="ec-btn ec-btn-ghost ec-btn-sm"
+            :disabled="loading"
+            @click="fetchData"
+          >
+            <AppIcon name="refresh" :size="13" />
+            刷新
+          </button>
+          <button type="button" class="ec-btn ec-btn-primary" @click="openCreateSet">
+            + 新建作业组卷
+          </button>
+        </div>
       </div>
 
       <div class="ec-filter-bar">
@@ -191,32 +191,33 @@ onMounted(() => {
 
       <ErrorBanner :message="errorMsg" retry-text="重新加载" @retry="fetchData" />
 
+      <!-- 9 列精简为 6 列，消除 245px 极值列挤压与 2x2 操作按钮换行 -->
       <div v-loading="loading" class="ec-table-card">
         <table class="ec-table">
           <thead>
             <tr>
-              <th>作业套题名称</th>
-              <th style="width: 150px">发布班级</th>
-              <th style="width: 245px">单题通过率极值（最高 / 最低）</th>
-              <th style="width: 60px">题数</th>
-              <th style="width: 72px">状态</th>
-              <th style="width: 78px">待终审</th>
-              <th style="width: 110px">通过/提交/总人</th>
-              <th style="width: 112px">截止时间</th>
-              <th style="width: 214px; text-align: right">操作</th>
+              <th>套题名称与说明</th>
+              <th style="width: 195px">发布班级</th>
+              <th style="width: 124px">状态 · 待审</th>
+              <th style="width: 130px">通过 / 提交 / 总人</th>
+              <th style="width: 124px">截止时间</th>
+              <th style="width: 144px; text-align: right">操作</th>
             </tr>
           </thead>
 
           <tbody>
             <tr v-if="!loading && filteredSets.length === 0">
-              <td colspan="9" class="ec-empty-td">
+              <td colspan="6" class="ec-empty-td">
                 暂无匹配的作业套题，点击右上角「+ 新建作业组卷」从私有题库拉题组卷
               </td>
             </tr>
 
             <tr v-for="item in filteredSets" :key="item.id">
               <td>
-                <div class="set-title" @click="goSetStats(item.id)">{{ item.title }}</div>
+                <div class="set-title-row">
+                  <span class="set-title" @click="goSetStats(item.id)">{{ item.title }}</span>
+                  <span class="ec-badge b-gray ec-mono cnt-mini">{{ item.item_count }} 题</span>
+                </div>
                 <div v-if="item.description_md" class="set-sub">{{ item.description_md }}</div>
               </td>
               <td>
@@ -232,52 +233,26 @@ onMounted(() => {
                 </div>
               </td>
               <td>
-                <div v-if="item.highest_pass_rate_item || item.lowest_pass_rate_item" class="rate-extremes">
-                  <div
-                    v-if="item.highest_pass_rate_item"
-                    class="re-line re-high"
-                    :title="`最高通过率：${item.highest_pass_rate_item.title} (${item.highest_pass_rate_item.passed_count}/${item.highest_pass_rate_item.total_students})`"
+                <div class="status-cell">
+                  <span class="ec-badge" :class="item.is_published ? 'b-green' : 'b-gray'">
+                    {{ item.is_published ? "已发布" : "草稿" }}
+                  </span>
+                  <span
+                    v-if="item.pending_teacher_count > 0"
+                    class="ec-badge b-blue ec-mono"
+                    style="cursor: pointer"
+                    @click="goSetReviewQueue(item.id)"
                   >
-                    <span class="re-tag">最高</span>
-                    <span class="re-name">{{ item.highest_pass_rate_item.title }}</span>
-                    <strong class="re-pct ec-mono">
-                      {{ formatPercent(item.highest_pass_rate_item.pass_rate, 0) }}
-                    </strong>
-                  </div>
-                  <div
-                    v-if="item.lowest_pass_rate_item"
-                    class="re-line re-low"
-                    :title="`最低通过率：${item.lowest_pass_rate_item.title} (${item.lowest_pass_rate_item.passed_count}/${item.lowest_pass_rate_item.total_students})`"
-                  >
-                    <span class="re-tag">最低</span>
-                    <span class="re-name">{{ item.lowest_pass_rate_item.title }}</span>
-                    <strong class="re-pct ec-mono">
-                      {{ formatPercent(item.lowest_pass_rate_item.pass_rate, 0) }}
-                    </strong>
-                  </div>
+                    待审 {{ item.pending_teacher_count }}
+                  </span>
                 </div>
-                <span v-else class="muted">—</span>
-              </td>
-              <td class="ec-mono">{{ item.item_count }} 题</td>
-              <td>
-                <span class="ec-badge" :class="item.is_published ? 'b-green' : 'b-gray'">
-                  {{ item.is_published ? "已发布" : "草稿" }}
-                </span>
-              </td>
-              <td>
-                <span
-                  class="ec-badge"
-                  :class="item.pending_teacher_count > 0 ? 'b-blue' : 'b-gray'"
-                >
-                  {{ item.pending_teacher_count }} 份
-                </span>
               </td>
               <td class="ec-mono">
-                {{ item.correct_count }} / {{ item.submitted_count }} / {{ item.total_students }}
+                <strong>{{ item.correct_count }}</strong> / {{ item.submitted_count }} / {{ item.total_students }}
               </td>
               <td>
                 <div class="dl-col">
-                  <span>{{ item.deadline ? formatShortDateTime(item.deadline) : "长期有效" }}</span>
+                  <span class="ec-mono">{{ item.deadline ? formatShortDateTime(item.deadline) : "长期有效" }}</span>
                   <span
                     v-if="item.deadline"
                     class="dl-sub"
@@ -291,32 +266,29 @@ onMounted(() => {
                 <div class="row-actions">
                   <button
                     type="button"
-                    class="ec-btn ec-btn-sm"
+                    class="ec-btn ec-btn-primary ec-btn-sm"
                     @click="goSetStats(item.id)"
                   >
                     分班学情
                   </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-primary ec-btn-sm"
-                    @click="goSetReviewQueue(item.id)"
-                  >
-                    去核验
-                  </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-sm"
-                    @click="openEditSet(item.id)"
-                  >
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-ghost ec-btn-sm danger-text"
-                    @click="handleDeleteSet(item)"
-                  >
-                    删除
-                  </button>
+                  <el-dropdown trigger="click" placement="bottom-end">
+                    <button type="button" class="ec-btn ec-btn-sm more-icon-btn" title="更多操作">
+                      <AppIcon name="ellipsis" :size="14" />
+                    </button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item @click="goSetReviewQueue(item.id)">
+                          去核验台
+                        </el-dropdown-item>
+                        <el-dropdown-item @click="openEditSet(item.id)">
+                          编辑组卷
+                        </el-dropdown-item>
+                        <el-dropdown-item divided @click="handleDeleteSet(item)">
+                          <span class="danger-text">删除套题</span>
+                        </el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
                 </div>
               </td>
             </tr>
@@ -423,11 +395,43 @@ onMounted(() => {
   color: #dc2626;
 }
 
+.top-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.set-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.cnt-mini {
+  font-size: 11px;
+  padding: 1px 6px;
+}
+
+.status-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
 .row-actions {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 5px;
+  white-space: nowrap;
+}
+
+.more-icon-btn {
+  width: 29px;
+  padding: 0;
 }
 
 .muted {
@@ -435,62 +439,6 @@ onMounted(() => {
 }
 
 .danger-text {
-  color: #dc2626;
-}
-.rate-extremes {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.re-line {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.8px;
-  min-width: 0;
-}
-
-.re-tag {
-  flex-shrink: 0;
-  padding: 0 5px;
-  border-radius: 4px;
-  font-size: 10.8px;
-  font-weight: 700;
-  line-height: 17px;
-}
-
-.re-high .re-tag {
-  background: var(--green-soft);
-  color: var(--green-text);
-  border: 1px solid var(--green-border);
-}
-
-.re-low .re-tag {
-  background: var(--red-soft);
-  color: var(--red-text);
-  border: 1px solid var(--red-border);
-}
-
-.re-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-2);
-}
-
-.re-pct {
-  flex-shrink: 0;
-  font-size: 11.6px;
-}
-
-.re-high .re-pct {
-  color: var(--green-text);
-}
-
-.re-low .re-pct {
   color: var(--red-text);
 }
 </style>

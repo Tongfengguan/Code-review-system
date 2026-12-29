@@ -58,21 +58,6 @@ const STARTER_TEMPLATES: Record<AssignmentLanguage, string> = {
   cpp: "#include <iostream>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    // 请从标准输入读取数据并输出结果\n    return 0;\n}\n",
 };
 
-const LOCKED_SANDBOX_SPECS = [
-  {
-    label: "时间限制",
-    ariaLabel: "时间限制说明",
-    tooltip: "加固沙箱全局锁定单用例挂钟时限 5 秒（超时自动强杀，无需单独填写）",
-    text: "单用例时限：5 秒（加固沙箱锁定）",
-  },
-  {
-    label: "内存限制",
-    ariaLabel: "内存限制说明",
-    tooltip: "加固沙箱容器级硬内存与交换区限额统一锁定为 256 MB（无需单独填写）",
-    text: "内存上限：256 MB（加固沙箱锁定）",
-  },
-] as const;
-
 const PYTHON_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 let rowUidSeq = 1;
@@ -676,8 +661,16 @@ async function handleSave(): Promise<void> {
       </div>
 
       <div class="drawer-scroll-body">
-        <!-- Step 1: 基本信息与结构化题面 -->
+        <!-- Step 1: 基本信息与结构化题面（3 个不可编辑沙箱规格缩成 1 行提示条） -->
         <div v-if="activeStep === 1" key="asg-step-1" class="step-pane problem-editor-pane">
+          <div class="locked-slim-bar">
+            <AppIcon name="lock" :size="12" />
+            <span>
+              沙箱固定规格：单用例限时 <strong>5 秒</strong> · 内存上限 <strong>256 MB</strong>
+              <template v-if="isBankMode"> · 教师私有题库隔离（组卷时快照复制）</template>
+            </span>
+          </div>
+
           <div class="meta-top-grid">
             <div class="fg">
               <label class="sec-label">
@@ -687,29 +680,7 @@ async function handleSave(): Promise<void> {
                   <span class="req">*</span>
                 </span>
               </label>
-              <input v-model="title" type="text" maxlength="128" placeholder="请输入标题" />
-            </div>
-
-            <div v-for="spec in LOCKED_SANDBOX_SPECS" :key="spec.label" class="fg">
-              <label class="sec-label">
-                <span class="sec-label-main">
-                  <span class="label-bar"></span>
-                  <span>{{ spec.label }}</span>
-                  <el-tooltip :content="spec.tooltip" placement="top">
-                    <span class="help-dot" tabindex="0" :aria-label="spec.ariaLabel">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10" />
-                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
-                        <path d="M12 17h.01" />
-                      </svg>
-                    </span>
-                  </el-tooltip>
-                </span>
-              </label>
-              <div class="sandbox-locked-spec" title="加固沙箱全局固定规格，不可修改" aria-readonly="true">
-                <AppIcon name="lock" :size="12" />
-                <span>{{ spec.text }}</span>
-              </div>
+              <input v-model="title" type="text" maxlength="128" placeholder="请输入题目标题" />
             </div>
 
             <div class="fg">
@@ -735,35 +706,7 @@ async function handleSave(): Promise<void> {
             </div>
           </div>
 
-          <div v-if="isBankMode" class="meta-sub-grid">
-            <div class="fg">
-              <label class="sec-label">
-                <span class="sec-label-main">
-                  <span class="label-bar"></span>
-                  <span>题库编辑状态</span>
-                </span>
-              </label>
-              <select v-model="bankStatus">
-                <option value="draft">编辑中（草稿：可随时暂存，暂不可被组卷拉取）</option>
-                <option value="ready">已完成（就绪：通过完整校验后可在组题时拉取）</option>
-              </select>
-            </div>
-
-            <div class="fg">
-              <label class="sec-label">
-                <span class="sec-label-main">
-                  <span class="label-bar"></span>
-                  <span>可见范围</span>
-                </span>
-              </label>
-              <div class="sandbox-locked-spec">
-                <AppIcon name="lock" :size="12" />
-                <span>教师私有题库（学生端物理隔离不可见，组题时按快照复制）</span>
-              </div>
-            </div>
-          </div>
-
-          <div v-else class="meta-sub-grid">
+          <div v-if="!isBankMode" class="meta-sub-grid">
             <div class="fg">
               <label class="sec-label">
                 <span class="sec-label-main">
@@ -905,12 +848,10 @@ async function handleSave(): Promise<void> {
         />
       </div>
 
+      <!-- 底栏清晰左右分离：左侧步骤翻页，右侧保存动作 -->
       <div class="drawer-footer">
-        <div class="err-slot">
-          <span v-if="formError" class="err-text">{{ formError }}</span>
-        </div>
-
-        <div class="foot-btns">
+        <div class="foot-nav-btns">
+          <button type="button" class="ec-btn" @click="visible = false">取消</button>
           <button
             v-if="activeStep > 1"
             type="button"
@@ -919,7 +860,6 @@ async function handleSave(): Promise<void> {
           >
             ← 上一步
           </button>
-          <button type="button" class="ec-btn" @click="visible = false">取消</button>
           <button
             v-if="activeStep < 3"
             type="button"
@@ -928,6 +868,13 @@ async function handleSave(): Promise<void> {
           >
             下一步 →
           </button>
+        </div>
+
+        <div class="err-slot">
+          <span v-if="formError" class="err-text">{{ formError }}</span>
+        </div>
+
+        <div class="foot-btns">
           <template v-if="isBankMode">
             <button
               type="button"
@@ -935,7 +882,7 @@ async function handleSave(): Promise<void> {
               :disabled="saving"
               @click="handleSaveBank('draft')"
             >
-              {{ saving ? "正在保存..." : "暂存为草稿（编辑中）" }}
+              {{ saving ? "保存中..." : "暂存草稿" }}
             </button>
             <button
               type="button"
@@ -944,7 +891,7 @@ async function handleSave(): Promise<void> {
               @click="handleSaveBank('ready')"
             >
               <AppIcon v-if="!saving" name="check" :size="14" />
-              {{ saving ? "正在保存..." : "保存并标为已完成" }}
+              {{ saving ? "保存中..." : "保存并标为就绪" }}
             </button>
           </template>
           <button
@@ -955,7 +902,7 @@ async function handleSave(): Promise<void> {
             @click="handleSave"
           >
             <AppIcon v-if="!saving" name="check" :size="14" />
-            {{ saving ? "正在保存..." : "保存并生效" }}
+            {{ saving ? "保存中..." : "保存并生效" }}
           </button>
         </div>
       </div>
@@ -977,7 +924,7 @@ async function handleSave(): Promise<void> {
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   padding: 11px 22px;
-  background: #fafbfd;
+  background: var(--subtle-2);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -1063,7 +1010,7 @@ async function handleSave(): Promise<void> {
 .drawer-scroll-body :deep(.fg textarea:focus) {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
 }
 
 .drawer-scroll-body :deep(.grid2) {
@@ -1107,27 +1054,28 @@ async function handleSave(): Promise<void> {
   gap: 18px !important;
 }
 
-.meta-top-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  align-items: end;
+.locked-slim-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--subtle-2);
+  border: 1px dashed var(--border-strong);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
-.sandbox-locked-spec {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 4px 11px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 8px;
-  background: #fafbfd;
+.locked-slim-bar strong {
   color: var(--text-2);
-  font-size: 12.4px;
-  font-weight: 500;
-  line-height: 1.35;
-  user-select: none;
+}
+
+.meta-top-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 14px;
+  align-items: end;
 }
 
 .meta-sub-grid {
@@ -1188,10 +1136,10 @@ async function handleSave(): Promise<void> {
 }
 
 .drawer-footer {
-  padding: 13px 22px;
+  padding: 12px 22px;
   border-top: 1px solid var(--border);
-  background: #fafbfd;
-  box-shadow: 0 -4px 12px -4px rgba(15, 23, 42, 0.05);
+  background: var(--subtle-2);
+  box-shadow: 0 -4px 12px -4px rgba(43, 40, 50, 0.05);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1200,9 +1148,16 @@ async function handleSave(): Promise<void> {
   flex-wrap: wrap;
 }
 
+.foot-nav-btns {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
 .err-slot {
   flex: 1;
-  min-width: 180px;
+  min-width: 140px;
+  text-align: center;
 }
 
 .err-text {

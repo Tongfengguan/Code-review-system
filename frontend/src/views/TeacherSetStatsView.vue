@@ -230,18 +230,16 @@ onMounted(() => {
 
 <template>
   <div class="stats-page">
-    <TeacherTopbar active-tab="sets">
-      <template #actions>
-        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchStats">
-          刷新学情
-        </button>
-      </template>
-    </TeacherTopbar>
+    <TeacherTopbar active-tab="sets" />
 
     <main v-loading="loading" class="page-wrap">
       <div class="crumb-row">
         <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="goBack">
           ← 返回作业组卷
+        </button>
+        <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="fetchStats">
+          <AppIcon name="refresh" :size="13" />
+          刷新
         </button>
       </div>
 
@@ -297,83 +295,97 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 1. KPI 卡 -->
+        <!-- 1. 精简 4 张核心 KPI 卡（将原 6 卡收敛，提交/待审内嵌副指标） -->
         <div class="kpi-grid">
           <div class="kpi-card">
             <span class="kpi-label">覆盖学生</span>
             <strong class="kpi-val">{{ stats.total_students }}</strong>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">已整组提交</span>
-            <strong class="kpi-val">{{ stats.submitted_count }}</strong>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">待教师终审</span>
-            <strong class="kpi-val blue">{{ stats.pending_teacher_count }}</strong>
+            <span class="kpi-sub">已整组提交 {{ stats.submitted_count }} 人</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">终审已通过</span>
             <strong class="kpi-val green">{{ stats.correct_count }}</strong>
+            <span class="kpi-sub">待教师终审 {{ stats.pending_teacher_count }} 份</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">平均 AI 加权分</span>
-            <strong class="kpi-val">
+            <strong class="kpi-val blue">
               {{ stats.avg_ai_weighted_score != null ? stats.avg_ai_weighted_score.toFixed(1) : "—" }}
             </strong>
+            <span class="kpi-sub">按题目权重实时汇总</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">平均终审总分</span>
             <strong class="kpi-val green">
               {{ stats.avg_final_weighted_score != null ? stats.avg_final_weighted_score.toFixed(1) : "—" }}
             </strong>
+            <span class="kpi-sub">已归档核定均分</span>
           </div>
         </div>
 
-        <!-- 2. 本套作业通过率最高 / 最低题目洞察 -->
-        <div
-          v-if="stats.highest_pass_rate_item || stats.lowest_pass_rate_item"
-          class="extremes-grid"
-        >
-          <div v-if="stats.highest_pass_rate_item" class="extreme-card ext-high">
-            <div class="ext-top">
-              <span class="ec-badge b-green">通过率最高题目</span>
-              <span class="ext-weight ec-mono">
-                权重 {{ stats.highest_pass_rate_item.weight_percent }}%
-              </span>
-            </div>
-            <div class="ext-title">{{ stats.highest_pass_rate_item.title }}</div>
-            <div class="ext-metrics">
-              <strong class="ext-pct ec-mono">
-                {{ formatPercent(stats.highest_pass_rate_item.pass_rate, 1) }}
-              </strong>
-              <span class="ext-sub">
-                已达标 <strong>{{ stats.highest_pass_rate_item.passed_count }}</strong> /
-                {{ stats.highest_pass_rate_item.total_students }} 人（尝试
-                {{ stats.highest_pass_rate_item.attempted_count }} 人）
-              </span>
-            </div>
+        <!-- 2. 本套作业通过率极值洞察（平局/单题自动收合为单行，不再左右重复展示同一题） -->
+        <template v-if="stats.highest_pass_rate_item || stats.lowest_pass_rate_item">
+          <div
+            v-if="
+              stats.highest_pass_rate_item &&
+              stats.lowest_pass_rate_item &&
+              (stats.highest_pass_rate_item.assignment_id === stats.lowest_pass_rate_item.assignment_id ||
+                Math.abs(
+                  (stats.highest_pass_rate_item.pass_rate ?? 0) -
+                    (stats.lowest_pass_rate_item.pass_rate ?? 0)
+                ) < 0.0001)
+            "
+            class="tie-strip"
+          >
+            <span>
+              当前套题内 {{ stats.items.length }} 道题通过率持平（均为
+              <strong class="ec-mono">{{ formatPercent(stats.highest_pass_rate_item.pass_rate, 1) }}</strong>，
+              {{ stats.highest_pass_rate_item.passed_count }}/{{ stats.highest_pass_rate_item.total_students }} 人达标），暂无明显分化极值。
+            </span>
           </div>
 
-          <div v-if="stats.lowest_pass_rate_item" class="extreme-card ext-low">
-            <div class="ext-top">
-              <span class="ec-badge b-red">通过率最低题目（重点讲评建议）</span>
-              <span class="ext-weight ec-mono">
-                权重 {{ stats.lowest_pass_rate_item.weight_percent }}%
-              </span>
+          <div v-else class="extremes-grid">
+            <div v-if="stats.highest_pass_rate_item" class="extreme-card ext-high">
+              <div class="ext-top">
+                <span class="ec-badge b-green">通过率最高题目</span>
+                <span class="ext-weight ec-mono">
+                  权重 {{ stats.highest_pass_rate_item.weight_percent }}%
+                </span>
+              </div>
+              <div class="ext-title">{{ stats.highest_pass_rate_item.title }}</div>
+              <div class="ext-metrics">
+                <strong class="ext-pct ec-mono">
+                  {{ formatPercent(stats.highest_pass_rate_item.pass_rate, 1) }}
+                </strong>
+                <span class="ext-sub">
+                  已达标 <strong>{{ stats.highest_pass_rate_item.passed_count }}</strong> /
+                  {{ stats.highest_pass_rate_item.total_students }} 人（尝试
+                  {{ stats.highest_pass_rate_item.attempted_count }} 人）
+                </span>
+              </div>
             </div>
-            <div class="ext-title">{{ stats.lowest_pass_rate_item.title }}</div>
-            <div class="ext-metrics">
-              <strong class="ext-pct ec-mono">
-                {{ formatPercent(stats.lowest_pass_rate_item.pass_rate, 1) }}
-              </strong>
-              <span class="ext-sub">
-                已达标 <strong>{{ stats.lowest_pass_rate_item.passed_count }}</strong> /
-                {{ stats.lowest_pass_rate_item.total_students }} 人（尝试
-                {{ stats.lowest_pass_rate_item.attempted_count }} 人）
-              </span>
+
+            <div v-if="stats.lowest_pass_rate_item" class="extreme-card ext-low">
+              <div class="ext-top">
+                <span class="ec-badge b-red">通过率最低题目（重点讲评建议）</span>
+                <span class="ext-weight ec-mono">
+                  权重 {{ stats.lowest_pass_rate_item.weight_percent }}%
+                </span>
+              </div>
+              <div class="ext-title">{{ stats.lowest_pass_rate_item.title }}</div>
+              <div class="ext-metrics">
+                <strong class="ext-pct ec-mono">
+                  {{ formatPercent(stats.lowest_pass_rate_item.pass_rate, 1) }}
+                </strong>
+                <span class="ext-sub">
+                  已达标 <strong>{{ stats.lowest_pass_rate_item.passed_count }}</strong> /
+                  {{ stats.lowest_pass_rate_item.total_students }} 人（尝试
+                  {{ stats.lowest_pass_rate_item.attempted_count }} 人）
+                </span>
+              </div>
             </div>
           </div>
-        </div>
+        </template>
 
         <!-- 3. 状态分布进度条 -->
         <div class="dist-card">
@@ -405,20 +417,29 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 4. 共性错因分析：跨题高频失败用例 + AI Rubric 薄弱维度 -->
+        <!-- 4. 共性错因分析：无失败用例时收合为 1 行绿条，消除半屏大白洞 -->
+        <div
+          v-if="!(stats.top_failed_cases?.length) && (stats.rubric_weaknesses?.length ?? 0) > 0"
+          class="zero-fail-strip"
+        >
+          <span>
+            <AppIcon name="check" :size="14" />
+            跨题沙箱用例全部通过（当前 0 失败记录，无需讲评失败测试点）
+          </span>
+          <span class="ins-sub">按最新提交统计</span>
+        </div>
+
         <div
           v-if="(stats.top_failed_cases?.length ?? 0) > 0 || (stats.rubric_weaknesses?.length ?? 0) > 0"
           class="analytics-grid"
+          :class="{ 'single-col': !(stats.top_failed_cases?.length) || !(stats.rubric_weaknesses?.length) }"
         >
-          <div class="insight-card">
+          <div v-if="(stats.top_failed_cases?.length ?? 0) > 0" class="insight-card">
             <div class="ins-head">
               <strong>跨题高频失败用例 Top 5</strong>
               <span class="ins-sub">按最新提交沙箱失败人次统计</span>
             </div>
-            <div v-if="!stats.top_failed_cases?.length" class="ins-empty">
-              当前暂无失败测试用例记录
-            </div>
-            <div v-else class="ins-list">
+            <div class="ins-list">
               <div
                 v-for="(fc, idx) in stats.top_failed_cases"
                 :key="`${fc.assignment_id}-${fc.case_id}`"
@@ -440,15 +461,15 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="insight-card">
+          <div v-if="(stats.rubric_weaknesses?.length ?? 0) > 0" class="insight-card">
             <div class="ins-head">
-              <strong>AI 评分薄弱维度（Rubric 均分率最低）</strong>
+              <strong>AI 评分维度得分概览（Rubric 均分率）</strong>
               <span class="ins-sub">辅助习题课定位共性失分点</span>
             </div>
-            <div v-if="!stats.rubric_weaknesses?.length" class="ins-empty">
-              暂无可聚合的 AI 维度评分数据
-            </div>
-            <div v-else class="ins-list">
+            <div
+              class="ins-list"
+              :class="{ 'ins-multi-grid': !(stats.top_failed_cases?.length) }"
+            >
               <div
                 v-for="rw in stats.rubric_weaknesses"
                 :key="`${rw.assignment_id}-${rw.item_id}`"
@@ -464,7 +485,7 @@ onMounted(() => {
                   </span>
                   <strong
                     class="ec-mono"
-                    :class="rw.avg_rate < 0.7 ? 'red-num' : 'amber-num'"
+                    :class="rw.avg_rate < 0.7 ? 'red-num' : rw.avg_rate >= 0.9 ? 'green' : 'amber-num'"
                   >
                     得分率 {{ formatPercent(rw.avg_rate, 0) }}
                   </strong>
@@ -613,6 +634,9 @@ onMounted(() => {
 
 .crumb-row {
   margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .page-top {
@@ -655,18 +679,12 @@ onMounted(() => {
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
   margin-bottom: 14px;
 }
 
-@media (max-width: 1024px) {
-  .kpi-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 640px) {
+@media (max-width: 960px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -676,11 +694,57 @@ onMounted(() => {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 12px 14px;
+  padding: 13px 16px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   box-shadow: var(--shadow-xs);
+}
+
+.kpi-sub {
+  font-size: 11.8px;
+  color: var(--muted);
+}
+
+.tie-strip {
+  padding: 10px 15px;
+  border-radius: 11px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary-hover);
+  font-size: 12.8px;
+  margin-bottom: 14px;
+}
+
+.zero-fail-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 15px;
+  border-radius: 11px;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  color: var(--green-text);
+  font-size: 12.8px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.zero-fail-strip > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.analytics-grid.single-col {
+  grid-template-columns: 1fr;
+}
+
+.ins-list.ins-multi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 9px;
 }
 
 .kpi-label {

@@ -322,9 +322,9 @@ onBeforeUnmount(() => {
 .diff-ver-tag {
   font-family: var(--mono);
   font-size: 12px;
-  color: var(--primary);
+  color: var(--primary-hover);
   background: var(--primary-soft);
-  border: 1px solid rgba(37, 99, 235, 0.18);
+  border: 1px solid var(--primary-border);
   padding: 2px 9px;
   border-radius: 99px;
   font-weight: 600;

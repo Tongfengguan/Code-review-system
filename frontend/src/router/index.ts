@@ -135,7 +135,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       role: "teacher",
-      title: "作业发布与学情管理 · EduCode 教师工作台",
+      title: "公开题管理 · EduCode 教师工作台",
     },
   },
   {

@@ -357,31 +357,31 @@ onMounted(() => {
 
 <template>
   <div class="classes-page">
-    <TeacherTopbar active-tab="classes">
-      <template #actions>
-        <button
-          type="button"
-          class="ec-btn ec-btn-ghost ec-btn-sm"
-          :disabled="loadingList"
-          @click="loadClasses(true)"
-        >
-          刷新
-        </button>
-      </template>
-    </TeacherTopbar>
+    <TeacherTopbar active-tab="classes" />
 
     <main class="page-wrap">
       <div class="page-top">
         <div>
           <h1>班级与学生名单管理</h1>
           <p class="page-subtitle">
-            按教学班级组织学生与专属作业套题；支持一名学生加入多个班级，各班作业与学情统计完全隔离
+            按教学班级组织学生与专属作业套题，各班作业与学情统计完全隔离
           </p>
         </div>
 
-        <button type="button" class="ec-btn ec-btn-primary" @click="openCreateClassDialog">
-          + 新建班级
-        </button>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <button
+            type="button"
+            class="ec-btn ec-btn-ghost ec-btn-sm"
+            :disabled="loadingList"
+            @click="loadClasses(true)"
+          >
+            <AppIcon name="refresh" :size="13" />
+            刷新
+          </button>
+          <button type="button" class="ec-btn ec-btn-primary" @click="openCreateClassDialog">
+            + 新建班级
+          </button>
+        </div>
       </div>
 
       <ErrorBanner :message="listError" retry-text="重新加载" @retry="loadClasses(true)" />

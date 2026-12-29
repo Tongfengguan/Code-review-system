@@ -24,7 +24,7 @@ const emit = defineEmits<{
   (e: "jump-line", lineNo: number): void;
 }>();
 
-const runnerExpanded = ref<boolean>(true);
+const runnerExpanded = ref<boolean>(false);
 const runnerTab = ref<"input" | "result">("input");
 const customInputText = ref<string>("");
 const loadedSampleLabel = ref<string | null>(null);
@@ -33,12 +33,18 @@ const isRunningStudentCode = ref<boolean>(false);
 const customRunResult = shallowRef<TeacherCustomRunResponse | null>(null);
 const customRunError = ref<string>("");
 
-function loadPresetCaseIntoRunner(tc: SandboxTestCaseSpec, displayLabel: string): void {
+function loadPresetCaseIntoRunner(
+  tc: SandboxTestCaseSpec,
+  displayLabel: string,
+  shouldExpand = true
+): void {
   customInputText.value = serializeCaseValueForLanguage(tc.input, props.language);
   loadedSampleLabel.value = displayLabel;
   loadedSampleExpected.value = tc.expected;
   runnerTab.value = "input";
-  runnerExpanded.value = true;
+  if (shouldExpand) {
+    runnerExpanded.value = true;
+  }
 }
 
 function handleCustomInputEdited(): void {
@@ -62,7 +68,7 @@ watch(
     }
     const firstPub = props.testCases.find((c) => c.is_public) ?? props.testCases[0];
     if (firstPub) {
-      loadPresetCaseIntoRunner(firstPub, firstPub.is_public ? "示例 1" : "隐藏 1");
+      loadPresetCaseIntoRunner(firstPub, firstPub.is_public ? "示例 1" : "隐藏 1", false);
     } else {
       customInputText.value = "";
       loadedSampleLabel.value = null;

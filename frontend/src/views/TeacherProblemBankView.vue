@@ -133,18 +133,7 @@ onMounted(() => {
 
 <template>
   <div class="bank-page">
-    <TeacherTopbar active-tab="bank">
-      <template #actions>
-        <button
-          type="button"
-          class="ec-btn ec-btn-ghost ec-btn-sm"
-          :disabled="loading"
-          @click="fetchBankProblems"
-        >
-          刷新题库
-        </button>
-      </template>
-    </TeacherTopbar>
+    <TeacherTopbar active-tab="bank" />
 
     <main class="page-wrap">
       <div class="page-top">
@@ -157,13 +146,24 @@ onMounted(() => {
             </span>
           </div>
           <p class="page-subtitle">
-            存放正在编辑的草稿题与已编辑完成的就绪题；可在「作业组卷」中拉取「已完成」题目生成独立快照套题发布给班级
+            管理编辑中的草稿题与就绪题；可在「作业组卷」中按快照拉取「已完成」题目发布给班级
           </p>
         </div>
 
-        <button type="button" class="ec-btn ec-btn-primary" @click="openCreateDrawer">
-          + 新建题库题目
-        </button>
+        <div class="top-acts">
+          <button
+            type="button"
+            class="ec-btn ec-btn-ghost ec-btn-sm"
+            :disabled="loading"
+            @click="fetchBankProblems"
+          >
+            <AppIcon name="refresh" :size="13" />
+            刷新
+          </button>
+          <button type="button" class="ec-btn ec-btn-primary" @click="openCreateDrawer">
+            + 新建题库题目
+          </button>
+        </div>
       </div>
 
       <div class="ec-filter-bar">
@@ -202,24 +202,23 @@ onMounted(() => {
 
       <ErrorBanner :message="errorMsg" retry-text="重新加载" @retry="fetchBankProblems" />
 
+      <!-- 8 列精简为 6 列，4 个操作按钮收口为 编辑 + ··· -->
       <div v-loading="loading" class="ec-table-card">
         <table class="ec-table">
           <thead>
             <tr>
               <th>题目名称与评测规格</th>
               <th style="width: 92px">语言</th>
-              <th style="width: 96px">编辑状态</th>
-              <th style="min-width: 140px; width: 146px">测试用例</th>
-              <th style="width: 112px">AI 门槛 / 满分</th>
-              <th style="width: 96px">已组卷引用</th>
-              <th style="width: 118px">最近编辑</th>
-              <th style="width: 248px; text-align: right">操作</th>
+              <th style="width: 90px">状态</th>
+              <th style="width: 175px">用例 · AI 门槛</th>
+              <th style="width: 146px">引用 · 最近编辑</th>
+              <th style="width: 118px; text-align: right">操作</th>
             </tr>
           </thead>
 
           <tbody>
             <tr v-if="!loading && filteredProblems.length === 0">
-              <td colspan="8" class="ec-empty-td">
+              <td colspan="6" class="ec-empty-td">
                 私有题库暂无匹配题目，点击右上角「+ 新建题库题目」开始出题（支持先存为编辑中草稿）
               </td>
             </tr>
@@ -234,7 +233,7 @@ onMounted(() => {
                 </div>
               </td>
               <td>
-                <span class="ec-badge b-gray">{{ formatLanguageLabel(item.language) }}</span>
+                <span class="ec-badge b-gray ec-mono">{{ formatLanguageLabel(item.language) }}</span>
               </td>
               <td>
                 <span
@@ -245,20 +244,19 @@ onMounted(() => {
                 </span>
               </td>
               <td class="ec-mono muted nowrap-cell">
-                公开 {{ item.public_case_count }} / 隐藏 {{ item.hidden_case_count }}
-              </td>
-              <td class="ec-mono">
-                ≥ {{ item.ai_pass_threshold }} / {{ item.max_score }}
+                公开 {{ item.public_case_count }} / 隐藏 {{ item.hidden_case_count }} · ≥{{ item.ai_pass_threshold }}
               </td>
               <td>
-                <span
-                  class="ec-badge"
-                  :class="item.used_in_sets_count > 0 ? 'b-blue' : 'b-gray'"
-                >
-                  {{ item.used_in_sets_count }} 套题
-                </span>
+                <div class="ref-cell">
+                  <span
+                    class="ec-badge"
+                    :class="item.used_in_sets_count > 0 ? 'b-blue' : 'b-gray'"
+                  >
+                    {{ item.used_in_sets_count }} 套题
+                  </span>
+                  <span class="muted small-time ec-mono">{{ formatShortDateTime(item.updated_at) }}</span>
+                </div>
               </td>
-              <td class="muted">{{ formatShortDateTime(item.updated_at) }}</td>
               <td style="text-align: right">
                 <div class="row-actions">
                   <button
@@ -268,30 +266,27 @@ onMounted(() => {
                   >
                     编辑
                   </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-ghost ec-btn-sm"
-                    title="复制一份草稿副本"
-                    @click="handleClone(item)"
-                  >
-                    复制
-                  </button>
-                  <button
-                    v-if="item.bank_status === 'ready'"
-                    type="button"
-                    class="ec-btn ec-btn-ghost ec-btn-sm"
-                    title="发布一份独立副本至公开日常训练题库（AC/WA 模式）"
-                    @click="handlePublishToPublic(item)"
-                  >
-                    发公开题
-                  </button>
-                  <button
-                    type="button"
-                    class="ec-btn ec-btn-ghost ec-btn-sm danger-text"
-                    @click="handleDelete(item)"
-                  >
-                    删除
-                  </button>
+                  <el-dropdown trigger="click" placement="bottom-end">
+                    <button type="button" class="ec-btn ec-btn-sm more-icon-btn" title="更多操作">
+                      <AppIcon name="ellipsis" :size="14" />
+                    </button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item @click="handleClone(item)">
+                          复制草稿副本
+                        </el-dropdown-item>
+                        <el-dropdown-item
+                          v-if="item.bank_status === 'ready'"
+                          @click="handlePublishToPublic(item)"
+                        >
+                          发布至公开题库
+                        </el-dropdown-item>
+                        <el-dropdown-item divided @click="handleDelete(item)">
+                          <span class="danger-text">删除题目</span>
+                        </el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
                 </div>
               </td>
             </tr>
@@ -381,9 +376,35 @@ onMounted(() => {
   color: var(--muted);
 }
 
+.top-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ref-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.small-time {
+  font-size: 11.4px;
+}
+
 .row-actions {
   display: inline-flex;
-  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 5px;
+}
+
+.more-icon-btn {
+  width: 29px;
+  padding: 0;
 }
 
 .muted {
@@ -392,9 +413,10 @@ onMounted(() => {
 
 .nowrap-cell {
   white-space: nowrap;
+  font-size: 12.4px;
 }
 
 .danger-text {
-  color: #dc2626;
+  color: var(--red-text);
 }
 </style>

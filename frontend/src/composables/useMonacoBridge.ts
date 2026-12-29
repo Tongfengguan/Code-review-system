@@ -1,4 +1,4 @@
-import { nextTick, onBeforeUnmount, ref, type Ref } from "vue";
+import { nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { MonacoAnnotationBridge } from "@/components/editor/MonacoAnnotationBridge";
 import type { AssignmentLanguage, CodeAnnotation } from "@/types/api";
 
@@ -47,6 +47,7 @@ export function useMonacoBridge(
   );
 
   let bridge: MonacoAnnotationBridge | null = null;
+  let mountedHost: HTMLElement | null = null;
   let mountSeq = 0;
   let unmounted = false;
 
@@ -59,7 +60,14 @@ export function useMonacoBridge(
     const seq = ++mountSeq;
     await nextTick();
     const host = hostRef.value;
-    if (!host || unmounted || seq !== mountSeq) return null;
+    if (!host || !host.isConnected || unmounted || seq !== mountSeq) return null;
+
+    // 宿主 DOM 被 v-if 销毁重建或已脱离文档树时，必须销毁旧实例并在新 DOM 上重建
+    if (bridge && (mountedHost !== host || !mountedHost?.isConnected)) {
+      bridge.dispose();
+      bridge = null;
+      mountedHost = null;
+    }
 
     if (!bridge) {
       const created = await MonacoAnnotationBridge.create(host, {
@@ -71,11 +79,25 @@ export function useMonacoBridge(
         onChange: options.onChange,
         onCtrlEnter: options.onCtrlEnter,
       });
-      if (unmounted || seq !== mountSeq || bridge) {
+      if (
+        unmounted ||
+        seq !== mountSeq ||
+        bridge ||
+        hostRef.value !== host ||
+        !host.isConnected
+      ) {
         created.dispose();
-        if (unmounted || seq !== mountSeq) return null;
+        if (
+          unmounted ||
+          seq !== mountSeq ||
+          hostRef.value !== host ||
+          !host.isConnected
+        ) {
+          return null;
+        }
       } else {
         bridge = created;
+        mountedHost = host;
       }
     }
 
@@ -89,6 +111,14 @@ export function useMonacoBridge(
 
     if (annotations) {
       activeBridge.syncAnnotations(annotations);
+    }
+
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        if (bridge === activeBridge && mountedHost?.isConnected) {
+          activeBridge.layout();
+        }
+      });
     }
     return activeBridge;
   }
@@ -156,11 +186,22 @@ export function useMonacoBridge(
     bridge?.revealLine(lineNo);
   }
 
+  function layout(): void {
+    bridge?.layout();
+  }
+
   function dispose(): void {
     mountSeq += 1;
     bridge?.dispose();
     bridge = null;
+    mountedHost = null;
   }
+
+  watch(hostRef, (nextHost) => {
+    if (!nextHost) {
+      dispose();
+    }
+  });
 
   onBeforeUnmount(() => {
     unmounted = true;
@@ -183,6 +224,7 @@ export function useMonacoBridge(
     syncAnnotations,
     clearAnnotations,
     revealLine,
+    layout,
     dispose,
   };
 }

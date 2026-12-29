@@ -35,16 +35,8 @@ const emit = defineEmits<{
 
 <template>
   <section class="tab-section">
-    <div class="intro-box">
-      <div class="intro-icon-tile">
-        <AppIcon name="history" :size="24" />
-      </div>
-      <h1 class="intro-title">提交记录</h1>
-      <p class="intro-desc">
-        查看全部历史代码提交版本、公开测试通过情况、AI 初审建议分与教师终审结果
-      </p>
-
-      <div class="intro-filter-bar">
+    <div class="compact-toolbar">
+      <div class="toolbar-l">
         <input
           :value="keyword"
           type="text"
@@ -90,11 +82,12 @@ const emit = defineEmits<{
         </select>
 
         <button type="button" class="ec-btn ec-btn-sm" @click="emit('reset')">重置</button>
-        <button type="button" class="ec-btn ec-btn-sm" @click="emit('refresh')">
-          <AppIcon name="refresh" :size="13" />
-          刷新
-        </button>
       </div>
+
+      <button type="button" class="ec-btn ec-btn-ghost ec-btn-sm" @click="emit('refresh')">
+        <AppIcon name="refresh" :size="13" />
+        刷新
+      </button>
     </div>
 
     <div class="ec-table-card">
@@ -102,26 +95,19 @@ const emit = defineEmits<{
         <table class="ec-table prof-tbl">
           <thead>
             <tr>
-              <th style="width: 96px">提交编号</th>
-              <th>题目</th>
-              <th style="width: 108px">状态</th>
-              <th style="width: 68px">公开</th>
-              <th style="width: 68px">AI 分</th>
-              <th style="width: 68px">终审分</th>
-              <th style="width: 74px">语言</th>
-              <th style="width: 112px">提交时间</th>
-              <th style="width: 58px; text-align: right">详情</th>
+              <th>题目与版本</th>
+              <th style="width: 120px">状态</th>
+              <th style="width: 165px">公开 · AI / 终审分</th>
+              <th style="width: 88px">语言</th>
+              <th style="width: 120px">提交时间</th>
+              <th style="width: 96px; text-align: right">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="items.length === 0">
-              <td colspan="9" class="ec-empty-td">当前筛选条件下暂无提交记录</td>
+              <td colspan="6" class="ec-empty-td">当前筛选条件下暂无提交记录</td>
             </tr>
             <tr v-for="row in items" :key="row.id">
-              <td class="ec-mono">
-                <span class="sub-id-tag">{{ row.id.slice(0, 8) }}</span>
-                <span class="ver-pill">v{{ row.version_no }}</span>
-              </td>
               <td class="col-title-td">
                 <div class="title-with-src">
                   <button
@@ -131,6 +117,7 @@ const emit = defineEmits<{
                   >
                     {{ row.assignment_title }}
                   </button>
+                  <span class="ver-pill ec-mono">v{{ row.version_no }}</span>
                   <span
                     class="ec-badge src-mini"
                     :class="row.source_type === 'set' ? 'b-blue' : 'b-gray'"
@@ -142,7 +129,7 @@ const emit = defineEmits<{
                           ? `套题 · ${row.set_title}`
                           : "班级套题"
                         : row.is_public_training
-                          ? "公开日常训练"
+                          ? "公开训练"
                           : "公开题库"
                     }}
                   </span>
@@ -166,28 +153,30 @@ const emit = defineEmits<{
                 </span>
               </td>
               <td class="ec-mono">
-                {{
-                  row.public_total_count != null
-                    ? `${row.public_passed_count ?? 0}/${row.public_total_count}`
-                    : "—"
-                }}
-              </td>
-              <td class="ec-mono">
-                {{ !row.is_public_training && row.ai_score != null ? `${row.ai_score}` : "—" }}
-              </td>
-              <td class="ec-mono">
+                <span class="muted-cell">
+                  {{
+                    row.public_total_count != null
+                      ? `${row.public_passed_count ?? 0}/${row.public_total_count}`
+                      : "—"
+                  }}
+                </span>
+                <span class="muted-cell"> · </span>
                 <span v-if="row.is_public_training" class="muted-cell">不计分</span>
-                <strong v-else-if="row.final_score != null" class="teal-num">
-                  {{ row.final_score }}
-                </strong>
-                <span v-else class="muted-cell">—</span>
+                <template v-else>
+                  <span>{{ row.ai_score != null ? row.ai_score : "—" }}</span>
+                  <span class="muted-cell"> / </span>
+                  <strong v-if="row.final_score != null" class="teal-num">
+                    {{ row.final_score }}
+                  </strong>
+                  <span v-else class="muted-cell">—</span>
+                </template>
               </td>
               <td>
                 <span class="ec-badge b-gray ec-mono">
                   {{ formatLanguageLabel(row.language) }}
                 </span>
               </td>
-              <td class="muted-cell">{{ formatShortDateTime(row.created_at) }}</td>
+              <td class="muted-cell ec-mono">{{ formatShortDateTime(row.created_at) }}</td>
               <td style="text-align: right">
                 <button
                   type="button"
@@ -221,55 +210,19 @@ const emit = defineEmits<{
   gap: 16px;
 }
 
-.intro-box {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 20px 24px;
-  box-shadow: var(--shadow-card);
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-}
-
-.intro-icon-tile {
-  width: 46px;
-  height: 46px;
-  border-radius: 13px;
-  background: linear-gradient(135deg, var(--primary-soft) 0%, var(--blush-soft) 100%);
-  border: 1.5px solid var(--primary-border);
-  color: var(--primary-hover);
+.compact-toolbar {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.intro-title {
-  margin: 2px 0 0;
-  font-size: 19px;
-  font-weight: 700;
-  color: var(--text);
-  letter-spacing: -0.015em;
-}
-
-.intro-desc {
-  margin: 0;
-  font-size: 12.8px;
-  color: var(--muted);
-}
-
-.intro-filter-bar {
-  margin-top: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
+.toolbar-l {
   display: flex;
   align-items: center;
-  justify-content: center;
   flex-wrap: wrap;
   gap: 8px;
-  width: 100%;
 }
 
 .f-select,
@@ -278,22 +231,22 @@ const emit = defineEmits<{
   padding: 0 11px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  background: #fafbfd;
+  background: var(--surface);
   color: var(--text);
   font-size: 13px;
   transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 
 .f-select {
-  min-width: 168px;
+  min-width: 156px;
 }
 
 .f-select-sm {
-  min-width: 112px;
+  min-width: 108px;
 }
 
 .f-input {
-  min-width: 224px;
+  min-width: 215px;
 }
 
 .f-select:focus,
@@ -301,7 +254,7 @@ const emit = defineEmits<{
   outline: none;
   background: var(--surface);
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
 }
 
 .table-wrap {

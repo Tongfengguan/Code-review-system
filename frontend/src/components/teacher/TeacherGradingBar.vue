@@ -182,7 +182,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
       </div>
 
       <div class="score-adjusters">
-        <button type="button" class="adj-btn" @click="adjustFinalScore(-5)">-5</button>
         <button type="button" class="adj-btn" @click="adjustFinalScore(-2)">-2</button>
         <input
           v-model.number="finalScoreInput"
@@ -230,9 +229,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
       v-model="teacherCommentInput"
       class="comment-area"
       :class="{ err: commentValidationErr }"
-      rows="2"
+      rows="1"
       maxlength="2000"
-      placeholder="填写终审评语或退回修改说明（退回修改时必填）..."
+      placeholder="终审评语 / 退回理由（选填，退回必填）..."
       @input="commentValidationErr = false"
     ></textarea>
 
@@ -297,10 +296,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
 
 <style scoped>
 .grade-card {
-  border-top: 1px solid var(--border);
-  padding: 10px 13px;
-  background: #fafbfd;
-  box-shadow: 0 -4px 16px -4px rgba(15, 23, 42, 0.06);
+  border-top: 1.5px solid var(--border);
+  padding: 9px 12px;
+  background: var(--subtle-2);
+  box-shadow: 0 -4px 14px -4px rgba(43, 40, 50, 0.06);
   flex-shrink: 0;
 }
 
@@ -364,27 +363,27 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-bottom: 9px;
+  margin-bottom: 7px;
   flex-wrap: wrap;
 }
 
 .grade-title-group {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
 }
 
 .grade-lbl {
   font-weight: 700;
-  font-size: 13.2px;
+  font-size: 12.6px;
   color: var(--text);
 }
 
 .ai-fill-btn {
-  font-size: 11.6px;
-  height: 26px;
-  padding: 0 8.5px;
-  color: var(--primary);
+  font-size: 11.2px;
+  height: 24px;
+  padding: 0 7px;
+  color: var(--primary-hover);
   border-color: var(--primary-border);
   background: var(--primary-soft);
 }
@@ -392,16 +391,16 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
 .score-adjusters {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .adj-btn {
-  height: 28px;
-  padding: 0 7.5px;
+  height: 26px;
+  padding: 0 6.5px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   border-radius: 6px;
-  font-size: 11.8px;
+  font-size: 11.4px;
   font-weight: 600;
   color: var(--text-2);
   cursor: pointer;
@@ -410,15 +409,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
 
 .adj-btn:hover {
   border-color: var(--primary);
-  color: var(--primary);
+  color: var(--primary-hover);
   background: var(--primary-soft);
 }
 
 .score-inp {
-  width: 64px;
-  height: 30px;
+  width: 56px;
+  height: 27px;
   text-align: center;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   border: 1px solid var(--border-strong);
   border-radius: 7px;
@@ -431,20 +430,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
 .comment-area:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 3px rgba(108, 97, 138, 0.16);
 }
 
 .comment-area {
   width: 100%;
-  padding: 8px 11px;
+  padding: 6px 9px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  font-size: 12.8px;
-  line-height: 1.5;
+  border-radius: 7px;
+  font-size: 12.4px;
+  line-height: 1.45;
   resize: none;
   background: var(--surface);
   color: var(--text);
-  margin-bottom: 7px;
+  margin-bottom: 6px;
   transition: border-color 0.14s, box-shadow 0.14s;
 }
 
@@ -455,9 +454,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
 
 .quick-tags {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  margin-bottom: 7px;
 }
 
 .qtag {
@@ -465,29 +464,29 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalKeydown)
   background: var(--surface);
   color: var(--text-2);
   border-radius: 999px;
-  padding: 2.5px 9px;
-  font-size: 11.4px;
+  padding: 1.5px 7.5px;
+  font-size: 11px;
   cursor: pointer;
   transition: all 0.14s ease;
 }
 
 .qtag:hover {
   border-color: var(--primary);
-  color: var(--primary);
+  color: var(--primary-hover);
   background: var(--primary-soft);
 }
 
 .grade-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 6px;
 }
 
 .btn-return,
 .btn-approve {
-  min-height: 35px;
-  height: auto;
-  padding: 6px 10px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 8px;
   font-size: 12.5px;
   border-radius: 8px;
   min-width: 0;
