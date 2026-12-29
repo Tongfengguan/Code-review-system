@@ -7,7 +7,7 @@ import type {
   UserRole,
 } from "@/types/api";
 import { getMeApi, loginApi, registerTeacherApi } from "@/api/endpoints";
-import { AUTH_TOKEN_STORAGE_KEY, AUTH_USER_STORAGE_KEY } from "@/api/http";
+import { ApiHttpError, AUTH_TOKEN_STORAGE_KEY, AUTH_USER_STORAGE_KEY } from "@/api/http";
 
 function readInitialToken(): { token: string | null; remember: boolean } {
   if (typeof window === "undefined") {
@@ -140,9 +140,13 @@ export const useAuthStore = defineStore("auth", () => {
           persistSession(token.value, profile, rememberMe.value);
         }
         return profile;
-      } catch {
-        clearSession();
-        return null;
+      } catch (err: unknown) {
+        if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
+          clearSession();
+          return null;
+        }
+        // 网络抖动或后端 5xx 临时不可用时保留本地有效凭证，避免强制登出
+        return user.value;
       } finally {
         initialized.value = true;
         restorePromise = null;

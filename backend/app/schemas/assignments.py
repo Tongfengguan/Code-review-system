@@ -26,6 +26,9 @@ from review_engine.schemas import (
     SandboxTestCaseSpec,
 )
 
+# 单题允许配置的测试用例总数硬上限（出题、私有题库、ZIP 导题与参考答案验题统一对齐）
+MAX_TEST_CASE_COUNT = 50
+
 
 class PublicTestCaseDTO(BaseModel):
     """学生端可见的公开示例测试用例（严禁包含任何 is_public=False 的隐藏用例）。"""
@@ -192,6 +195,8 @@ def _validate_assignment_rules(
 
     if not test_cases_config:
         raise ValueError("test_cases_config 测试用例配置不能为空")
+    if len(test_cases_config) > MAX_TEST_CASE_COUNT:
+        raise ValueError(f"test_cases_config 测试用例总数不得超过 {MAX_TEST_CASE_COUNT} 组")
     case_ids = [c.case_id for c in test_cases_config]
     if len(set(case_ids)) != len(case_ids):
         raise ValueError("test_cases_config 中存在重复的 case_id")
@@ -211,7 +216,9 @@ class AssignmentCreateRequest(BaseModel):
     reference_solution: str | None = None
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
     rubric_config: list[RubricDimensionSpec] = Field(..., min_length=1)
-    test_cases_config: list[SandboxTestCaseSpec] = Field(..., min_length=1)
+    test_cases_config: list[SandboxTestCaseSpec] = Field(
+        ..., min_length=1, max_length=MAX_TEST_CASE_COUNT
+    )
     ai_pass_threshold: float = Field(default=60.0, ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC

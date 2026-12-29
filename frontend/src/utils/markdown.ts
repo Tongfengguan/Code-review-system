@@ -2,8 +2,9 @@ import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import MarkdownIt from "markdown-it";
-import type StateBlock from "markdown-it/lib/rules_block/state_block.mjs";
-import type StateInline from "markdown-it/lib/rules_inline/state_inline.mjs";
+
+type StateBlock = Parameters<Parameters<MarkdownIt["block"]["ruler"]["after"]>[2]>[0];
+type StateInline = Parameters<Parameters<MarkdownIt["inline"]["ruler"]["before"]>[2]>[0];
 
 /**
  * 校验单美元符号 $...$ 的合法边界（遵循 Pandoc / KaTeX 通用规则，避免误伤金额与孤立 $）

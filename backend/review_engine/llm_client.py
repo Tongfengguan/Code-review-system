@@ -3,8 +3,8 @@
 模块边界红线：
 1. 严禁导入 fastapi、sqlalchemy 或 app 下任何模块；
 2. 生产代码 100% 面向真实 DeepSeek OpenAI 兼容 API，严禁内置伪造评审结果的 MockLLMProvider；
-3. 强制关闭 AsyncOpenAI SDK 默认重试（max_retries=0），由外层执行最多 max_retries 次
-   Full Jitter 退避重试。
+3. 强制关闭 AsyncOpenAI SDK 默认重试（max_retries=0），由外层遵循 OpenAI 惯例执行最多
+   max_retries 次 Full Jitter 退避重试（0=不重试仅请求 1 次，3=至多重试 3 次即 4 次尝试）。
 """
 
 from __future__ import annotations
@@ -209,8 +209,8 @@ class AsyncLLMClient:
         )
         if raw_timeout <= 0:
             raise ValueError("timeout 必须大于 0")
-        if raw_retries < 1:
-            raise ValueError("max_retries 必须至少为 1")
+        if raw_retries < 0:
+            raise ValueError("max_retries 不能小于 0")
 
         self.timeout: float = float(raw_timeout)
         self.max_retries: int = int(raw_retries)
@@ -257,8 +257,9 @@ class AsyncLLMClient:
     ) -> tuple[str, int]:
         """调用 DeepSeek JSON 模式获取剥离围栏后的 JSON 字符串与本次消耗的 total_tokens。
 
-        重试与异常语义：
-        - 仅对超时、连接失败、HTTP 429 与 5xx 执行最多 ``self.max_retries`` 次尝试；
+        重试与异常语义（遵循 OpenAI SDK max_retries 惯例）：
+        - 仅对超时、连接失败、HTTP 429 与 5xx 执行最多 ``self.max_retries`` 次失败后重试
+          （共至多 ``1 + self.max_retries`` 次尝试；``max_retries=0`` 表示不重试仅尝试 1 次）；
         - 相邻尝试间采用 Full Jitter 退避 ``random.uniform(0, min(16.0, 1.0 * 2**(attempt - 1)))``；
         - 鉴权失败、配置缺失或重试耗尽统一抛出 ``UpstreamLLMError``。
         """
@@ -269,8 +270,9 @@ class AsyncLLMClient:
 
         prepared_messages = _ensure_json_keyword_in_messages(messages)
         last_exc: BaseException | None = None
+        max_attempts = self.max_retries + 1
 
-        for attempt in range(1, self.max_retries + 1):
+        for attempt in range(1, max_attempts + 1):
             try:
                 response = await self._client.chat.completions.create(
                     model=self.model,
@@ -280,13 +282,13 @@ class AsyncLLMClient:
                 )
             except Exception as exc:
                 last_exc = exc
-                if _is_retryable_exception(exc) and attempt < self.max_retries:
+                if _is_retryable_exception(exc) and attempt < max_attempts:
                     cap = min(16.0, 1.0 * (2 ** (attempt - 1)))
                     delay = random.uniform(0.0, cap)
                     await self._sleep_fn(delay)
                     continue
                 raise UpstreamLLMError(
-                    f"上游大模型请求失败（第 {attempt}/{self.max_retries} 次尝试, "
+                    f"上游大模型请求失败（第 {attempt}/{max_attempts} 次尝试, "
                     f"{type(exc).__name__}）: {exc}"
                 ) from exc
 
@@ -304,7 +306,8 @@ class AsyncLLMClient:
             return extract_json_object(raw_content), total_tokens
 
         raise UpstreamLLMError(
-            f"上游大模型重试 {self.max_retries} 次后仍不可用: {last_exc}"
+            f"上游大模型经 {max_attempts} 次尝试（重试 {self.max_retries} 次）后仍不可用: "
+            f"{last_exc}"
         ) from last_exc
 
     async def generate_structured_review(

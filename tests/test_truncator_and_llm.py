@@ -245,13 +245,15 @@ async def test_json_keyword_injection_and_markdown_fence_stripping() -> None:
     ],
 )
 async def test_transient_errors_full_jitter_backoff_then_upstream_error(exc_factory) -> None:
-    """验证 429 / 503 / Timeout 执行 3 次尝试与 Full Jitter 退避后抛出 UpstreamLLMError。"""
+    """验证 OpenAI max_retries 惯例：max_retries=3 对 429/503/Timeout 执行 1 首调 + 3 重试。"""
     recorded_delays: list[float] = []
 
     async def fake_sleep(delay: float) -> None:
         recorded_delays.append(delay)
 
-    mock_create = AsyncMock(side_effect=[exc_factory(), exc_factory(), exc_factory()])
+    mock_create = AsyncMock(
+        side_effect=[exc_factory(), exc_factory(), exc_factory(), exc_factory()]
+    )
     fake_openai = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=mock_create))
     )
@@ -264,10 +266,36 @@ async def test_transient_errors_full_jitter_backoff_then_upstream_error(exc_fact
     with pytest.raises(UpstreamLLMError):
         await client.complete_json([{"role": "user", "content": "请返回 json"}])
 
-    assert mock_create.await_count == 3
-    assert len(recorded_delays) == 2
+    assert mock_create.await_count == 4
+    assert len(recorded_delays) == 3
     assert 0.0 <= recorded_delays[0] <= 1.0
     assert 0.0 <= recorded_delays[1] <= 2.0
+    assert 0.0 <= recorded_delays[2] <= 4.0
+
+
+async def test_max_retries_zero_openai_convention_and_negative_rejected() -> None:
+    """验证 OpenAI 惯例：max_retries=0 表示不重试（仅尝试 1 次），负数抛出 ValueError。"""
+    sleep_mock = AsyncMock()
+    timeout_err = openai.APITimeoutError(
+        request=httpx.Request("POST", "https://api.deepseek.com/chat/completions")
+    )
+    mock_create = AsyncMock(side_effect=[timeout_err])
+    fake_openai = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=mock_create))
+    )
+    client = AsyncLLMClient(
+        openai_client=fake_openai,  # type: ignore[arg-type]
+        max_retries=0,
+        sleep_fn=sleep_mock,
+    )
+    assert client.max_retries == 0
+    with pytest.raises(UpstreamLLMError, match="第 1/1 次尝试"):
+        await client.complete_json([{"role": "user", "content": "请返回 json"}])
+    assert mock_create.await_count == 1
+    sleep_mock.assert_not_awaited()
+
+    with pytest.raises(ValueError, match="max_retries"):
+        AsyncLLMClient(openai_client=fake_openai, max_retries=-1)  # type: ignore[arg-type]
 
 
 async def test_rate_limit_429_recovers_on_second_attempt() -> None:

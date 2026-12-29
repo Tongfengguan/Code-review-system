@@ -399,6 +399,9 @@ function buildValidatedPayload(): AssignmentCreateRequest | null {
 
   if (!starterCode.value.trim()) return failValidation(2, "请填写学生端初始代码模板 starter_code（步骤 2）");
   if (caseRows.value.length === 0) return failValidation(2, "请至少配置 1 条测试用例（步骤 2）");
+  if (caseRows.value.length > 50) {
+    return failValidation(2, "单题测试用例总数不得超过 50 组（步骤 2）");
+  }
 
   const seenCaseIds = new Set<string>();
   let hasPublicCase = false;
@@ -521,6 +524,9 @@ function buildBankDraftPayload(): BankProblemUpsertRequest | null {
       expected: parseCaseInputForLanguage(row.raw_expected, language.value),
       description: row.description.trim() || null,
     });
+  }
+  if (compiledCases.length > 50) {
+    return failValidation(2, "单题测试用例总数不得超过 50 组（步骤 2）");
   }
 
   const compiledRubrics: RubricDimensionSpec[] = rubricRows.value

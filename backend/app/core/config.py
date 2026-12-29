@@ -18,7 +18,15 @@ DEV_ENV_NAME = "development"
 INSECURE_DEFAULT_JWT_SECRET = "replace_with_at_least_32_bytes_random_secret_key"
 INSECURE_DEFAULT_POSTGRES_PASSWORD = "educode_dev_pass"
 MIN_PRODUCTION_JWT_SECRET_BYTES = 32
-ALLOWED_JWT_ALGORITHMS = frozenset({"HS256", "HS384", "HS512"})
+MIN_PRODUCTION_JWT_SECRET_BYTES_BY_ALG: dict[str, int] = {
+    "HS256": 32,
+    "HS384": 48,
+    "HS512": 64,
+}
+ALLOWED_JWT_ALGORITHMS = frozenset(MIN_PRODUCTION_JWT_SECRET_BYTES_BY_ALG.keys())
+_SECRET_CONFIG_FIELDS = frozenset(
+    {"JWT_SECRET", "POSTGRES_PASSWORD", "DATABASE_URL", "LLM_API_KEY"}
+)
 DEMO_USERNAMES = frozenset({"T2018042", "2023300057", "2023300058", "2023300059"})
 
 # backend/app/core/config.py -> parents[0]=core, [1]=app, [2]=backend, [3]=Code review system
@@ -77,6 +85,7 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = "https://api.deepseek.com"
     LLM_MODEL: str = "deepseek-chat"
     LLM_TIMEOUT_SEC: float = Field(default=25.0, gt=0)
+    # 遵循 OpenAI SDK 惯例：失败后最大重试次数（0=不重试/共 1 次；3=至多重试 3 次/共 4 次）
     LLM_MAX_RETRIES: int = Field(default=3, ge=0, le=10)
 
     # 5. 单容器加固 Docker 沙箱与并发限流配置
@@ -180,15 +189,19 @@ class Settings(BaseSettings):
         errors: list[str] = []
 
         jwt_secret = (self.JWT_SECRET or "").strip()
+        min_jwt_bytes = MIN_PRODUCTION_JWT_SECRET_BYTES_BY_ALG.get(
+            algorithm,
+            MIN_PRODUCTION_JWT_SECRET_BYTES,
+        )
         if (
             not jwt_secret
             or jwt_secret == INSECURE_DEFAULT_JWT_SECRET
             or jwt_secret.lower().startswith("replace_with_")
-            or len(jwt_secret.encode("utf-8")) < MIN_PRODUCTION_JWT_SECRET_BYTES
+            or len(jwt_secret.encode("utf-8")) < min_jwt_bytes
         ):
             errors.append(
-                "JWT_SECRET 未正确配置：非 development 环境必须显式提供至少 32 字节"
-                "随机密钥，禁止使用默认固定密钥或占位值"
+                f"JWT_SECRET 未正确配置：非 development 环境使用 {algorithm} 时必须显式提供至少 "
+                f"{min_jwt_bytes} 字节随机密钥（RFC 7518 §3.2），禁止使用默认固定密钥或占位值"
             )
 
         pg_password = (self.POSTGRES_PASSWORD or "").strip()
@@ -227,6 +240,14 @@ class Settings(BaseSettings):
         if self.EDUCODE_RUNTIME_DIR and self.EDUCODE_RUNTIME_DIR.strip():
             return Path(self.EDUCODE_RUNTIME_DIR.strip()).resolve()
         return (Path(tempfile.gettempdir()) / "educode_runtime").resolve()
+
+    def safe_model_dump(self) -> dict[str, Any]:
+        """导出脱敏后的配置快照（自动遮蔽密码、数据库 URL 与 API 密钥），供安全诊断日志使用。"""
+        raw = self.model_dump()
+        for field_name in _SECRET_CONFIG_FIELDS:
+            if field_name in raw and raw[field_name]:
+                raw[field_name] = "***"
+        return raw
 
     def to_sandbox_config(self) -> SandboxRuntimeConfig:
         """导出给 review_engine 沙箱内核的强类型运行时配置对象。"""

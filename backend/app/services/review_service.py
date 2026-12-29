@@ -30,16 +30,22 @@ from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request, status
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal
+from app.core.database import (
+    AsyncSessionLocal,
+)
+from app.core.database import (
+    get_db_session_factory as get_db_session_factory,
+)
 from app.models.assignment import Assignment
 from app.models.assignment_set import AssignmentSetItem, SetSubmission
 from app.models.review_report import ReviewReport
@@ -152,11 +158,6 @@ class PreparedStreamReview:
     is_set_item: bool = False
     set_id: UUID | None = None
     is_public_training: bool = False
-
-
-def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
-    """可覆盖的异步数据库会话工厂依赖（流式接口严禁使用长生命周期 yield AsyncSession）。"""
-    return AsyncSessionLocal
 
 
 def _current_llm_config_key() -> _LLMClientConfigKey:
@@ -349,27 +350,24 @@ def encode_sse_frame(
 
 
 async def run_assignment_dry_run(
-    db: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     assignment_id: UUID,
     req: DryRunRequest,
     *,
     student: User | None = None,
 ) -> DryRunResponse:
-    """执行 0 LLM 公开用例一键试运行（不写 submissions 表，过截止时间但已发布仍允许自测）。"""
-    asg = await get_published_assignment(db, assignment_id, student=student)
+    """执行 0 LLM 公开用例一键试运行（不写 submissions 表，短会话查完配置即释连接再跑沙箱）。"""
+    async with session_factory() as db:
+        asg = await get_published_assignment(db, assignment_id, student=student)
+        lang_str = asg.language
+        _validate_filename_matches_language(req.filename, lang_str)
 
-    lang_str = asg.language
-    _validate_filename_matches_language(req.filename, lang_str)
-
-    lang: ProgrammingLanguage = (
-        "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
-    )
-    entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
-    test_cases = _parse_test_cases(asg.test_cases_config)
-    asg_uuid = asg.id
-
-    # 提取纯内存配置后立即释放连接回池，避免容器执行期白占数据库连接
-    await db.close()
+        lang: ProgrammingLanguage = (
+            "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
+        )
+        entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
+        test_cases = _parse_test_cases(asg.test_cases_config)
+        asg_uuid = asg.id
 
     sandbox_cfg = settings.to_sandbox_config()
     static_res = await analyze_static(
@@ -428,25 +426,23 @@ async def run_assignment_dry_run(
 
 
 async def run_assignment_custom_run(
-    db: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     assignment_id: UUID,
     req: StudentCustomRunRequest,
     *,
     student: User,
 ) -> StudentCustomRunResponse:
-    """学生端自定义输入 0 LLM 沙箱自测（不写库、不触碰任何隐藏用例）。"""
-    asg = await get_published_assignment(db, assignment_id, student=student)
+    """学生端自定义输入 0 LLM 沙箱自测（不写库、不触碰任何隐藏用例，短会话释连接后再跑沙箱）。"""
+    async with session_factory() as db:
+        asg = await get_published_assignment(db, assignment_id, student=student)
+        lang_str = asg.language
+        _validate_filename_matches_language(req.filename, lang_str)
 
-    lang_str = asg.language
-    _validate_filename_matches_language(req.filename, lang_str)
-
-    lang: ProgrammingLanguage = (
-        "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
-    )
-    entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
-    asg_uuid = asg.id
-
-    await db.close()
+        lang: ProgrammingLanguage = (
+            "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
+        )
+        entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
+        asg_uuid = asg.id
 
     sandbox_cfg = settings.to_sandbox_config()
     static_res = await analyze_static(
@@ -612,40 +608,39 @@ async def run_teacher_verify_cases(
 
 
 async def run_teacher_custom_test(
-    db: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     submission_id: UUID,
     teacher: User,
     req: TeacherCustomRunRequest,
 ) -> TeacherCustomRunResponse:
-    """教师端使用自定义输入在加固沙箱内运行学生提交代码（0 LLM，不写库）。"""
-    sub_res = await db.execute(
-        select(Submission)
-        .options(selectinload(Submission.assignment))
-        .where(Submission.id == submission_id)
-    )
-    sub = sub_res.scalar_one_or_none()
-    if sub is None or sub.assignment is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="目标提交记录不存在",
+    """教师端使用自定义输入在加固沙箱内运行学生提交代码（0 LLM、不写库，短会话释连接后跑沙箱）。"""
+    async with session_factory() as db:
+        sub_res = await db.execute(
+            select(Submission)
+            .options(selectinload(Submission.assignment))
+            .where(Submission.id == submission_id)
         )
-    if sub.assignment.teacher_id != teacher.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：仅作业归属教师可运行该学生的提交代码",
+        sub = sub_res.scalar_one_or_none()
+        if sub is None or sub.assignment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="目标提交记录不存在",
+            )
+        if sub.assignment.teacher_id != teacher.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：仅作业归属教师可运行该学生的提交代码",
+            )
+
+        asg = sub.assignment
+        lang_str = asg.language
+        lang: ProgrammingLanguage = (
+            "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
         )
-
-    asg = sub.assignment
-    lang_str = asg.language
-    lang: ProgrammingLanguage = (
-        "python" if lang_str == "python" else ("c" if lang_str == "c" else "cpp")
-    )
-    entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
-    source_code = sub.source_code
-    filename = sub.filename
-    sub_uuid = sub.id
-
-    await db.close()
+        entry_sig = _parse_entry_signature(lang_str, asg.entry_signature)
+        source_code = sub.source_code
+        filename = sub.filename
+        sub_uuid = sub.id
 
     has_expected = req.expected_output is not None
     custom_case = SandboxTestCaseSpec(
@@ -1119,31 +1114,35 @@ async def _execute_public_training_judge(
             tool_evidence=ToolEvidenceBundle(static=static_res, tests=infra_sb),
         )
 
-    static_anns = [
-        CodeAnnotation(
-            annotation_id=f"pub-static-{idx}",
-            line_start=max(1, iss.line or 1),
-            line_end=max(1, iss.end_line or iss.line or 1),
-            col_start=max(1, iss.col or 1),
-            col_end=iss.end_col or 0,
-            severity=(
-                "error"
-                if iss.severity == "error"
-                else ("warning" if iss.severity == "warning" else "info")
-            ),
-            category="runtime" if iss.severity == "error" else "style",
-            rubric_item_id="",
-            evidence_source=iss.source,
-            title=f"{iss.source.upper()} {iss.code}",
-            diagnosis=iss.message,
-            socratic_hint=(
-                "请先修复该处语法或编译错误后再重新提交评测。"
-                if iss.severity == "error"
-                else "代码风格提示（不影响 AC 判定），可按需优化。"
-            ),
+    static_anns = []
+    for idx, iss in enumerate(static_res.issues):
+        col_start = max(1, iss.col or 1)
+        col_end = max(col_start, iss.end_col or col_start)
+        ev_src = f"{iss.source}:{iss.code}" if iss.code else iss.source
+        static_anns.append(
+            CodeAnnotation(
+                annotation_id=f"pub-static-{idx}",
+                line_start=max(1, iss.line or 1),
+                line_end=max(1, iss.end_line or iss.line or 1),
+                col_start=col_start,
+                col_end=col_end,
+                severity=(
+                    "error"
+                    if iss.severity == "error"
+                    else ("warning" if iss.severity == "warning" else "info")
+                ),
+                category="runtime" if iss.severity == "error" else "style",
+                rubric_item_id="public_training",
+                evidence_source=ev_src[:80],
+                title=f"{iss.source.upper()} {iss.code}".strip()[:80],
+                diagnosis=(iss.message or "静态检查发现问题")[:400],
+                socratic_hint=(
+                    "请先修复该处语法或编译错误后再重新提交评测。"
+                    if iss.severity == "error"
+                    else "代码风格提示（不影响 AC 判定），可按需优化。"
+                ),
+            )
         )
-        for idx, iss in enumerate(static_res.issues)
-    ]
 
     if not static_res.syntax_valid or static_res.signature_mismatch:
         err_anns = [a for a in static_anns if a.severity == "error"] or static_anns
@@ -1424,27 +1423,24 @@ async def finalize_submission_review_tx2(
                     # 也不直接进入单题教师队列，待整组达标后由学生统一提交整套进核验台）
                     final_status = SubmissionStatus.AI_PASSED
                     if prepared.set_id is not None:
-                        existing_ss = (
-                            await db.execute(
-                                select(SetSubmission.id).where(
-                                    SetSubmission.set_id == prepared.set_id,
-                                    SetSubmission.student_id == prepared.student_id,
-                                )
+                        # PostgreSQL ON CONFLICT DO NOTHING 保证多标签并发达标时幂等无竞态
+                        await db.execute(
+                            pg_insert(SetSubmission)
+                            .values(
+                                id=uuid4(),
+                                set_id=prepared.set_id,
+                                student_id=prepared.student_id,
+                                status=SetSubmissionStatus.IN_PROGRESS.value,
+                                attempt_count=0,
+                                item_snapshots=[],
+                                teacher_comment="",
+                                created_at=now_utc,
+                                updated_at=now_utc,
                             )
-                        ).scalar_one_or_none()
-                        if existing_ss is None:
-                            db.add(
-                                SetSubmission(
-                                    set_id=prepared.set_id,
-                                    student_id=prepared.student_id,
-                                    status=SetSubmissionStatus.IN_PROGRESS.value,
-                                    attempt_count=0,
-                                    item_snapshots=[],
-                                    teacher_comment="",
-                                    created_at=now_utc,
-                                    updated_at=now_utc,
-                                )
+                            .on_conflict_do_nothing(
+                                index_elements=["set_id", "student_id"]
                             )
+                        )
                 else:
                     old_pending_subs = [
                         s

@@ -118,16 +118,24 @@ async function loadClasses(preserveSelection = true): Promise<void> {
   }
 }
 
+let detailSeq = 0;
+
 async function loadClassDetail(classId: string): Promise<void> {
+  const seq = ++detailSeq;
   loadingDetail.value = true;
   detailError.value = "";
   try {
-    classDetail.value = await getTeacherClassDetailApi(classId);
+    const det = await getTeacherClassDetailApi(classId);
+    if (seq !== detailSeq) return;
+    classDetail.value = det;
   } catch (err: unknown) {
+    if (seq !== detailSeq) return;
     detailError.value = getApiErrorMessage(err, "加载班级详情失败");
     classDetail.value = null;
   } finally {
-    loadingDetail.value = false;
+    if (seq === detailSeq) {
+      loadingDetail.value = false;
+    }
   }
 }
 

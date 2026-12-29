@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -284,9 +285,9 @@ async def clone_bank_problem(
         language=src.language,
         starter_code=src.starter_code,
         reference_solution=src.reference_solution,
-        entry_signature=dict(src.entry_signature or {}),
-        rubric_config=list(src.rubric_config or []),
-        test_cases_config=list(src.test_cases_config or []),
+        entry_signature=copy.deepcopy(src.entry_signature or {}),
+        rubric_config=copy.deepcopy(src.rubric_config or []),
+        test_cases_config=copy.deepcopy(src.test_cases_config or []),
         ai_pass_threshold=float(src.ai_pass_threshold),
         max_score=float(src.max_score),
         policy_level=src.policy_level,
@@ -329,9 +330,9 @@ async def publish_bank_problem_to_public(
         language=src.language,
         starter_code=src.starter_code,
         reference_solution=src.reference_solution,
-        entry_signature=dict(src.entry_signature or {}),
-        rubric_config=list(src.rubric_config or []),
-        test_cases_config=list(src.test_cases_config or []),
+        entry_signature=copy.deepcopy(src.entry_signature or {}),
+        rubric_config=copy.deepcopy(src.rubric_config or []),
+        test_cases_config=copy.deepcopy(src.test_cases_config or []),
         ai_pass_threshold=float(src.ai_pass_threshold),
         max_score=float(src.max_score),
         policy_level=src.policy_level,

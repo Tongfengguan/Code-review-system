@@ -8,7 +8,7 @@ import type {
   TeacherAssignmentStatsResponse,
 } from "@/types/api";
 import { getTeacherAssignmentStatsApi } from "@/api/endpoints";
-import { downloadCsvFile, getApiErrorMessage } from "@/utils/browser";
+import { downloadCsvFile, escapeCsvCell, getApiErrorMessage } from "@/utils/browser";
 import AssignmentFormDrawer from "@/components/teacher/AssignmentFormDrawer.vue";
 import StudentReportPreviewDialog from "@/components/teacher/StudentReportPreviewDialog.vue";
 import TeacherTopbar from "@/components/teacher/TeacherTopbar.vue";
@@ -246,15 +246,7 @@ function exportCsv(): void {
     "最近提交时间",
     "终审时间",
   ];
-  const escapeCsvCell = (val: string | number | null | undefined): string => {
-    const str = val === null || val === undefined ? "" : String(val);
-    if (str.includes(",") || str.includes('"') || str.includes("\n")) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-
-  const lines: string[] = [header.join(",")];
+  const lines: string[] = [header.map(escapeCsvCell).join(",")];
   for (const stu of stats.value.students) {
     const testText =
       stu.test_total_count != null && stu.test_passed_count != null

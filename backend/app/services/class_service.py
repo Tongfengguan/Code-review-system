@@ -7,10 +7,11 @@ import re
 import secrets
 import string
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -424,59 +425,106 @@ async def batch_add_students_to_class(
             matched_students.append((stu_no, found))
 
     now = datetime.now(UTC)
-    created_users: list[tuple[str, User]] = []
+    created_nos: list[str] = []
+    target_students: list[tuple[str, UUID]] = [(sno, u.id) for sno, u in matched_students]
     if to_create:
         pw_map = await asyncio.to_thread(_hash_passwords, [c[0] for c in to_create])
-        for stu_no, disp in to_create:
-            u = User(
-                username=stu_no,
-                display_name=disp,
-                student_no=stu_no,
-                phone=None,
-                password_hash=pw_map[stu_no],
-                role=UserRole.STUDENT.value,
-                created_at=now,
-                updated_at=now,
-            )
-            db.add(u)
-            created_users.append((stu_no, u))
-        await db.flush()
-
-    all_target_students = created_users + matched_students
-    target_ids = [u.id for _, u in all_target_students]
-    existing_member_ids = set(
-        (
+        user_rows = [
+            {
+                "id": uuid4(),
+                "username": stu_no,
+                "display_name": disp,
+                "student_no": stu_no,
+                "phone": None,
+                "password_hash": pw_map[stu_no],
+                "role": UserRole.STUDENT.value,
+                "created_at": now,
+                "updated_at": now,
+            }
+            for stu_no, disp in to_create
+        ]
+        inserted_rows = (
             await db.execute(
-                select(ClassStudent.student_id).where(
-                    ClassStudent.class_id == cls.id,
-                    ClassStudent.student_id.in_(target_ids),
-                )
+                pg_insert(User)
+                .values(user_rows)
+                .on_conflict_do_nothing()
+                .returning(User.id, User.username)
             )
-        )
-        .scalars()
-        .all()
-    )
+        ).all()
+        inserted_by_username: dict[str, UUID] = {row.username: row.id for row in inserted_rows}
+        missing_nos: list[str] = []
+        for stu_no, _ in to_create:
+            if stu_no in inserted_by_username:
+                created_nos.append(stu_no)
+                target_students.append((stu_no, inserted_by_username[stu_no]))
+            else:
+                missing_nos.append(stu_no)
+
+        if missing_nos:
+            # 并发请求抢先建号时，回查已存在账号并纳入班级成员校验
+            concurrent_users = (
+                (
+                    await db.execute(
+                        select(User).where(
+                            or_(User.username.in_(missing_nos), User.student_no.in_(missing_nos))
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            concurrent_map: dict[str, User] = {}
+            for cu in concurrent_users:
+                concurrent_map[cu.username] = cu
+                if cu.student_no:
+                    concurrent_map[cu.student_no] = cu
+            for stu_no in missing_nos:
+                cu = concurrent_map.get(stu_no)
+                if cu is None:
+                    continue
+                if cu.role != UserRole.STUDENT.value:
+                    invalid_items.append(
+                        StudentImportInvalidItem(
+                            student_no=stu_no,
+                            reason="该账号为教师账号，无法加入学生班级",
+                        )
+                    )
+                else:
+                    target_students.append((stu_no, cu.id))
 
     added_nos: list[str] = []
     already_nos: list[str] = []
-    for stu_no, u in all_target_students:
-        if u.id in existing_member_ids:
-            already_nos.append(stu_no)
-        else:
-            db.add(
-                ClassStudent(
-                    class_id=cls.id,
-                    student_id=u.id,
-                    joined_at=now,
+    if target_students:
+        membership_rows = [
+            {
+                "id": uuid4(),
+                "class_id": cls.id,
+                "student_id": uid,
+                "joined_at": now,
+            }
+            for _, uid in target_students
+        ]
+        inserted_member_ids = set(
+            (
+                await db.execute(
+                    pg_insert(ClassStudent)
+                    .values(membership_rows)
+                    .on_conflict_do_nothing(index_elements=["class_id", "student_id"])
+                    .returning(ClassStudent.student_id)
                 )
             )
-            existing_member_ids.add(u.id)
-            added_nos.append(stu_no)
+            .scalars()
+            .all()
+        )
+        for stu_no, uid in target_students:
+            if uid in inserted_member_ids:
+                added_nos.append(stu_no)
+            else:
+                already_nos.append(stu_no)
 
     cls.updated_at = now
     await db.commit()
 
-    created_nos = [sno for sno, _ in created_users]
     return ClassStudentBatchAddResponse(
         created_accounts_count=len(created_nos),
         added_to_class_count=len(added_nos),
@@ -513,28 +561,36 @@ async def add_student_ids_to_class(
             detail="未找到有效的学生账号",
         )
 
-    existing_ids = set(
+    now = datetime.now(UTC)
+    membership_rows = [
+        {
+            "id": uuid4(),
+            "class_id": cls.id,
+            "student_id": u.id,
+            "joined_at": now,
+        }
+        for u in users
+    ]
+    inserted_ids = set(
         (
             await db.execute(
-                select(ClassStudent.student_id).where(
-                    ClassStudent.class_id == cls.id,
-                    ClassStudent.student_id.in_([u.id for u in users]),
-                )
+                pg_insert(ClassStudent)
+                .values(membership_rows)
+                .on_conflict_do_nothing(index_elements=["class_id", "student_id"])
+                .returning(ClassStudent.student_id)
             )
         )
         .scalars()
         .all()
     )
-    now = datetime.now(UTC)
     added_nos: list[str] = []
     already_nos: list[str] = []
     for u in users:
         label = u.student_no or u.username
-        if u.id in existing_ids:
-            already_nos.append(label)
-        else:
-            db.add(ClassStudent(class_id=cls.id, student_id=u.id, joined_at=now))
+        if u.id in inserted_ids:
             added_nos.append(label)
+        else:
+            already_nos.append(label)
 
     cls.updated_at = now
     await db.commit()

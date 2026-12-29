@@ -807,6 +807,7 @@ async def _analyze_clike_static(
         "-Wall",
         "-Wextra",
         "-fmax-errors=5",
+        *(["-ftemplate-backtrace-limit=5"] if language == "cpp" else []),
         f"/workspace/{safe_name}",
     ]
 

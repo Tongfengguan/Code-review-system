@@ -11,14 +11,14 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
-from app.schemas.assignments import ZipTestCaseParseResponse
+from app.schemas.assignments import MAX_TEST_CASE_COUNT, ZipTestCaseParseResponse
 from app.schemas.enums import AssignmentLanguage
 from review_engine.schemas import SandboxTestCaseSpec
 
 MAX_ZIP_BYTES = 5 * 1024 * 1024  # 5 MB 压缩包上传上限
 MAX_SINGLE_FILE_BYTES = 1 * 1024 * 1024  # 1 MB 单文件真实解压上限
 MAX_TOTAL_UNCOMPRESSED_BYTES = 10 * 1024 * 1024  # 10 MB 全包累计真实解压上限
-MAX_CASE_COUNT = 100
+MAX_CASE_COUNT = MAX_TEST_CASE_COUNT
 MAX_ARCHIVE_ENTRIES = 500
 
 _NATURAL_SPLIT_RE = re.compile(r"(\d+)")

@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from app.core.config import BACKEND_DIR, settings
-from app.core.database import get_db_session
+from app.core.database import get_db_session, get_db_session_factory
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models import Assignment, Submission, User
@@ -225,6 +225,7 @@ async def api_env() -> AsyncGenerator[dict[str, Any], None]:
             yield db
 
     app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_db_session_factory] = lambda: session_factory
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -493,7 +494,7 @@ def test_build_testcases_template_zip_matches_expected_pairs() -> None:
 async def test_download_testcases_template_zip_route_offline() -> None:
     from uuid import uuid4
 
-    from app.core.security import get_current_user
+    from app.core.security import get_short_lived_user
 
     app = create_app(enable_background_tasks=False)
     fake_teacher = User(
@@ -513,11 +514,11 @@ async def test_download_testcases_template_zip_route_offline() -> None:
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-        app.dependency_overrides[get_current_user] = lambda: fake_student
+        app.dependency_overrides[get_short_lived_user] = lambda: fake_student
         denied = await client.get("/api/v1/teacher/assignments/testcases-template-zip")
         assert denied.status_code == 403
 
-        app.dependency_overrides[get_current_user] = lambda: fake_teacher
+        app.dependency_overrides[get_short_lived_user] = lambda: fake_teacher
         for lang_val in ("cpp", "c", "python"):
             resp = await client.get(
                 "/api/v1/teacher/assignments/testcases-template-zip",

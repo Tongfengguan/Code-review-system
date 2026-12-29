@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -217,23 +219,41 @@ async def batch_import_students(
         [c[0] for c in to_create],
     )
     now = datetime.now(UTC)
-    new_users = [
-        User(
-            username=stu_no,
-            display_name=disp,
-            student_no=stu_no,
-            phone=None,
-            password_hash=pw_map[stu_no],
-            role=UserRole.STUDENT.value,
-            created_at=now,
-            updated_at=now,
-        )
+    insert_rows = [
+        {
+            "id": uuid4(),
+            "username": stu_no,
+            "display_name": disp,
+            "student_no": stu_no,
+            "phone": None,
+            "password_hash": pw_map[stu_no],
+            "role": UserRole.STUDENT.value,
+            "created_at": now,
+            "updated_at": now,
+        }
         for stu_no, disp in to_create
     ]
-    db.add_all(new_users)
+    inserted_set = set(
+        (
+            await db.execute(
+                pg_insert(User)
+                .values(insert_rows)
+                .on_conflict_do_nothing()
+                .returning(User.username)
+            )
+        )
+        .scalars()
+        .all()
+    )
     await db.commit()
 
-    created_nos = [c[0] for c in to_create]
+    created_nos: list[str] = []
+    for stu_no, _ in to_create:
+        if stu_no in inserted_set:
+            created_nos.append(stu_no)
+        else:
+            skipped_student_nos.append(stu_no)
+
     return StudentBatchImportResponse(
         created_count=len(created_nos),
         skipped_count=len(skipped_student_nos),

@@ -403,6 +403,7 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
     activeAbortController = abortController;
     let finishedSubmissionId: string | null = null;
     let streamHadError = false;
+    let receivedTerminalEvent = false;
 
     try {
       await streamSubmissionReview(
@@ -447,6 +448,7 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
             activeSummaryMarkdown.value += ev.payload.chunk;
           },
           onDone: (ev) => {
+            receivedTerminalEvent = true;
             currentPipelineStep.value = "done";
             finishedSubmissionId = ev.payload.submission_id;
             activeVersionNo.value = ev.payload.version_no;
@@ -534,6 +536,7 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
             }
           },
           onError: (ev) => {
+            receivedTerminalEvent = true;
             streamHadError = true;
             activeReportStatus.value = "failed";
             streamProgressMsg.value = ev.payload.message;
@@ -553,6 +556,24 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
         },
         abortController.signal
       );
+
+      if (!receivedTerminalEvent && !abortController.signal.aborted) {
+        streamHadError = true;
+        activeReportStatus.value = "failed";
+        streamProgressMsg.value = "流式评审连接意外中断，未收到终态结果，请稍后刷新或重新提交";
+        if (options.assignment.value && !options.assignment.value.is_locked_correct) {
+          options.assignment.value = {
+            ...options.assignment.value,
+            my_latest_status: "failed",
+          };
+        }
+        ElMessage.error(streamProgressMsg.value);
+        options.onTriggerMascot(
+          "reject",
+          "连接意外中断",
+          "未收到评审终态结果，已自动刷新提交记录，请稍后重试~"
+        );
+      }
 
       if (options.assignment.value) {
         await options.onRefreshHistory(options.assignment.value.id);

@@ -409,6 +409,7 @@ def _compile_clike_source(
             "-O2",
             "-Wall",
             "-fmax-errors=5",
+            "-ftemplate-backtrace-limit=5",
             str(solution_path),
             "-o",
             str(build_bin),

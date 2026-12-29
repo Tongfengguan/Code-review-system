@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
 import type {
   AssignmentLanguage,
   ProfileOverviewResponse,
@@ -72,26 +73,47 @@ function switchMainTab(tab: ProfileMainTab): void {
   }
 }
 
+let problemsReqSeq = 0;
+let submissionsReqSeq = 0;
+
 async function fetchOverview(): Promise<void> {
   overviewData.value = await getProfileOverviewApi();
 }
 
-async function fetchProfileProblems(): Promise<void> {
-  problemsData.value = await listProfileProblemsApi({
-    scope: problemScope.value,
-    language: problemLangFilter.value || undefined,
-    keyword: problemKeyword.value.trim() || undefined,
-  });
+async function fetchProfileProblems(throwOnError = false): Promise<void> {
+  const seq = ++problemsReqSeq;
+  try {
+    const res = await listProfileProblemsApi({
+      scope: problemScope.value,
+      language: problemLangFilter.value || undefined,
+      keyword: problemKeyword.value.trim() || undefined,
+    });
+    if (seq !== problemsReqSeq) return;
+    problemsData.value = res;
+  } catch (err: unknown) {
+    if (seq !== problemsReqSeq) return;
+    if (throwOnError) throw err;
+    ElMessage.error(getApiErrorMessage(err, "加载题目记录失败，请稍后重试"));
+  }
 }
 
-async function fetchProfileSubmissions(): Promise<void> {
-  submissionsData.value = await listProfileSubmissionsApi({
-    keyword: subKeyword.value.trim() || undefined,
-    status: subStatusFilter.value || undefined,
-    language: subLangFilter.value || undefined,
-    page: subPage.value,
-    page_size: SUB_PAGE_SIZE,
-  });
+async function fetchProfileSubmissions(throwOnError = false): Promise<void> {
+  const seq = ++submissionsReqSeq;
+  try {
+    const res = await listProfileSubmissionsApi({
+      keyword: subKeyword.value.trim() || undefined,
+      status: subStatusFilter.value || undefined,
+      language: subLangFilter.value || undefined,
+      page: subPage.value,
+      page_size: SUB_PAGE_SIZE,
+    });
+    if (seq !== submissionsReqSeq) return;
+    submissionsData.value = res;
+  } catch (err: unknown) {
+    if (seq !== submissionsReqSeq) return;
+    if (throwOnError) throw err;
+    ElMessage.error(getApiErrorMessage(err, "加载提交记录失败，请稍后重试"));
+  }
 }
 
 async function loadProfileData(): Promise<void> {
@@ -100,8 +122,8 @@ async function loadProfileData(): Promise<void> {
   try {
     await Promise.all([
       fetchOverview(),
-      fetchProfileProblems(),
-      fetchProfileSubmissions(),
+      fetchProfileProblems(true),
+      fetchProfileSubmissions(true),
     ]);
   } catch (err: unknown) {
     errorMsg.value = getApiErrorMessage(err, "加载个人中心数据失败，请检查网络连接后重试");
@@ -131,32 +153,48 @@ const pagedSubmissions = computed<ProfileSubmissionItemDTO[]>(
   () => submissionsData.value?.items ?? []
 );
 
+function reloadSubmissionsFromFirstPage(): void {
+  if (subPage.value !== 1) {
+    // 变更 subPage 会自动触发 watch(subPage)，避免发出重复双请求
+    subPage.value = 1;
+    return;
+  }
+  void fetchProfileSubmissions();
+}
+
 watch([problemScope, problemLangFilter], () => void fetchProfileProblems());
 useDebouncedWatch(problemKeyword, () => void fetchProfileProblems());
 
-watch([subStatusFilter, subLangFilter], () => {
-  subPage.value = 1;
-  void fetchProfileSubmissions();
-});
-useDebouncedWatch(subKeyword, () => {
-  subPage.value = 1;
-  void fetchProfileSubmissions();
-});
+watch([subStatusFilter, subLangFilter], () => reloadSubmissionsFromFirstPage());
+useDebouncedWatch(subKeyword, () => reloadSubmissionsFromFirstPage());
 watch(subPage, () => void fetchProfileSubmissions());
 
 function resetProblemFilters(): void {
+  const alreadyDefault =
+    problemScope.value === "submitted" &&
+    problemKeyword.value === "" &&
+    problemLangFilter.value === "";
   problemScope.value = "submitted";
   problemKeyword.value = "";
   problemLangFilter.value = "";
-  void fetchProfileProblems();
+  if (alreadyDefault) {
+    void fetchProfileProblems();
+  }
 }
 
 function resetSubmissionFilters(): void {
+  const alreadyDefault =
+    subKeyword.value === "" &&
+    subStatusFilter.value === "" &&
+    subLangFilter.value === "" &&
+    subPage.value === 1;
   subKeyword.value = "";
   subStatusFilter.value = "";
   subLangFilter.value = "";
   subPage.value = 1;
-  void fetchProfileSubmissions();
+  if (alreadyDefault) {
+    void fetchProfileSubmissions();
+  }
 }
 
 function goWorkbench(assignmentId: string, submissionId?: string): void {

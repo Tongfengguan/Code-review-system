@@ -158,6 +158,7 @@ const leftPanePct = ref<number>(savedSplit.left);
 const rightPanePct = ref<number>(savedSplit.right);
 const wbMainRef = ref<HTMLElement | null>(null);
 const draggingSplit = ref<"left" | "right" | null>(null);
+let cleanupSplitDrag: (() => void) | null = null;
 
 function saveSplitPrefs(): void {
   if (typeof window === "undefined") return;
@@ -169,6 +170,7 @@ function saveSplitPrefs(): void {
 
 function startSplitDrag(side: "left" | "right", ev: MouseEvent): void {
   ev.preventDefault();
+  cleanupSplitDrag?.();
   draggingSplit.value = side;
   const onMove = (moveEv: MouseEvent) => {
     const container = wbMainRef.value;
@@ -183,17 +185,25 @@ function startSplitDrag(side: "left" | "right", ev: MouseEvent): void {
       rightPanePct.value = Math.min(46, Math.max(22, pct));
     }
   };
+  const detach = () => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    if (cleanupSplitDrag === detach) {
+      cleanupSplitDrag = null;
+    }
+  };
   const onUp = () => {
     draggingSplit.value = null;
     saveSplitPrefs();
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
+    detach();
   };
+  cleanupSplitDrag = detach;
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
 }
 
 onBeforeUnmount(() => {
+  cleanupSplitDrag?.();
   draggingSplit.value = null;
 });
 
@@ -361,8 +371,11 @@ const currentNavIndex = computed<number>(() =>
   navItems.value.findIndex((a) => a.id === assignmentId.value)
 );
 
+let workbenchLoadSeq = 0;
+
 async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
   if (!targetAssignmentId) return;
+  const seq = ++workbenchLoadSeq;
   if (review.isStreaming.value) {
     review.handleAbortReview(true);
   }
@@ -382,6 +395,7 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
         ? Promise.resolve(hallAssignments.value)
         : listAssignmentsApi(),
     ]);
+    if (seq !== workbenchLoadSeq) return;
 
     assignment.value = detail;
     hallAssignments.value = allList.filter((a) => a.is_published);
@@ -395,11 +409,14 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
 
     if (latestWithReport) {
       try {
-        latestReport = await getStudentSubmissionReportApi(latestWithReport.id);
+        const fetchedLatest = await getStudentSubmissionReportApi(latestWithReport.id);
+        if (seq !== workbenchLoadSeq) return;
+        latestReport = fetchedLatest;
         if (detail.is_locked_correct || initialSource === null) {
           initialSource = latestReport.source_code;
         }
       } catch {
+        if (seq !== workbenchLoadSeq) return;
         // 若历史记录无报告，回退草稿或 starter_code
       }
     }
@@ -407,17 +424,20 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
     const codeToLoad = initialSource ?? detail.starter_code;
     editorCode.value = codeToLoad;
     await monaco.mountOrLoad(codeToLoad, detail.language, undefined, editorReadOnly.value);
+    if (seq !== workbenchLoadSeq) return;
 
     const requestedSubId =
       typeof route.query.submission_id === "string" ? route.query.submission_id.trim() : "";
     if (requestedSubId) {
       try {
         const targetRep = await getStudentSubmissionReportApi(requestedSubId);
+        if (seq !== workbenchLoadSeq) return;
         viewingSubmissionId.value = targetRep.submission_id;
         rightFeedbackCollapsed.value = false;
         monaco.loadSource(targetRep.source_code, targetRep.language);
         review.applyReportToFeedbackState(targetRep);
       } catch {
+        if (seq !== workbenchLoadSeq) return;
         if (latestReport) {
           review.applyReportToFeedbackState(latestReport);
         }
@@ -426,9 +446,12 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
       review.applyReportToFeedbackState(latestReport);
     }
   } catch (err: unknown) {
+    if (seq !== workbenchLoadSeq) return;
     pageError.value = getApiErrorMessage(err, "加载作业工作台失败，请稍后重试");
   } finally {
-    loadingPage.value = false;
+    if (seq === workbenchLoadSeq) {
+      loadingPage.value = false;
+    }
   }
 }
 

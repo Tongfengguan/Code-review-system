@@ -19,7 +19,7 @@ from fastapi import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
-from app.core.security import get_current_teacher
+from app.core.security import get_current_teacher, get_short_lived_teacher
 from app.models.user import User
 from app.schemas.assignments import (
     AssignmentCreateRequest,
@@ -47,7 +47,7 @@ router = APIRouter(prefix="/teacher/assignments", tags=["teacher-assignments"])
 
 @router.get("/testcases-template-zip")
 async def download_teacher_testcases_template_zip(
-    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    current_teacher: Annotated[User, Depends(get_short_lived_teacher)],
     language: Annotated[AssignmentLanguage, Query()] = AssignmentLanguage.CPP,
 ) -> Response:
     """教师端下载标准测试样例 .zip 模板（1.in/1.out ~ 6.in/6.out）。"""
@@ -68,7 +68,7 @@ async def download_teacher_testcases_template_zip(
 
 @router.post("/parse-testcases-zip", response_model=ZipTestCaseParseResponse)
 async def parse_teacher_testcases_zip(
-    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    current_teacher: Annotated[User, Depends(get_short_lived_teacher)],
     file: Annotated[UploadFile, File(...)],
     language: Annotated[AssignmentLanguage, Form()] = AssignmentLanguage.CPP,
     existing_case_ids: Annotated[str, Form()] = "",
@@ -94,7 +94,7 @@ async def parse_teacher_testcases_zip(
 @router.post("/verify-cases", response_model=TeacherVerifyCasesResponse)
 async def verify_teacher_cases_with_reference_solution(
     payload: TeacherVerifyCasesRequest,
-    current_teacher: Annotated[User, Depends(get_current_teacher)],
+    current_teacher: Annotated[User, Depends(get_short_lived_teacher)],
 ) -> TeacherVerifyCasesResponse:
     """教师出题阶段：用标准参考答案 (std) 在加固沙箱中试跑全部公开与隐藏用例（0 AI）。"""
     _ = current_teacher

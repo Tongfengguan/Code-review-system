@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from app.core.config import BACKEND_DIR, settings
-from app.core.database import AsyncSessionLocal, get_db_session
+from app.core.database import AsyncSessionLocal, get_db_session, get_db_session_factory
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models import Assignment, ReviewReport, Submission, TeacherReview, User
@@ -152,6 +152,7 @@ async def api_client(
             yield session
 
     test_app.dependency_overrides[get_db_session] = _override_get_db
+    test_app.dependency_overrides[get_db_session_factory] = lambda: session_factory
     transport = ASGITransport(app=test_app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client

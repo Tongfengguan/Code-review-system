@@ -19,13 +19,30 @@ export async function copyTextToClipboard(
   }
 }
 
+export function escapeCsvCell(val: string | number | null | undefined): string {
+  const raw = val === null || val === undefined ? "" : String(val);
+  // 防御 Excel CSV 公式注入：对以 =、+、-、@、Tab、CR 开头的文本单元格前置单引号
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (
+    safe.includes(",") ||
+    safe.includes('"') ||
+    safe.includes("\n") ||
+    safe.includes("\r")
+  ) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
 export function downloadBlobFile(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }
 
 export function downloadCsvFile(csvContentWithBom: string, filename: string): void {

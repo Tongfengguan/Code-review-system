@@ -207,11 +207,15 @@ async function fetchQueue(preferId?: string | null): Promise<void> {
   }
 }
 
+let detailSeq = 0;
+
 async function loadSetDetail(setSubmissionId: string): Promise<void> {
+  const seq = ++detailSeq;
   loadingDetail.value = true;
   detailError.value = "";
   try {
     const det = await getTeacherSetReviewDetailApi(setSubmissionId);
+    if (seq !== detailSeq) return;
     activeSetDetail.value = det;
     activeProblemIndex.value = 0;
 
@@ -228,10 +232,13 @@ async function loadSetDetail(setSubmissionId: string): Promise<void> {
       activeReport.value = null;
     }
   } catch (err: unknown) {
+    if (seq !== detailSeq) return;
     detailError.value = getApiErrorMessage(err, "加载整套作业详情失败");
     activeSetDetail.value = null;
   } finally {
-    loadingDetail.value = false;
+    if (seq === detailSeq) {
+      loadingDetail.value = false;
+    }
   }
 }
 

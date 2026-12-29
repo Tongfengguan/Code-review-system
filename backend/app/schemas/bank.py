@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.assignments import _validate_assignment_rules
+from app.schemas.assignments import MAX_TEST_CASE_COUNT, _validate_assignment_rules
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
@@ -56,7 +56,10 @@ class BankProblemDetailResponse(BaseModel):
     reference_solution: str | None = None
     entry_signature: EntrySignatureSpec | dict[str, Any] = Field(default_factory=dict)
     rubric_config: list[RubricDimensionSpec] = Field(default_factory=list)
-    test_cases_config: list[SandboxTestCaseSpec] = Field(default_factory=list)
+    test_cases_config: list[SandboxTestCaseSpec] = Field(
+        default_factory=list,
+        max_length=MAX_TEST_CASE_COUNT,
+    )
     ai_pass_threshold: float = Field(..., ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
@@ -80,7 +83,10 @@ class BankProblemUpsertRequest(BaseModel):
     reference_solution: str | None = None
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
     rubric_config: list[RubricDimensionSpec] = Field(default_factory=list)
-    test_cases_config: list[SandboxTestCaseSpec] = Field(default_factory=list)
+    test_cases_config: list[SandboxTestCaseSpec] = Field(
+        default_factory=list,
+        max_length=MAX_TEST_CASE_COUNT,
+    )
     ai_pass_threshold: float = Field(default=60.0, ge=0, le=100)
     max_score: float = Field(default=100.0, gt=0, le=100)
     policy_level: AssignmentPolicyLevel = AssignmentPolicyLevel.STRICT_SOCRATIC
@@ -109,6 +115,10 @@ class BankProblemUpsertRequest(BaseModel):
                 self.entry_signature = {}
             if self.ai_pass_threshold > self.max_score:
                 raise ValueError("ai_pass_threshold 初审门槛分不得超过 max_score")
+            if len(self.test_cases_config) > MAX_TEST_CASE_COUNT:
+                raise ValueError(
+                    f"test_cases_config 测试用例总数不得超过 {MAX_TEST_CASE_COUNT} 组"
+                )
             case_ids = [c.case_id for c in self.test_cases_config]
             if len(set(case_ids)) != len(case_ids):
                 raise ValueError("test_cases_config 中存在重复的 case_id")

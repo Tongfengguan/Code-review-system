@@ -406,17 +406,21 @@ async def get_profile_overview(
     # 优先展示真实加入的教学班级；无真实入班记录时兼容回退至按授课教师聚合
     classes: list[StudentClassSummaryDTO] = []
     if enrolled_memberships:
-        ss_rows = list(
-            (
-                await db.execute(
-                    select(SetSubmission).where(
-                        SetSubmission.student_id == current_user.id,
-                        SetSubmission.set_id.in_(enrolled_set_ids) if enrolled_set_ids else False,
+        ss_rows = (
+            list(
+                (
+                    await db.execute(
+                        select(SetSubmission).where(
+                            SetSubmission.student_id == current_user.id,
+                            SetSubmission.set_id.in_(enrolled_set_ids),
+                        )
                     )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
+            if enrolled_set_ids
+            else []
         )
         ss_by_set = {ss.set_id: ss for ss in ss_rows}
         sub_cnt_by_asg: dict[UUID, int] = {}

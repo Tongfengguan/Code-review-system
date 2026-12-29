@@ -202,22 +202,13 @@ watch(
   }
 );
 
-function handleEscapeKey(event: KeyboardEvent): void {
-  if (event.key === "Escape" && dialogVisible.value) {
-    event.stopPropagation();
-    dialogVisible.value = false;
-  }
-}
-
 watch(
   () => props.modelValue,
   (open) => {
     if (open) {
-      window.addEventListener("keydown", handleEscapeKey, true);
       initializeVersionSelection();
       void fetchAndRenderDiff();
     } else {
-      window.removeEventListener("keydown", handleEscapeKey, true);
       handleModalClosed();
     }
   }
@@ -228,7 +219,6 @@ function onVersionSelectorChange(): void {
 }
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", handleEscapeKey, true);
   activeFetchSeq += 1;
   disposeDiffResources();
 });

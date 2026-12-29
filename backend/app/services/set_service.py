@@ -559,6 +559,7 @@ async def update_teacher_set(
             db.add(AssignmentSetClass(set_id=aset.id, class_id=cid, assigned_at=now))
 
     # 若携带 items 更新
+    removed_item_ids: set[UUID] = set()
     if req.items is not None:
         if not has_activity:
             # 尚无学生作答记录：支持自由重选题目、调整权重与顺序（并清理旧快照副本）
@@ -624,9 +625,11 @@ async def update_teacher_set(
 
             for it in list(aset.items):
                 if it.id not in kept_item_ids:
+                    removed_item_ids.add(it.id)
                     old_asg = it.assignment
                     await db.delete(it)
-                    await db.delete(old_asg)
+                    if old_asg is not None:
+                        await db.delete(old_asg)
         else:
             # 已有学生作答：允许更新已有题目的权重与排序，禁止增删题目破坏作答记录
             existing_items_by_id = {it.id: it for it in aset.items}
@@ -654,8 +657,10 @@ async def update_teacher_set(
                     detail="该套题已有学生作答记录，不可移除已有题目",
                 )
 
-    # 同步所有保留项的发布状态与截止时间
+    # 同步所有保留项的发布状态与截止时间（跳过已标记删除项，避免对已删对象产生多余 UPDATE）
     for it in aset.items:
+        if it.id in removed_item_ids or it.assignment is None:
+            continue
         it.assignment.is_published = req.is_published
         it.assignment.deadline = deadline_utc
         it.assignment.updated_at = now

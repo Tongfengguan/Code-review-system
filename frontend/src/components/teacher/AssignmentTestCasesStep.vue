@@ -53,6 +53,8 @@ const emit = defineEmits<{
   (e: "error", msg: string): void;
 }>();
 
+const MAX_TEST_CASE_COUNT = 50;
+
 const zipInputRef = ref<HTMLInputElement | null>(null);
 const importingZip = ref<boolean>(false);
 const downloadingTemplate = ref<boolean>(false);
@@ -131,6 +133,11 @@ async function handleVerifyReferenceSolution(): Promise<void> {
   }
   if (props.caseRows.length === 0) {
     verifyError.value = "请至少配置 1 组测试用例后再执行验题";
+    ElMessage.warning(verifyError.value);
+    return;
+  }
+  if (props.caseRows.length > MAX_TEST_CASE_COUNT) {
+    verifyError.value = `测试用例总数不得超过 ${MAX_TEST_CASE_COUNT} 组，请精简后再验题`;
     ElMessage.warning(verifyError.value);
     return;
   }
@@ -219,6 +226,10 @@ function resetZipState(): void {
 defineExpose({ resetZipState });
 
 function addTestCase(isPublic: boolean): void {
+  if (props.caseRows.length >= MAX_TEST_CASE_COUNT) {
+    ElMessage.warning(`单题最多配置 ${MAX_TEST_CASE_COUNT} 组测试用例`);
+    return;
+  }
   const prefix = isPublic ? "pub" : "hid";
   let idx = props.caseRows.filter((c) => c.is_public === isPublic).length + 1;
   const existingIds = new Set(props.caseRows.map((c) => c.case_id.trim()));
@@ -305,7 +316,15 @@ async function handleZipFileChange(event: Event): Promise<void> {
       description: tc.description ?? "",
     }));
 
-    emit("update:caseRows", [...baseRows, ...importedRows]);
+    const combinedRows = [...baseRows, ...importedRows];
+    if (combinedRows.length > MAX_TEST_CASE_COUNT) {
+      const msg = `导入后测试用例总数为 ${combinedRows.length} 组，超过单题上限（最多 ${MAX_TEST_CASE_COUNT} 组），请勾选“覆盖原隐藏样例”或精简压缩包后再导入`;
+      emit("error", msg);
+      ElMessage.warning(msg);
+      return;
+    }
+
+    emit("update:caseRows", combinedRows);
     zipImportWarnings.value = resp.warnings;
 
     const modeHint = replaceExistingHiddenOnImport.value

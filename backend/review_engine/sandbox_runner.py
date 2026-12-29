@@ -53,6 +53,7 @@ DEFAULT_SANDBOX_IMAGE = "educode-sandbox:alpine"
 DEFAULT_SANDBOX_TIMEOUT_SEC = 5
 DEFAULT_SANDBOX_CONCURRENCY_LIMIT = 4
 MAX_OUTPUT_CHARS = 65536
+MAX_CONTAINER_LOG_BYTES = 512 * 1024
 SANDBOX_INFRA_ERROR_MSG = "沙箱容器基础设施暂不可用，请稍后重试或联系管理员"
 
 
@@ -441,11 +442,47 @@ def build_hardened_container_kwargs(
     }
 
 
+def _read_container_logs_bounded(
+    container: Any,
+    *,
+    stdout: bool,
+    stderr: bool,
+    max_bytes: int = MAX_CONTAINER_LOG_BYTES,
+) -> bytes:
+    """有界流式读取容器 stdout/stderr 日志，防止恶意模板错误或刷屏耗尽宿主机内存。"""
+    raw = container.logs(stdout=stdout, stderr=stderr, stream=True)
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw[:max_bytes])
+
+    chunks: list[bytes] = []
+    collected = 0
+    try:
+        for chunk in raw:
+            if not chunk:
+                continue
+            chunk_bytes = chunk if isinstance(chunk, (bytes, bytearray)) else bytes(chunk)
+            remaining = max_bytes - collected
+            if remaining <= 0:
+                break
+            if len(chunk_bytes) > remaining:
+                chunks.append(bytes(chunk_bytes[:remaining]))
+                collected = max_bytes
+                break
+            chunks.append(bytes(chunk_bytes))
+            collected += len(chunk_bytes)
+    finally:
+        close_fn = getattr(raw, "close", None)
+        if callable(close_fn):
+            with contextlib.suppress(Exception):
+                close_fn()
+    return b"".join(chunks)
+
+
 async def _force_remove_container(container: Any) -> None:
-    """无条件强制销毁沙箱容器，对瞬态冲突做极短退避重试以确保 0 容器残留。"""
+    """无条件强制销毁沙箱容器及匿名卷，对瞬态冲突做极短退避重试以确保 0 容器残留。"""
     for attempt in range(3):
         try:
-            await asyncio.to_thread(container.remove, force=True)
+            await asyncio.to_thread(container.remove, force=True, v=True)
             return
         except NotFound:
             return
@@ -489,9 +526,10 @@ async def execute_in_hardened_container(
 
             # 严格在 container.start() 完成后开始挂钟超时计时，消除 Windows 跨盘挂载启动抖动
             t0 = time.perf_counter()
+            wait_socket_timeout = max(1.0, effective_timeout + 2.0)
             try:
                 wait_res = await asyncio.wait_for(
-                    asyncio.to_thread(container.wait),
+                    asyncio.to_thread(container.wait, timeout=wait_socket_timeout),
                     timeout=effective_timeout,
                 )
                 duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
@@ -522,8 +560,18 @@ async def execute_in_hardened_container(
                     if isinstance(state, dict) and state.get("OOMKilled"):
                         oom_killed = True
 
-            raw_stdout: bytes = await asyncio.to_thread(container.logs, stdout=True, stderr=False)
-            raw_stderr: bytes = await asyncio.to_thread(container.logs, stdout=False, stderr=True)
+            raw_stdout: bytes = await asyncio.to_thread(
+                _read_container_logs_bounded,
+                container,
+                stdout=True,
+                stderr=False,
+            )
+            raw_stderr: bytes = await asyncio.to_thread(
+                _read_container_logs_bounded,
+                container,
+                stdout=False,
+                stderr=True,
+            )
             stdout_str = _normalize_newlines(raw_stdout.decode("utf-8", errors="replace"))
             stderr_str = _normalize_newlines(raw_stderr.decode("utf-8", errors="replace"))
 
@@ -853,8 +901,11 @@ async def _compile_clike_once_for_batch(
 
     keep_dir = False
     try:
-        with contextlib.suppress(OSError):
-            os.chmod(out_dir, 0o777)
+        if os.name != "nt":
+            host_uid = getattr(os, "geteuid", lambda: -1)()
+            with contextlib.suppress(OSError):
+                # 宿主机同 UID=1000 时仅保留属主权限；异 UID 时加粘滞位 0o1777 防止跨用户篡改
+                os.chmod(out_dir, 0o700 if host_uid == 1000 else 0o1777)
 
         compile_nonce = secrets.token_hex(8)
         volumes = {

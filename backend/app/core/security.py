@@ -13,10 +13,10 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from pwdlib.hashers.bcrypt import BcryptHasher
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import ALLOWED_JWT_ALGORITHMS, settings
-from app.core.database import get_db_session
+from app.core.database import get_db_session, get_db_session_factory
 from app.models.user import User
 from app.schemas.enums import UserRole
 
@@ -66,6 +66,11 @@ def verify_and_update_password(
         return False, None
 
 
+def _get_jwt_handler() -> jwt.PyJWT:
+    """构造 PyJWT 处理器：非 development 环境强制遵循 RFC 7518 §3.2 校验最小 HMAC 密钥长度。"""
+    return jwt.PyJWT(options={"enforce_minimum_key_length": not settings.is_development})
+
+
 def create_access_token(
     user_id: UUID | str,
     role: UserRole | str,
@@ -87,19 +92,24 @@ def create_access_token(
         "iat": int(now.timestamp()),
         "exp": int(expire_at.timestamp()),
     }
-    encoded = jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+    jwt_handler = _get_jwt_handler()
+    encoded = jwt_handler.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
     return encoded, int(delta.total_seconds())
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
     """解析并校验 JWT Token，失败统一抛出 401 HTTPException。"""
     ensure_runtime_jwt_security()
+    jwt_handler = _get_jwt_handler()
     try:
-        payload = jwt.decode(
+        payload = jwt_handler.decode(
             token,
             settings.JWT_SECRET,
             algorithms=[settings.JWT_ALGORITHM],
-            options={"require": ["exp", "sub", "iat"]},
+            options={
+                "require": ["exp", "sub", "iat"],
+                "enforce_minimum_key_length": not settings.is_development,
+            },
         )
         if not isinstance(payload, dict) or "sub" not in payload or "role" not in payload:
             raise HTTPException(
@@ -176,6 +186,50 @@ async def get_current_teacher(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> User:
     """强制要求当前用户角色为 teacher，非教师角色一律返回 403 Forbidden。"""
+    if current_user.role != UserRole.TEACHER.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：该接口仅允许教师角色访问",
+        )
+    return current_user
+
+
+async def get_short_lived_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession],
+        Depends(get_db_session_factory),
+    ],
+) -> User:
+    """零长连接驻留鉴权依赖：查完用户即刻关闭会话，专用于 SSE、Docker 沙箱与 ZIP 文件处理路由。"""
+    user_uuid = extract_user_id_from_credentials(credentials)
+    async with session_factory() as db:
+        user = (await db.execute(select(User).where(User.id == user_uuid))).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="当前认证用户不存在或已被移除",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+async def get_short_lived_student(
+    current_user: Annotated[User, Depends(get_short_lived_user)],
+) -> User:
+    """零长连接驻留的学生角色鉴权依赖。"""
+    if current_user.role != UserRole.STUDENT.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限不足：该接口仅允许学生角色访问",
+        )
+    return current_user
+
+
+async def get_short_lived_teacher(
+    current_user: Annotated[User, Depends(get_short_lived_user)],
+) -> User:
+    """零长连接驻留的教师角色鉴权依赖。"""
     if current_user.role != UserRole.TEACHER.value:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

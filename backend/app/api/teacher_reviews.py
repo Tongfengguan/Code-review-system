@@ -4,10 +4,10 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.database import get_db_session
-from app.core.security import get_current_teacher
+from app.core.database import get_db_session, get_db_session_factory
+from app.core.security import get_current_teacher, get_short_lived_teacher
 from app.models.user import User
 from app.schemas.enums import SubmissionStatus
 from app.schemas.teacher import (
@@ -71,12 +71,15 @@ async def batch_approve_reviews(
 async def run_student_submission_with_custom_input(
     submission_id: UUID,
     payload: TeacherCustomRunRequest,
-    current_teacher: Annotated[User, Depends(get_current_teacher)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
+    current_teacher: Annotated[User, Depends(get_short_lived_teacher)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession],
+        Depends(get_db_session_factory),
+    ],
 ) -> TeacherCustomRunResponse:
-    """教师端使用自定义样例在加固沙箱中运行学生提交的代码（0 LLM，不写库）。"""
+    """教师端使用自定义样例在加固沙箱中运行学生提交的代码（0 LLM、不写库，沙箱期零占库）。"""
     return await run_teacher_custom_test(
-        db=db,
+        session_factory=session_factory,
         submission_id=submission_id,
         teacher=current_teacher,
         req=payload,

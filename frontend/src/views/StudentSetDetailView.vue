@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { StudentSetDetailResponse } from "@/types/api";
@@ -45,16 +45,25 @@ const isLocked = computed<boolean>(
     detail.value?.status === "pending_teacher" || detail.value?.status === "correct"
 );
 
+let detailLoadSeq = 0;
+
 async function fetchDetail(): Promise<void> {
-  if (!setId.value) return;
+  const targetId = setId.value;
+  if (!targetId) return;
+  const seq = ++detailLoadSeq;
   loading.value = true;
   errorMsg.value = "";
   try {
-    detail.value = await getStudentSetDetailApi(setId.value);
+    const res = await getStudentSetDetailApi(targetId);
+    if (seq !== detailLoadSeq) return;
+    detail.value = res;
   } catch (err: unknown) {
+    if (seq !== detailLoadSeq) return;
     errorMsg.value = getApiErrorMessage(err, "加载作业套题详情失败");
   } finally {
-    loading.value = false;
+    if (seq === detailLoadSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -111,6 +120,13 @@ function handleTopNav(nav: StudentNavKey): void {
     void router.push({ path: "/profile", query: { tab: "info" } });
   }
 }
+
+watch(setId, (nextId, prevId) => {
+  if (nextId && nextId !== prevId) {
+    detail.value = null;
+    void fetchDetail();
+  }
+});
 
 onMounted(() => {
   void fetchDetail();

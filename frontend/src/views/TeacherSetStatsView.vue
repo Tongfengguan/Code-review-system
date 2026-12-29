@@ -10,7 +10,7 @@ import type {
   TeacherSetStudentRowDTO,
 } from "@/types/api";
 import { getTeacherSetStatsApi } from "@/api/endpoints";
-import { downloadCsvFile, getApiErrorMessage } from "@/utils/browser";
+import { downloadCsvFile, escapeCsvCell, getApiErrorMessage } from "@/utils/browser";
 import {
   formatDateTime,
   formatPercent,
@@ -45,22 +45,39 @@ const previewDialogOpen = ref<boolean>(false);
 const previewStudentRow = ref<StudentAssignmentStatRowDTO | null>(null);
 const previewProblemTitle = ref<string>("");
 
+let statsLoadSeq = 0;
+
 async function fetchStats(): Promise<void> {
-  if (!setId.value) return;
+  const targetId = setId.value;
+  if (!targetId) return;
+  const seq = ++statsLoadSeq;
   loading.value = true;
   errorMsg.value = "";
   try {
-    stats.value = await getTeacherSetStatsApi(setId.value, {
+    const res = await getTeacherSetStatsApi(targetId, {
       class_id: selectedClassId.value || undefined,
       status: statusFilter.value || undefined,
       keyword: keyword.value.trim() || undefined,
     });
+    if (seq !== statsLoadSeq) return;
+    stats.value = res;
   } catch (err: unknown) {
+    if (seq !== statsLoadSeq) return;
     errorMsg.value = getApiErrorMessage(err, "加载套题分班学情失败");
   } finally {
-    loading.value = false;
+    if (seq === statsLoadSeq) {
+      loading.value = false;
+    }
   }
 }
+
+watch(setId, (nextId, prevId) => {
+  if (nextId && nextId !== prevId) {
+    previewDialogOpen.value = false;
+    stats.value = null;
+    void fetchStats();
+  }
+});
 
 watch([selectedClassId, statusFilter], () => {
   void fetchStats();
@@ -175,14 +192,7 @@ function exportSetCsv(): void {
     "整组提交时间",
     "终审时间",
   ];
-  const esc = (val: string | number | null | undefined): string => {
-    const txt = val === null || val === undefined ? "" : String(val);
-    if (txt.includes(",") || txt.includes('"') || txt.includes("\n")) {
-      return `"${txt.replace(/"/g, '""')}"`;
-    }
-    return txt;
-  };
-  const lines: string[] = [header.join(",")];
+  const lines: string[] = [header.map(escapeCsvCell).join(",")];
   for (const stu of sortedStudents.value) {
     const scoreCols = stu.item_scores.map((sc) => {
       if (sc.final_score != null) return `${sc.final_score}(终)`;
@@ -202,7 +212,7 @@ function exportSetCsv(): void {
         formatDateTime(stu.submitted_at),
         formatDateTime(stu.reviewed_at),
       ]
-        .map(esc)
+        .map(escapeCsvCell)
         .join(",")
     );
   }

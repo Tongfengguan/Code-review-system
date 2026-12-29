@@ -105,7 +105,12 @@ export function parseSseFrameBlock(block: string): ParsedRawSseFrame | null {
 }
 
 function normalizeStageEvent(rawFrame: ParsedRawSseFrame): StageEvent | null {
-  const parsed: unknown = JSON.parse(rawFrame.data);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawFrame.data);
+  } catch {
+    return null;
+  }
   if (!parsed || typeof parsed !== "object") {
     return null;
   }

@@ -16,18 +16,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.database import get_db_session
-from app.core.security import (
-    bearer_scheme,
-    extract_user_id_from_credentials,
-    get_current_student,
-)
+from app.core.security import get_short_lived_student
 from app.models.user import User
-from app.schemas.enums import UserRole
 from app.schemas.submissions import (
     DryRunRequest,
     DryRunResponse,
@@ -50,44 +42,23 @@ from review_engine.pipeline import ReviewPipeline
 router = APIRouter(prefix="/assignments", tags=["review-stream"])
 
 
-async def get_stream_student(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-    session_factory: Annotated[
-        async_sessionmaker[AsyncSession],
-        Depends(get_db_session_factory),
-    ],
-) -> User:
-    """面向 StreamingResponse 的零连接驻留鉴权依赖：校验学生身份并在返回前立即关闭数据库会话。"""
-    user_uuid = extract_user_id_from_credentials(credentials)
-
-    async with session_factory() as db:
-        user = (await db.execute(select(User).where(User.id == user_uuid))).scalar_one_or_none()
-
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="当前认证用户不存在或已被移除",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    if user.role != UserRole.STUDENT.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：该接口仅允许学生角色访问",
-        )
-    return user
+# 兼容旧符号导出：统一复用零长连接驻留的短生命周期学生鉴权依赖
+get_stream_student = get_short_lived_student
 
 
 @router.post("/{assignment_id}/dry-run", response_model=DryRunResponse)
 async def dry_run_assignment_public_cases(
     assignment_id: UUID,
     payload: DryRunRequest,
-    current_student: Annotated[User, Depends(get_current_student)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
+    current_student: Annotated[User, Depends(get_short_lived_student)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession],
+        Depends(get_db_session_factory),
+    ],
 ) -> DryRunResponse:
-    """接口 9：学生端 0 LLM 一键试运行公开测试用例（不创建 submissions 记录）。"""
+    """接口 9：学生端 0 LLM 一键试运行公开测试用例（不创建 submissions 记录，沙箱期零占库）。"""
     return await run_assignment_dry_run(
-        db=db,
+        session_factory=session_factory,
         assignment_id=assignment_id,
         req=payload,
         student=current_student,
@@ -98,12 +69,15 @@ async def dry_run_assignment_public_cases(
 async def custom_run_assignment_input(
     assignment_id: UUID,
     payload: StudentCustomRunRequest,
-    current_student: Annotated[User, Depends(get_current_student)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
+    current_student: Annotated[User, Depends(get_short_lived_student)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession],
+        Depends(get_db_session_factory),
+    ],
 ) -> StudentCustomRunResponse:
-    """学生端 0 LLM 自定义输入沙箱自测（不写库，不触碰任何隐藏用例）。"""
+    """学生端 0 LLM 自定义输入沙箱自测（不写库、不触碰隐藏用例，沙箱期零占库）。"""
     return await run_assignment_custom_run(
-        db=db,
+        session_factory=session_factory,
         assignment_id=assignment_id,
         req=payload,
         student=current_student,

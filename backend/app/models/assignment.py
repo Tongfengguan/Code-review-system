@@ -6,7 +6,17 @@ import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Numeric, String, Text, func, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -36,6 +46,7 @@ class Assignment(Base):
             "bank_status IN ('draft', 'ready')",
             name="ck_assignments_bank_status",
         ),
+        Index("idx_assignments_scope_teacher", "scope", "teacher_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

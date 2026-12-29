@@ -40,7 +40,10 @@ export function loadMonaco(): Promise<MonacoNamespace> {
     }
 
     return monaco;
-  })();
+  })().catch((err: unknown) => {
+    monacoLoadPromise = null;
+    throw err;
+  });
 
   return monacoLoadPromise;
 }

@@ -196,10 +196,17 @@ async function handleLoginSubmit(): Promise<void> {
     );
 
     const redirectQuery =
-      typeof route.query.redirect === "string" ? route.query.redirect : "";
+      typeof route.query.redirect === "string" ? route.query.redirect.trim() : "";
+
+    const isSafeInternalRedirect =
+      redirectQuery.startsWith("/") &&
+      !redirectQuery.startsWith("//") &&
+      !redirectQuery.startsWith("/\\") &&
+      !redirectQuery.startsWith("/login") &&
+      !/[\r\n\t]/.test(redirectQuery);
 
     if (
-      redirectQuery &&
+      isSafeInternalRedirect &&
       ((profile.role === "teacher" && redirectQuery.startsWith("/teacher")) ||
         (profile.role === "student" && !redirectQuery.startsWith("/teacher")))
     ) {

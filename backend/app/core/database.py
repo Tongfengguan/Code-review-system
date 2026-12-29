@@ -37,3 +37,8 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     """FastAPI 异步数据库会话依赖注入生成器。"""
     async with AsyncSessionLocal() as session:
         yield session
+
+
+def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
+    """提供可被 FastAPI dependency_overrides 覆盖的会话工厂依赖（供短事务与重沙箱路由使用）。"""
+    return AsyncSessionLocal

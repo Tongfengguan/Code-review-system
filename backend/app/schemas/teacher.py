@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.assignments import MAX_TEST_CASE_COUNT
 from app.schemas.enums import (
     AssignmentLanguage,
     StudentAssignmentViewStatus,
@@ -258,7 +259,9 @@ class TeacherVerifyCasesRequest(BaseModel):
     language: AssignmentLanguage
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
     reference_solution: str = Field(..., min_length=1)
-    test_cases_config: list[SandboxTestCaseSpec] = Field(..., min_length=1, max_length=50)
+    test_cases_config: list[SandboxTestCaseSpec] = Field(
+        ..., min_length=1, max_length=MAX_TEST_CASE_COUNT
+    )
 
     @model_validator(mode="after")
     def validate_verify_payload(self) -> TeacherVerifyCasesRequest:
