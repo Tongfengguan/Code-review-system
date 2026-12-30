@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.assignments import MAX_TEST_CASE_COUNT, _validate_assignment_rules
+from app.schemas._validators import MAX_TEST_CASE_COUNT, validate_assignment_rules
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
@@ -77,12 +77,12 @@ class BankProblemUpsertRequest(BaseModel):
     """
 
     title: str = Field(..., min_length=1, max_length=128)
-    description_md: str = Field(default="")
+    description_md: str = Field(default="", max_length=50000)
     language: AssignmentLanguage = AssignmentLanguage.PYTHON
-    starter_code: str = Field(default="")
-    reference_solution: str | None = None
+    starter_code: str = Field(default="", max_length=65536)
+    reference_solution: str | None = Field(default=None, max_length=65536)
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
-    rubric_config: list[RubricDimensionSpec] = Field(default_factory=list)
+    rubric_config: list[RubricDimensionSpec] = Field(default_factory=list, max_length=20)
     test_cases_config: list[SandboxTestCaseSpec] = Field(
         default_factory=list,
         max_length=MAX_TEST_CASE_COUNT,
@@ -99,7 +99,7 @@ class BankProblemUpsertRequest(BaseModel):
                 raise ValueError("标记为「已完成」时，题目描述不能为空")
             if not self.starter_code.strip():
                 raise ValueError("标记为「已完成」时，初始代码模板不能为空")
-            self.entry_signature = _validate_assignment_rules(
+            self.entry_signature = validate_assignment_rules(
                 language=self.language,
                 entry_signature=self.entry_signature,
                 rubric_config=self.rubric_config,

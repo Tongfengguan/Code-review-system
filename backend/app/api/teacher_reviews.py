@@ -6,8 +6,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.deps import get_current_teacher, get_short_lived_teacher
 from app.core.database import get_db_session, get_db_session_factory
-from app.core.security import get_current_teacher, get_short_lived_teacher
 from app.models.user import User
 from app.schemas.enums import SubmissionStatus
 from app.schemas.teacher import (

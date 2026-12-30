@@ -4,24 +4,21 @@
 - 接口 10 (POST /assignments/{assignment_id}/submissions/stream) 返回 StreamingResponse，
   严禁在任何路由依赖链中使用带 yield 的 Depends(get_db_session)（否则 FastAPI 会在整个推流期间
   挂起该会话不释放连接，违背“流式运行期 0 DB 连接占用”红线）。
-- 因此本模块为流式端点提供非 yield 的 get_stream_student 鉴权依赖，使用短生命周期
-  session_factory() 查询用户后立即退出上下文关闭连接。
+- 因此本模块统一复用零长连接驻留的 get_short_lived_student 鉴权依赖，查完用户后立即关闭会话。
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID
 
-import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from starlette.types import Receive, Scope, Send
 
-from app.core.security import get_short_lived_student
+from app.api.deps import get_short_lived_student
+from app.core.database import get_db_session_factory
 from app.models.user import User
 from app.schemas.submissions import (
     DryRunRequest,
@@ -30,50 +27,20 @@ from app.schemas.submissions import (
     StudentCustomRunResponse,
     SubmissionStreamRequest,
 )
-from app.services import review_service
-from app.services.review_service import (
+from app.services.review import (
+    SafeReviewStreamingResponse,
+    StreamLifecycleState,
     create_reviewing_submission_tx1,
-    get_db_session_factory,
     get_review_concurrency_semaphore,
+    get_review_concurrency_timeout_sec,
     get_review_pipeline,
-    mark_submission_failed_tx,
     run_assignment_custom_run,
     run_assignment_dry_run,
     stream_submission_review_events,
 )
 from review_engine.pipeline import ReviewPipeline
 
-
-class _SafeReviewStreamingResponse(StreamingResponse):
-    """防并发信号量在早断连路径永久泄漏的流式响应包装器（H-01）。"""
-
-    def __init__(
-        self,
-        *args: Any,
-        release_semaphore: Callable[[], None],
-        session_factory: async_sessionmaker[AsyncSession],
-        submission_id: UUID,
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(*args, **kwargs)
-        self._release_semaphore = release_semaphore
-        self._session_factory = session_factory
-        self._submission_id = submission_id
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            try:
-                with anyio.CancelScope(shield=True):
-                    await mark_submission_failed_tx(self._session_factory, self._submission_id)
-            except Exception:
-                pass
-            finally:
-                self._release_semaphore()
-
 router = APIRouter(prefix="/assignments", tags=["review-stream"])
-
 
 # 兼容旧符号导出：统一复用零长连接驻留的短生命周期学生鉴权依赖
 get_stream_student = get_short_lived_student
@@ -134,7 +101,7 @@ async def stream_assignment_submission_review(
     try:
         await asyncio.wait_for(
             sem.acquire(),
-            timeout=review_service.REVIEW_CONCURRENCY_ACQUIRE_TIMEOUT_SEC,
+            timeout=get_review_concurrency_timeout_sec(),
         )
     except TimeoutError as exc:
         raise HTTPException(
@@ -158,14 +125,16 @@ async def stream_assignment_submission_review(
             student=current_student,
             req=payload,
         )
+        lifecycle_state = StreamLifecycleState()
         event_stream = stream_submission_review_events(
             request=request,
             prepared=prepared,
             session_factory=session_factory,
             pipeline=pipeline,
             release_semaphore=_release_once,
+            lifecycle_state=lifecycle_state,
         )
-        response = _SafeReviewStreamingResponse(
+        response = SafeReviewStreamingResponse(
             event_stream,
             media_type="text/event-stream",
             headers={
@@ -176,6 +145,7 @@ async def stream_assignment_submission_review(
             release_semaphore=_release_once,
             session_factory=session_factory,
             submission_id=prepared.submission_id,
+            lifecycle_state=lifecycle_state,
         )
         transferred_to_stream = True
         return response

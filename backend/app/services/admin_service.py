@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
-import shutil
 import string
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +13,7 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import case, func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
@@ -49,16 +49,41 @@ from app.schemas.enums import (
     SubmissionStatus,
     UserRole,
 )
-from app.services.review_service import recover_zombie_reviews
+from app.services.review_service import recover_zombie_reviews_with_ids
 from review_engine.sandbox_runner import (
-    cleanup_orphan_containers,
+    cleanup_orphan_containers_with_ids,
     cleanup_stale_runtime_dirs,
     inspect_sandbox_health,
 )
 from review_engine.static_analyzer import ensure_ruff_available
 
-_API_KEY_PLACEHOLDERS = frozenset({"", "填入你的API_KEY", "your_api_key_here", "replace_me"})
+logger = logging.getLogger(__name__)
 _TEMP_PWD_ALPHABET = string.ascii_letters + string.digits
+
+
+async def _ensure_not_last_admin_locked(
+    db: AsyncSession,
+    *,
+    detail: str,
+) -> None:
+    """按主键升序锁住全部管理员行，防止并发降权/删除导致系统无管理员可用。"""
+    admin_ids = list(
+        (
+            await db.execute(
+                select(User.id)
+                .where(User.role == UserRole.ADMIN.value)
+                .order_by(User.id.asc())
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(admin_ids) <= 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+        )
 
 
 def _generate_temporary_password(length: int = 10) -> str:
@@ -115,152 +140,177 @@ async def get_admin_dashboard(
     zombie_cutoff = now - timedelta(seconds=settings.ZOMBIE_REVIEW_TIMEOUT_SEC)
     trend_start = (now - timedelta(days=13)).replace(hour=0, minute=0, second=0, microsecond=0)
 
-    db_status: str = "ok"
-    async with session_factory() as db:
-        # 1. 账号角色统计
-        role_rows = (
-            await db.execute(select(User.role, func.count(User.id)).group_by(User.role))
-        ).all()
-        role_map = {str(r): int(cnt) for r, cnt in role_rows}
-        admin_cnt = role_map.get(UserRole.ADMIN.value, 0)
-        teacher_cnt = role_map.get(UserRole.TEACHER.value, 0)
-        student_cnt = role_map.get(UserRole.STUDENT.value, 0)
-        total_users = sum(role_map.values())
+    db_status = "ok"
+    admin_cnt = teacher_cnt = student_cnt = total_users = 0
+    total_classes = total_public_asgs = total_bank_problems = total_sets = total_solutions = 0
+    sub_status_counts: dict[str, int] = {}
+    total_submissions = zombie_cnt = active_reviewing_cnt = pending_teacher_subs = 0
+    total_set_subs = pending_teacher_sets = 0
+    total_reports = degraded_reports = guardrail_cnt = 0
+    avg_ai_score: float | None = None
+    avg_final_score: float | None = None
+    trend_rows: list[Any] = []
 
-        # 2. 教学资产规模
-        total_classes = int((await db.execute(select(func.count(CourseClass.id)))).scalar() or 0)
-        scope_rows = (
-            await db.execute(
-                select(Assignment.scope, func.count(Assignment.id)).group_by(Assignment.scope)
-            )
-        ).all()
-        scope_map = {str(sc): int(cnt) for sc, cnt in scope_rows}
-        total_public_asgs = scope_map.get(AssignmentScope.PUBLIC.value, 0) + scope_map.get(
-            AssignmentScope.STANDALONE.value, 0
-        )
-        total_bank_problems = scope_map.get(AssignmentScope.BANK.value, 0)
-        total_sets = int((await db.execute(select(func.count(AssignmentSet.id)))).scalar() or 0)
-        total_solutions = int(
-            (await db.execute(select(func.count(SolutionPost.id)))).scalar() or 0
-        )
+    try:
+        async with session_factory() as db:
+            # 1. 账号角色统计
+            role_rows = (
+                await db.execute(select(User.role, func.count(User.id)).group_by(User.role))
+            ).all()
+            role_map = {str(r): int(cnt) for r, cnt in role_rows}
+            admin_cnt = role_map.get(UserRole.ADMIN.value, 0)
+            teacher_cnt = role_map.get(UserRole.TEACHER.value, 0)
+            student_cnt = role_map.get(UserRole.STUDENT.value, 0)
+            total_users = sum(role_map.values())
 
-        # 3. 提交与终审状态统计
-        sub_rows = (
-            await db.execute(
-                select(Submission.status, func.count(Submission.id)).group_by(Submission.status)
-            )
-        ).all()
-        sub_status_counts = {str(st): int(cnt) for st, cnt in sub_rows}
-        total_submissions = sum(sub_status_counts.values())
-
-        zombie_cnt = int(
-            (
+            # 2. 教学资产规模（单条标量子查询合并班级/套题/题解计数）
+            asset_counts = (
                 await db.execute(
-                    select(func.count(Submission.id)).where(
-                        Submission.status == SubmissionStatus.AI_REVIEWING.value,
-                        Submission.created_at < zombie_cutoff,
+                    select(
+                        select(func.count(CourseClass.id)).scalar_subquery(),
+                        select(func.count(AssignmentSet.id)).scalar_subquery(),
+                        select(func.count(SolutionPost.id)).scalar_subquery(),
+                    )
+                )
+            ).one()
+            total_classes = int(asset_counts[0] or 0)
+            total_sets = int(asset_counts[1] or 0)
+            total_solutions = int(asset_counts[2] or 0)
+
+            scope_rows = (
+                await db.execute(
+                    select(Assignment.scope, func.count(Assignment.id)).group_by(Assignment.scope)
+                )
+            ).all()
+            scope_map = {str(sc): int(cnt) for sc, cnt in scope_rows}
+            total_public_asgs = scope_map.get(AssignmentScope.PUBLIC.value, 0) + scope_map.get(
+                AssignmentScope.STANDALONE.value, 0
+            )
+            total_bank_problems = scope_map.get(AssignmentScope.BANK.value, 0)
+
+            # 3. 提交与终审状态统计
+            sub_rows = (
+                await db.execute(
+                    select(
+                        Submission.status,
+                        func.count(Submission.id),
+                        func.sum(
+                            case(
+                                (
+                                    (Submission.status == SubmissionStatus.AI_REVIEWING.value)
+                                    & (Submission.created_at < zombie_cutoff),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                    ).group_by(Submission.status)
+                )
+            ).all()
+            sub_status_counts = {str(st): int(cnt) for st, cnt, _ in sub_rows}
+            total_submissions = sum(sub_status_counts.values())
+            zombie_cnt = sum(int(z or 0) for _, _, z in sub_rows)
+            active_reviewing_cnt = max(
+                0,
+                sub_status_counts.get(SubmissionStatus.AI_REVIEWING.value, 0) - zombie_cnt,
+            )
+            pending_teacher_subs = sub_status_counts.get(SubmissionStatus.PENDING_TEACHER.value, 0)
+
+            set_sub_rows = (
+                await db.execute(
+                    select(SetSubmission.status, func.count(SetSubmission.id)).group_by(
+                        SetSubmission.status
+                    )
+                )
+            ).all()
+            set_sub_map = {str(st): int(cnt) for st, cnt in set_sub_rows}
+            total_set_subs = sum(set_sub_map.values())
+            pending_teacher_sets = set_sub_map.get(SetSubmissionStatus.PENDING_TEACHER.value, 0)
+
+            # 4. AI 评审报告质量指标（单次扫描合并总计、降级、均分与护栏触发次数）
+            rep_agg = (
+                await db.execute(
+                    select(
+                        func.count(ReviewReport.id),
+                        func.sum(case((ReviewReport.is_degraded.is_(True), 1), else_=0)),
+                        func.avg(ReviewReport.ai_score),
+                        func.sum(
+                            case(
+                                (
+                                    ReviewReport.guardrail_audit["l1_l2_triggered"].astext
+                                    == "true",
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                    )
+                )
+            ).first()
+            total_reports = int(rep_agg[0] or 0) if rep_agg else 0
+            degraded_reports = int(rep_agg[1] or 0) if rep_agg and rep_agg[1] is not None else 0
+            avg_ai_score = (
+                round(float(rep_agg[2]), 2) if rep_agg and rep_agg[2] is not None else None
+            )
+            guardrail_cnt = int(rep_agg[3] or 0) if rep_agg and rep_agg[3] is not None else 0
+
+            avg_final_raw = (
+                await db.execute(
+                    select(func.avg(TeacherReview.final_score)).where(
+                        TeacherReview.final_score.is_not(None)
                     )
                 )
             ).scalar()
-            or 0
-        )
-        active_reviewing_cnt = max(
-            0,
-            sub_status_counts.get(SubmissionStatus.AI_REVIEWING.value, 0) - zombie_cnt,
-        )
-        pending_teacher_subs = sub_status_counts.get(SubmissionStatus.PENDING_TEACHER.value, 0)
+            avg_final_score = round(float(avg_final_raw), 2) if avg_final_raw is not None else None
 
-        set_sub_rows = (
-            await db.execute(
-                select(SetSubmission.status, func.count(SetSubmission.id)).group_by(
-                    SetSubmission.status
-                )
-            )
-        ).all()
-        set_sub_map = {str(st): int(cnt) for st, cnt in set_sub_rows}
-        total_set_subs = sum(set_sub_map.values())
-        pending_teacher_sets = set_sub_map.get(SetSubmissionStatus.PENDING_TEACHER.value, 0)
-
-        # 4. AI 评审报告质量指标
-        rep_agg = (
-            await db.execute(
-                select(
-                    func.count(ReviewReport.id),
-                    func.sum(case((ReviewReport.is_degraded.is_(True), 1), else_=0)),
-                    func.avg(ReviewReport.ai_score),
-                )
-            )
-        ).first()
-        total_reports = int(rep_agg[0] or 0) if rep_agg else 0
-        degraded_reports = int(rep_agg[1] or 0) if rep_agg and rep_agg[1] is not None else 0
-        avg_ai_score = (
-            round(float(rep_agg[2]), 2) if rep_agg and rep_agg[2] is not None else None
-        )
-
-        # 护栏触发次数（基于 JSONB 字段 guardrail_audit->>'l1_l2_triggered' == 'true'）
-        guardrail_cnt = int(
-            (
-                await db.execute(
-                    select(func.count(ReviewReport.id)).where(
-                        ReviewReport.guardrail_audit["l1_l2_triggered"].astext == "true"
+            # 5. 近 14 天每日提交趋势
+            day_col = func.date_trunc("day", Submission.created_at)
+            trend_rows = list(
+                (
+                    await db.execute(
+                        select(
+                            day_col.label("day"),
+                            func.count(Submission.id).label("total"),
+                            func.sum(
+                                case(
+                                    (
+                                        Submission.status.in_(
+                                            (
+                                                SubmissionStatus.CORRECT.value,
+                                                SubmissionStatus.PENDING_TEACHER.value,
+                                                SubmissionStatus.AI_PASSED.value,
+                                            )
+                                        ),
+                                        1,
+                                    ),
+                                    else_=0,
+                                )
+                            ).label("passed"),
+                            func.sum(
+                                case(
+                                    (
+                                        Submission.status.in_(
+                                            (
+                                                SubmissionStatus.AI_REJECTED.value,
+                                                SubmissionStatus.FAILED.value,
+                                                SubmissionStatus.RETURNED.value,
+                                            )
+                                        ),
+                                        1,
+                                    ),
+                                    else_=0,
+                                )
+                            ).label("bad"),
+                        )
+                        .where(Submission.created_at >= trend_start)
+                        .group_by(day_col)
+                        .order_by(day_col.asc())
                     )
-                )
-            ).scalar()
-            or 0
-        )
-
-        avg_final_raw = (
-            await db.execute(
-                select(func.avg(TeacherReview.final_score)).where(
-                    TeacherReview.final_score.is_not(None)
-                )
+                ).all()
             )
-        ).scalar()
-        avg_final_score = round(float(avg_final_raw), 2) if avg_final_raw is not None else None
-
-        # 5. 近 14 天每日提交趋势
-        day_col = func.date_trunc("day", Submission.created_at)
-        trend_rows = (
-            await db.execute(
-                select(
-                    day_col.label("day"),
-                    func.count(Submission.id).label("total"),
-                    func.sum(
-                        case(
-                            (
-                                Submission.status.in_(
-                                    (
-                                        SubmissionStatus.CORRECT.value,
-                                        SubmissionStatus.PENDING_TEACHER.value,
-                                        SubmissionStatus.AI_PASSED.value,
-                                    )
-                                ),
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ).label("passed"),
-                    func.sum(
-                        case(
-                            (
-                                Submission.status.in_(
-                                    (
-                                        SubmissionStatus.AI_REJECTED.value,
-                                        SubmissionStatus.FAILED.value,
-                                        SubmissionStatus.RETURNED.value,
-                                    )
-                                ),
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ).label("bad"),
-                )
-                .where(Submission.created_at >= trend_start)
-                .group_by(day_col)
-                .order_by(day_col.asc())
-            )
-        ).all()
+    except SQLAlchemyError as exc:
+        logger.error("管理员看板数据库查询异常: %s", exc)
+        db_status = "error"
 
     trend_by_date: dict[str, tuple[int, int, int]] = {}
     for row in trend_rows:
@@ -290,7 +340,7 @@ async def get_admin_dashboard(
         _inspect_runtime_dir_stats, settings.runtime_dir
     )
     ruff_ok = await asyncio.to_thread(_check_ruff_ok)
-    llm_configured = (settings.LLM_API_KEY or "").strip() not in _API_KEY_PLACEHOLDERS
+    llm_configured = settings.llm_api_key_configured
 
     health = AdminSystemHealthDTO(
         app_env=settings.APP_ENV,
@@ -456,19 +506,10 @@ async def update_admin_user(
         )
 
     if target.role == UserRole.ADMIN.value and req.role != UserRole.ADMIN:
-        admin_cnt = int(
-            (
-                await db.execute(
-                    select(func.count(User.id)).where(User.role == UserRole.ADMIN.value)
-                )
-            ).scalar()
-            or 0
+        await _ensure_not_last_admin_locked(
+            db,
+            detail="系统至少需保留 1 个管理员账号，无法降权最后一个管理员",
         )
-        if admin_cnt <= 1:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="系统至少需保留 1 个管理员账号，无法降权最后一个管理员",
-            )
 
     if req.phone and req.phone != target.phone:
         dup_phone = (
@@ -581,32 +622,54 @@ async def delete_admin_user(
         )
 
     if target.role == UserRole.ADMIN.value:
-        admin_cnt = int(
-            (
-                await db.execute(
-                    select(func.count(User.id)).where(User.role == UserRole.ADMIN.value)
-                )
-            ).scalar()
-            or 0
+        await _ensure_not_last_admin_locked(
+            db,
+            detail="系统至少需保留 1 个管理员账号",
         )
-        if admin_cnt <= 1:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="系统至少需保留 1 个管理员账号",
-            )
+
+    # 预检查未配置 CASCADE 的外键归属（assignments.teacher_id / teacher_reviews.teacher_id）
+    owned_asg_id = (
+        await db.execute(
+            select(Assignment.id).where(Assignment.teacher_id == target.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if owned_asg_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该账号下仍有关联的课程作业或题库题目，请先清理或交接后再删除账号",
+        )
+    authored_review_id = (
+        await db.execute(
+            select(TeacherReview.id).where(TeacherReview.teacher_id == target.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if authored_review_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该账号存在历史教师终审归档记录，为保留教学审计追踪无法直接删除",
+        )
 
     await db.delete(target)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该账号仍存在关联业务数据，无法直接删除",
+        ) from exc
+    logger.info("管理员 %s 已删除账号 %s (%s)", admin_user.username, target.username, target.role)
 
 
 async def trigger_admin_zombie_recovery(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> AdminZombieRecoveryResponse:
     """管理员手动触发僵尸 ai_reviewing 提交记录回收。"""
-    recovered_count = await recover_zombie_reviews(session_factory=session_factory)
+    recovered_ids = await recover_zombie_reviews_with_ids(session_factory=session_factory)
+    recovered_count = len(recovered_ids)
     return AdminZombieRecoveryResponse(
         recovered_count=recovered_count,
-        recovered_submission_ids=[],
+        recovered_submission_ids=recovered_ids,
         message=(
             f"已成功回收 {recovered_count} 条超时的僵尸评审记录"
             if recovered_count
@@ -617,17 +680,17 @@ async def trigger_admin_zombie_recovery(
 
 async def trigger_admin_sandbox_cleanup() -> AdminSandboxCleanupResponse:
     """管理员手动触发沙箱孤儿容器清理与宿主机过期临时运行目录清理。"""
-    removed_containers = await cleanup_orphan_containers(
+    removed_container_ids = await cleanup_orphan_containers_with_ids(
         max_age_sec=settings.ORPHAN_CONTAINER_MAX_AGE_SEC
     )
+    removed_containers = len(removed_container_ids)
     removed_dirs, freed_bytes = await cleanup_stale_runtime_dirs(
         max_age_sec=settings.ORPHAN_CONTAINER_MAX_AGE_SEC,
         runtime_dir=settings.runtime_dir,
     )
-    _ = shutil.which("docker")
     return AdminSandboxCleanupResponse(
         removed_containers_count=removed_containers,
-        removed_container_ids=[],
+        removed_container_ids=removed_container_ids,
         removed_runtime_dirs_count=removed_dirs,
         freed_bytes=freed_bytes,
         message=(

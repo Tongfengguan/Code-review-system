@@ -7,8 +7,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_teacher
 from app.core.database import get_db_session
-from app.core.security import get_current_teacher
 from app.models.user import User
 from app.schemas.auth import StudentBatchImportRequest, StudentBatchImportResponse
 from app.services.auth_service import batch_import_students

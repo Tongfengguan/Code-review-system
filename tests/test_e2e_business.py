@@ -22,24 +22,18 @@ import re
 from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
-import asyncpg
 import pytest
 import pytest_asyncio
-from alembic import command
-from alembic.config import Config as AlembicConfig
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
-    create_async_engine,
 )
-from sqlalchemy.pool import NullPool
 
-from app.core.config import BACKEND_DIR, settings
+from app.core.config import settings
 from app.core.database import get_db_session
 from app.core.security import hash_password
 from app.main import create_app
@@ -48,11 +42,11 @@ from app.schemas.enums import UserRole
 from app.schemas.submissions import SSEEventFrame
 from app.services import review_service
 from app.services.review_service import get_db_session_factory, get_review_pipeline
+from db_helpers import create_clean_test_engine
 from review_engine.llm_client import AsyncLLMClient
 from review_engine.pipeline import ReviewPipeline
 from review_engine.schemas import StageEventType
 
-TEST_DB_NAME = "educode_test_db"
 pytestmark = pytest.mark.asyncio
 
 VALID_SSE_EVENT_TYPES: frozenset[StageEventType] = frozenset(
@@ -66,69 +60,6 @@ VALID_SSE_EVENT_TYPES: frozenset[StageEventType] = frozenset(
         "error",
     }
 )
-
-
-def _build_test_db_url(base_url: str, db_name: str = TEST_DB_NAME) -> str:
-    parsed = urlsplit(base_url)
-    return urlunsplit((parsed.scheme, parsed.netloc, f"/{db_name}", parsed.query, parsed.fragment))
-
-
-TEST_DATABASE_URL = _build_test_db_url(settings.DATABASE_URL, TEST_DB_NAME)
-_MIGRATION_READY = False
-
-
-async def _ensure_test_database_exists() -> None:
-    """确保独立测试库 educode_test_db 存在（绝不触碰开发库 educode_db 业务数据）。"""
-    assert TEST_DB_NAME != settings.POSTGRES_DB, "严禁将测试库指向开发库 educode_db"
-    parsed = urlsplit(settings.DATABASE_URL)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or settings.POSTGRES_PORT
-    user = parsed.username or settings.POSTGRES_USER
-    password = parsed.password or settings.POSTGRES_PASSWORD
-
-    admin_conn: asyncpg.Connection | None = None
-    for admin_db in ("postgres", settings.POSTGRES_DB):
-        try:
-            admin_conn = await asyncpg.connect(
-                host=host,
-                port=port,
-                user=user,
-                password=password,
-                database=admin_db,
-            )
-            break
-        except Exception:
-            continue
-
-    if admin_conn is None:
-        raise RuntimeError("无法连接 PostgreSQL 16 实例以初始化独立测试库 educode_test_db")
-
-    try:
-        exists = await admin_conn.fetchval(
-            "SELECT 1 FROM pg_database WHERE datname = $1",
-            TEST_DB_NAME,
-        )
-        if not exists:
-            await admin_conn.execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
-    finally:
-        await admin_conn.close()
-
-
-def _run_alembic_reset_and_upgrade(db_url: str) -> None:
-    cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
-    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", db_url)
-    cfg.attributes["configure_logger"] = False
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
-
-
-async def _prepare_migrated_test_db() -> None:
-    global _MIGRATION_READY
-    if not _MIGRATION_READY:
-        await _ensure_test_database_exists()
-        await asyncio.to_thread(_run_alembic_reset_and_upgrade, TEST_DATABASE_URL)
-        _MIGRATION_READY = True
 
 
 class ScriptableStubLLMClient(AsyncLLMClient):
@@ -526,16 +457,8 @@ PYTHON_HIDDEN_BUGGY_CODE = (
 
 @pytest_asyncio.fixture
 async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
-    """每个测试独立连接 educode_test_db 并清空 5 张物理表。"""
-    await _prepare_migrated_test_db()
-    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool, future=True)
-    async with engine.begin() as conn:
-        await conn.execute(
-            text(
-                "TRUNCATE TABLE teacher_reviews, review_reports, submissions, "
-                "assignments, users RESTART IDENTITY CASCADE"
-            )
-        )
+    """每个测试独立连接 educode_test_db 并清空 12 张物理表。"""
+    engine = await create_clean_test_engine()
     try:
         yield engine
     finally:

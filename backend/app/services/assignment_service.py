@@ -7,12 +7,10 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import case, distinct, func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.models.assignment import Assignment
-from app.models.assignment_set import AssignmentSet, AssignmentSetItem, SetSubmission
 from app.models.submission import Submission
 from app.models.user import User
 from app.schemas.assignments import (
@@ -21,136 +19,36 @@ from app.schemas.assignments import (
     AssignmentUpdateRequest,
     PublicTestCaseDTO,
     StudentAssignmentDetailResponse,
-    StudentAssignmentSetContextDTO,
-    StudentSetSiblingNavDTO,
     TeacherAssignmentDetailResponse,
 )
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
     AssignmentScope,
-    SetSubmissionStatus,
     StudentAssignmentViewStatus,
     SubmissionStatus,
     UserRole,
 )
 from app.services._common import (
-    ensure_utc as _ensure_utc,
-)
-from app.services._common import (
+    dump_entry_signature,
     get_assignment_for_user_access,
     get_teacher_owned_assignment,
     is_public_training_assignment,
 )
+from app.services._common import (
+    ensure_utc as _ensure_utc,
+)
+from app.services.analytics_helpers import (
+    fetch_assignment_aggregates as _fetch_assignment_aggregates,
+)
+from app.services.analytics_helpers import (
+    fetch_student_latest_progress as _fetch_student_latest_progress,
+)
+from app.services.analytics_helpers import (
+    project_public_training_view,
+)
+from app.services.sets.domain import build_student_assignment_set_context
 from review_engine.redaction import normalize_newlines
-
-
-def _dump_entry_signature(sig: Any, language: AssignmentLanguage) -> dict[str, Any]:
-    if language != AssignmentLanguage.PYTHON or not sig:
-        return {}
-    if hasattr(sig, "model_dump"):
-        return sig.model_dump(mode="json")
-    if isinstance(sig, dict):
-        return dict(sig)
-    return {}
-
-
-async def _fetch_assignment_aggregates(
-    db: AsyncSession,
-    assignment_ids: list[UUID],
-) -> dict[UUID, tuple[int, int, int]]:
-    """批量聚合每道作业的 (passed_count, participant_count, pending_teacher_count)。"""
-    if not assignment_ids:
-        return {}
-
-    stmt = (
-        select(
-            Submission.assignment_id,
-            func.count(
-                distinct(
-                    case(
-                        (
-                            Submission.status == SubmissionStatus.CORRECT.value,
-                            Submission.student_id,
-                        ),
-                        else_=None,
-                    )
-                )
-            ).label("passed_count"),
-            func.count(distinct(Submission.student_id)).label("participant_count"),
-            func.count(
-                case(
-                    (Submission.status == SubmissionStatus.PENDING_TEACHER.value, 1),
-                    else_=None,
-                )
-            ).label("pending_teacher_count"),
-        )
-        .where(Submission.assignment_id.in_(assignment_ids))
-        .group_by(Submission.assignment_id)
-    )
-    rows = (await db.execute(stmt)).all()
-    return {
-        row.assignment_id: (
-            int(row.passed_count or 0),
-            int(row.participant_count or 0),
-            int(row.pending_teacher_count or 0),
-        )
-        for row in rows
-    }
-
-
-async def _fetch_student_latest_progress(
-    db: AsyncSession,
-    student_id: UUID,
-    assignment_ids: list[UUID],
-) -> dict[UUID, tuple[StudentAssignmentViewStatus, float | None, float | None, bool]]:
-    """批量提取当前学生在指定作业上的最新状态、AI分、终审分及通过锁定标记。"""
-    if not assignment_ids:
-        return {}
-
-    stmt = (
-        select(Submission)
-        .options(
-            selectinload(Submission.review_report),
-            selectinload(Submission.teacher_review),
-        )
-        .where(
-            Submission.student_id == student_id,
-            Submission.assignment_id.in_(assignment_ids),
-        )
-        .order_by(Submission.assignment_id, Submission.version_no.desc())
-    )
-    subs = (await db.execute(stmt)).scalars().all()
-
-    grouped: dict[UUID, list[Submission]] = {}
-    for sub in subs:
-        grouped.setdefault(sub.assignment_id, []).append(sub)
-
-    progress: dict[UUID, tuple[StudentAssignmentViewStatus, float | None, float | None, bool]] = {}
-    for asg_id, stu_subs in grouped.items():
-        latest = stu_subs[0]
-        view_status = StudentAssignmentViewStatus(latest.status)
-        latest_ai_score = (
-            float(latest.review_report.ai_score) if latest.review_report is not None else None
-        )
-        is_locked_correct = any(s.status == SubmissionStatus.CORRECT.value for s in stu_subs)
-
-        final_score: float | None = None
-        if latest.teacher_review is not None and latest.teacher_review.final_score is not None:
-            final_score = float(latest.teacher_review.final_score)
-        else:
-            for s in stu_subs:
-                if (
-                    s.status == SubmissionStatus.CORRECT.value
-                    and s.teacher_review is not None
-                    and s.teacher_review.final_score is not None
-                ):
-                    final_score = float(s.teacher_review.final_score)
-                    break
-
-        progress[asg_id] = (view_status, latest_ai_score, final_score, is_locked_correct)
-
-    return progress
 
 
 async def list_assignments_for_user(
@@ -188,12 +86,13 @@ async def list_assignments_for_user(
         )
         if is_pub_train:
             pending_cnt = 0
-            my_ai_score = None
-            my_final_score = None
-            if is_locked:
-                my_status = StudentAssignmentViewStatus.CORRECT
-            elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
-                my_status = StudentAssignmentViewStatus.AI_REJECTED
+        my_status, my_ai_score, my_final_score = project_public_training_view(
+            my_status,
+            my_ai_score,
+            my_final_score,
+            is_locked,
+            is_public_training=is_pub_train,
+        )
         items.append(
             AssignmentListItemResponse(
                 id=asg.id,
@@ -267,7 +166,7 @@ async def get_assignment_detail_for_user(
     agg_map = await _fetch_assignment_aggregates(db, [asg.id])
     passed_cnt, participant_cnt, pending_cnt = agg_map.get(asg.id, (0, 0, 0))
 
-    if current_user.role == UserRole.TEACHER.value:
+    if current_user.role in (UserRole.TEACHER.value, UserRole.ADMIN.value):
         return _build_teacher_assignment_detail(
             asg,
             passed_count=passed_cnt,
@@ -303,119 +202,9 @@ async def get_assignment_detail_for_user(
     )
 
     # 若本题为套题快照项，装配套题上下文（权重、锁定状态、历次最高 AI 达标分、同套切题导航）
-    set_context: StudentAssignmentSetContextDTO | None = None
-    effective_deadline = asg.deadline
-    if asg.scope == AssignmentScope.SET_ITEM.value:
-        item_row = (
-            await db.execute(
-                select(AssignmentSetItem)
-                .options(
-                    selectinload(AssignmentSetItem.assignment_set)
-                    .selectinload(AssignmentSet.items)
-                    .selectinload(AssignmentSetItem.assignment)
-                )
-                .where(AssignmentSetItem.assignment_id == asg.id)
-            )
-        ).scalar_one_or_none()
-        if item_row is not None and item_row.assignment_set is not None:
-            aset = item_row.assignment_set
-            effective_deadline = aset.deadline
-            ss = (
-                await db.execute(
-                    select(SetSubmission).where(
-                        SetSubmission.set_id == aset.id,
-                        SetSubmission.student_id == current_user.id,
-                    )
-                )
-            ).scalar_one_or_none()
-            set_st = (
-                SetSubmissionStatus(ss.status)
-                if ss is not None
-                else SetSubmissionStatus.IN_PROGRESS
-            )
-            is_set_locked = set_st in (
-                SetSubmissionStatus.PENDING_TEACHER,
-                SetSubmissionStatus.CORRECT,
-            )
-            snap_by_asg: dict[str, dict[str, Any]] = {}
-            if ss is not None and isinstance(ss.item_snapshots, list):
-                for entry in ss.item_snapshots:
-                    if isinstance(entry, dict) and entry.get("assignment_id"):
-                        snap_by_asg[str(entry["assignment_id"])] = entry
-
-            sib_ids = [it.assignment_id for it in aset.items]
-            sib_subs = list(
-                (
-                    await db.execute(
-                        select(Submission)
-                        .options(selectinload(Submission.review_report))
-                        .where(
-                            Submission.student_id == current_user.id,
-                            Submission.assignment_id.in_(sib_ids),
-                            Submission.status.in_(
-                                [SubmissionStatus.AI_PASSED.value, SubmissionStatus.CORRECT.value]
-                            ),
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            best_score_by_asg: dict[UUID, float] = {}
-            for s in sib_subs:
-                if s.review_report is None:
-                    continue
-                sc = float(s.review_report.ai_score)
-                prev_best = best_score_by_asg.get(s.assignment_id)
-                if prev_best is None or sc > prev_best:
-                    best_score_by_asg[s.assignment_id] = sc
-
-            siblings_nav: list[StudentSetSiblingNavDTO] = []
-            for sib in sorted(aset.items, key=lambda x: x.sort_order):
-                snap = snap_by_asg.get(str(sib.assignment_id))
-                sib_passed = is_set_locked or (sib.assignment_id in best_score_by_asg)
-                sib_rev = (
-                    set_st == SetSubmissionStatus.RETURNED
-                    and not sib_passed
-                    and bool(snap.get("needs_revision", False))
-                    if snap
-                    else False
-                )
-                siblings_nav.append(
-                    StudentSetSiblingNavDTO(
-                        assignment_id=sib.assignment_id,
-                        title=sib.assignment.title,
-                        weight_percent=float(sib.weight_percent),
-                        is_ai_passed=sib_passed,
-                        needs_revision=sib_rev,
-                    )
-                )
-
-            cur_snap = snap_by_asg.get(str(asg.id))
-            cur_passed = is_set_locked or (asg.id in best_score_by_asg)
-            cur_best_score = (
-                float(cur_snap["ai_score"])
-                if (is_set_locked and cur_snap and cur_snap.get("ai_score") is not None)
-                else best_score_by_asg.get(asg.id)
-            )
-            cur_rev = (
-                set_st == SetSubmissionStatus.RETURNED
-                and not cur_passed
-                and bool(cur_snap.get("needs_revision", False))
-                if cur_snap
-                else False
-            )
-            set_context = StudentAssignmentSetContextDTO(
-                set_id=aset.id,
-                set_title=aset.title,
-                weight_percent=float(item_row.weight_percent),
-                set_status=set_st,
-                is_set_locked=is_set_locked,
-                is_ai_passed=cur_passed,
-                needs_revision=cur_rev,
-                best_ai_passed_score=cur_best_score,
-                siblings=siblings_nav,
-            )
+    set_context, effective_deadline = await build_student_assignment_set_context(
+        db, asg, current_user
+    )
 
     is_deadline_passed = (effective_deadline is not None) and (
         datetime.now(UTC) >= _ensure_utc(effective_deadline)
@@ -425,13 +214,13 @@ async def get_assignment_detail_for_user(
     can_view_ref = has_ref and (is_deadline_passed or is_locked_correct)
 
     is_pub_train = is_public_training_assignment(asg)
-    if is_pub_train:
-        my_ai_score = None
-        my_final_score = None
-        if is_locked_correct:
-            my_status = StudentAssignmentViewStatus.CORRECT
-        elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
-            my_status = StudentAssignmentViewStatus.AI_REJECTED
+    my_status, my_ai_score, my_final_score = project_public_training_view(
+        my_status,
+        my_ai_score,
+        my_final_score,
+        is_locked_correct,
+        is_public_training=is_pub_train,
+    )
 
     return StudentAssignmentDetailResponse(
         id=asg.id,
@@ -470,15 +259,15 @@ def _extract_assignment_fields(
 ) -> dict[str, Any]:
     return {
         "title": req.title.strip(),
-        "description_md": req.description_md,
+        "description_md": normalize_newlines(req.description_md),
         "language": req.language.value,
-        "starter_code": req.starter_code,
+        "starter_code": normalize_newlines(req.starter_code),
         "reference_solution": (
             normalize_newlines(req.reference_solution)
             if req.reference_solution and req.reference_solution.strip()
             else None
         ),
-        "entry_signature": _dump_entry_signature(req.entry_signature, req.language),
+        "entry_signature": dump_entry_signature(req.entry_signature, req.language),
         "rubric_config": [r.model_dump(mode="json") for r in req.rubric_config],
         "test_cases_config": [c.model_dump(mode="json") for c in req.test_cases_config],
         "ai_pass_threshold": req.ai_pass_threshold,

@@ -16,12 +16,16 @@ from app.core.config import settings
 
 
 class Base(DeclarativeBase):
-    """5 张核心业务物理表统一声明式基类。"""
+    """12 张业务物理表统一声明式基类。"""
 
 
 engine: AsyncEngine = create_async_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,
+    pool_size=settings.DB_POOL_SIZE,
+    max_overflow=settings.DB_MAX_OVERFLOW,
+    pool_recycle=settings.DB_POOL_RECYCLE_SEC,
+    pool_timeout=settings.DB_POOL_TIMEOUT_SEC,
 )
 
 # 强制开启 expire_on_commit=False，防止两段短事务或提交后属性访问触发 MissingGreenlet

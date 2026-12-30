@@ -15,13 +15,9 @@ import json
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
-import asyncpg
 import pytest
-from alembic import command
-from alembic.config import Config as AlembicConfig
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -29,98 +25,21 @@ from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
-    create_async_engine,
 )
-from sqlalchemy.pool import NullPool
 
-from app.core.config import BACKEND_DIR, settings
 from app.core.database import AsyncSessionLocal, get_db_session, get_db_session_factory
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models import Assignment, ReviewReport, Submission, TeacherReview, User
 from app.schemas.enums import SubmissionStatus, TeacherDecision, UserRole
 from app.scripts.seed_db import seed_database
-
-TEST_DB_NAME = "educode_test_db"
-
-
-def _build_test_db_url(base_url: str, db_name: str = TEST_DB_NAME) -> str:
-    parsed = urlsplit(base_url)
-    return urlunsplit((parsed.scheme, parsed.netloc, f"/{db_name}", parsed.query, parsed.fragment))
-
-
-TEST_DATABASE_URL = _build_test_db_url(settings.DATABASE_URL, TEST_DB_NAME)
-
-
-async def _ensure_test_database_exists() -> None:
-    """连接宿主机 PostgreSQL 16，若独立测试库 educode_test_db 不存在则自动创建。"""
-    parsed = urlsplit(settings.DATABASE_URL)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or settings.POSTGRES_PORT
-    user = parsed.username or settings.POSTGRES_USER
-    password = parsed.password or settings.POSTGRES_PASSWORD
-
-    admin_conn: asyncpg.Connection | None = None
-    for admin_db in ("postgres", settings.POSTGRES_DB):
-        try:
-            admin_conn = await asyncpg.connect(
-                host=host,
-                port=port,
-                user=user,
-                password=password,
-                database=admin_db,
-            )
-            break
-        except Exception:
-            continue
-
-    if admin_conn is None:
-        raise RuntimeError("无法连接 PostgreSQL 16 实例以初始化 educode_test_db")
-
-    try:
-        exists = await admin_conn.fetchval(
-            "SELECT 1 FROM pg_database WHERE datname = $1",
-            TEST_DB_NAME,
-        )
-        if not exists:
-            await admin_conn.execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
-    finally:
-        await admin_conn.close()
-
-
-def _run_alembic_reset_and_upgrade(db_url: str) -> None:
-    """在独立工作线程中对 educode_test_db 执行 Alembic downgrade base -> upgrade head。"""
-    cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
-    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", db_url)
-    cfg.attributes["configure_logger"] = False
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
-
-
-_MIGRATION_INITIALIZED = False
-
-
-async def _prepare_migrated_test_db() -> None:
-    global _MIGRATION_INITIALIZED
-    if not _MIGRATION_INITIALIZED:
-        await _ensure_test_database_exists()
-        await asyncio.to_thread(_run_alembic_reset_and_upgrade, TEST_DATABASE_URL)
-        _MIGRATION_INITIALIZED = True
+from db_helpers import create_clean_test_engine
 
 
 @pytest.fixture
 async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
     """每个测试函数独立的 NullPool AsyncEngine，彻底避免跨事件循环连接复用冲突。"""
-    await _prepare_migrated_test_db()
-    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool, future=True)
-    async with engine.begin() as conn:
-        await conn.execute(
-            text(
-                "TRUNCATE TABLE teacher_reviews, review_reports, submissions, "
-                "assignments, users RESTART IDENTITY CASCADE"
-            )
-        )
+    engine = await create_clean_test_engine()
     try:
         yield engine
     finally:

@@ -7,14 +7,17 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.assignments import MAX_TEST_CASE_COUNT
+from app.schemas._validators import (
+    MAX_CUSTOM_RUN_PAYLOAD_BYTES,
+    MAX_TEST_CASE_COUNT,
+    validate_json_payload_size,
+)
 from app.schemas.enums import (
     AssignmentLanguage,
     StudentAssignmentViewStatus,
@@ -182,9 +185,6 @@ class TeacherReviewDecisionResponse(BaseModel):
     reviewed_at: datetime
 
 
-MAX_CUSTOM_RUN_PAYLOAD_BYTES = 262_144  # 256 KB 自定义运行载荷上限
-
-
 class TeacherCustomRunRequest(BaseModel):
     """POST /api/v1/teacher/reviews/{submission_id}/run 教师自定义样例运行学生代码请求体。"""
 
@@ -193,22 +193,14 @@ class TeacherCustomRunRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_custom_run_size(self) -> TeacherCustomRunRequest:
-        payload_obj: dict[str, Any] = {
-            "custom_input": self.custom_input,
-            "expected_output": self.expected_output,
-        }
-
-        try:
-            serialized = json.dumps(payload_obj, ensure_ascii=False)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"自定义测试数据无法序列化为合法 JSON: {exc}") from exc
-
-        byte_len = len(serialized.encode("utf-8"))
-        if byte_len > MAX_CUSTOM_RUN_PAYLOAD_BYTES:
-            raise ValueError(
-                f"自定义测试样例体积 ({byte_len} 字节) 超过上限 "
-                f"{MAX_CUSTOM_RUN_PAYLOAD_BYTES} 字节 (256 KB)"
-            )
+        validate_json_payload_size(
+            {
+                "custom_input": self.custom_input,
+                "expected_output": self.expected_output,
+            },
+            max_bytes=MAX_CUSTOM_RUN_PAYLOAD_BYTES,
+            label="自定义测试样例",
+        )
         return self
 
 

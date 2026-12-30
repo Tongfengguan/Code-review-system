@@ -18,8 +18,12 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import (
+    get_current_teacher,
+    get_short_lived_teacher,
+    parse_optional_enum_filter,
+)
 from app.core.database import get_db_session
-from app.core.security import get_current_teacher, get_short_lived_teacher
 from app.models.user import User
 from app.schemas.assignments import (
     AssignmentCreateRequest,
@@ -141,17 +145,11 @@ async def get_assignment_stats(
     keyword: Annotated[str | None, Query(max_length=64)] = None,
 ) -> TeacherAssignmentStatsResponse:
     """接口 8：教师查询本人作业的单题学情统计（支持按教学班级筛选）、状态分布与失败用例 Top 3。"""
-    parsed_status: StudentAssignmentViewStatus | None = None
-    if status_param is not None:
-        clean = status_param.strip()
-        if clean and clean != "all":
-            try:
-                parsed_status = StudentAssignmentViewStatus(clean)
-            except ValueError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=f"非法的学生学情状态筛选值: {clean}",
-                ) from exc
+    parsed_status = parse_optional_enum_filter(
+        status_param,
+        StudentAssignmentViewStatus,
+        label="学生学情状态",
+    )
 
     return await get_teacher_assignment_stats(
         db=db,

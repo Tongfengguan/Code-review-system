@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas._validators import MAX_TEST_CASE_COUNT, validate_assignment_rules
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
@@ -26,8 +27,8 @@ from review_engine.schemas import (
     SandboxTestCaseSpec,
 )
 
-# 单题允许配置的测试用例总数硬上限（出题、私有题库、ZIP 导题与参考答案验题统一对齐）
-MAX_TEST_CASE_COUNT = 50
+# 兼容旧私有引用别名
+_validate_assignment_rules = validate_assignment_rules
 
 
 class PublicTestCaseDTO(BaseModel):
@@ -162,55 +163,6 @@ class TeacherAssignmentDetailResponse(BaseModel):
     updated_at: datetime
 
 
-def _validate_assignment_rules(
-    language: AssignmentLanguage,
-    entry_signature: EntrySignatureSpec | dict[str, Any] | None,
-    rubric_config: list[RubricDimensionSpec],
-    test_cases_config: list[SandboxTestCaseSpec],
-    ai_pass_threshold: float,
-    max_score: float,
-) -> EntrySignatureSpec | dict[str, Any]:
-    """发题与更新作业的公共业务约束校验。"""
-    normalized_sig: EntrySignatureSpec | dict[str, Any]
-    if language == AssignmentLanguage.PYTHON:
-        if not entry_signature:
-            raise ValueError("Python 函数模式作业必须提供 entry_signature 入口函数签名约束")
-        if isinstance(entry_signature, dict):
-            normalized_sig = EntrySignatureSpec.model_validate(entry_signature)
-        else:
-            normalized_sig = entry_signature
-    else:
-        # C / C++ 采用 main() 标准输入输出模式，固定归一化为空字典 {}
-        normalized_sig = {}
-
-    if not rubric_config:
-        raise ValueError("rubric_config 评分细则不能为空")
-    rubric_sum = sum(item.max_score for item in rubric_config)
-    if abs(rubric_sum - max_score) > 0.01:
-        msg = f"Rubric 维度满分总和 ({rubric_sum:.2f}) 必须等于作业满分 ({max_score:.2f})"
-        raise ValueError(msg)
-
-    if ai_pass_threshold > max_score:
-        raise ValueError("ai_pass_threshold 初审门槛分不得超过 max_score")
-
-    if not test_cases_config:
-        raise ValueError("test_cases_config 测试用例配置不能为空")
-    if len(test_cases_config) > MAX_TEST_CASE_COUNT:
-        raise ValueError(f"test_cases_config 测试用例总数不得超过 {MAX_TEST_CASE_COUNT} 组")
-    rubric_ids = [r.item_id for r in rubric_config]
-    if len(set(rubric_ids)) != len(rubric_ids):
-        raise ValueError("rubric_config 中存在重复的 item_id")
-    if len(rubric_config) > 20:
-        raise ValueError("rubric_config 评分维度总数不得超过 20 项")
-    case_ids = [c.case_id for c in test_cases_config]
-    if len(set(case_ids)) != len(case_ids):
-        raise ValueError("test_cases_config 中存在重复的 case_id")
-    if not any(c.is_public for c in test_cases_config):
-        raise ValueError("至少需要配置 1 条公开测试用例 (is_public=True) 供学生试运行")
-
-    return normalized_sig
-
-
 class AssignmentCreateRequest(BaseModel):
     """POST /api/v1/teacher/assignments 教师新建作业请求体。"""
 
@@ -232,7 +184,7 @@ class AssignmentCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_create_payload(self) -> AssignmentCreateRequest:
-        self.entry_signature = _validate_assignment_rules(
+        self.entry_signature = validate_assignment_rules(
             language=self.language,
             entry_signature=self.entry_signature,
             rubric_config=self.rubric_config,

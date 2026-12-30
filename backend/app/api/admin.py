@@ -8,8 +8,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.deps import get_current_admin, get_short_lived_admin
 from app.core.database import get_db_session, get_db_session_factory
-from app.core.security import get_current_admin, get_short_lived_admin
 from app.models.user import User
 from app.schemas.admin import (
     AdminDashboardResponse,

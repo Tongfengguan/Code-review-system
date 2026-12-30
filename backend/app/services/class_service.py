@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import secrets
 import string
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.security import hash_password
-from app.models.assignment_set import AssignmentSet, AssignmentSetClass
+from app.models.assignment_set import (
+    AssignmentSetClass,
+    AssignmentSetItem,
+    SetSubmission,
+)
 from app.models.course_class import ClassStudent, CourseClass
 from app.models.user import User
 from app.schemas.auth import StudentImportInvalidItem
@@ -35,36 +38,20 @@ from app.schemas.classes import (
     ClassUpdateRequest,
 )
 from app.schemas.enums import SetSubmissionStatus, UserRole
+from app.services._common import get_teacher_owned_class
+from app.services.student_import import (
+    bulk_insert_student_accounts,
+    describe_non_student_role,
+    lookup_users_by_student_keys,
+    validate_student_import_batch,
+)
 
-_STUDENT_NO_RE = re.compile(r"^(?=.*\d)[A-Za-z0-9_-]{6,32}$")
 _CLASS_CODE_ALPHABET = string.ascii_uppercase + string.digits
 
 
 def _generate_class_code() -> str:
     suffix = "".join(secrets.choice(_CLASS_CODE_ALPHABET) for _ in range(6))
     return f"CLS-{suffix}"
-
-
-def _hash_passwords(student_nos: list[str]) -> dict[str, str]:
-    return {sno: hash_password(sno) for sno in student_nos}
-
-
-async def get_teacher_owned_class(
-    db: AsyncSession,
-    class_id: UUID,
-    teacher: User,
-) -> CourseClass:
-    cls = (
-        await db.execute(select(CourseClass).where(CourseClass.id == class_id))
-    ).scalar_one_or_none()
-    if cls is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标班级不存在")
-    if cls.teacher_id != teacher.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：无权管理其他教师创建的班级",
-        )
-    return cls
 
 
 async def list_teacher_classes(
@@ -279,7 +266,6 @@ async def get_teacher_class_detail(
         )
     )
     student_ids = [m.student_id for m in memberships]
-    student_id_set = set(student_ids)
 
     student_dtos = [
         ClassStudentItemDTO(
@@ -292,46 +278,94 @@ async def get_teacher_class_detail(
         for m in memberships
     ]
 
-    # 查询分配到该班级的全部套题及其本班完成进度
+    # 查询分配到该班级的全部套题，并通过 SQL 聚合本班完成进度（避免跨班加载全部 SetSubmission）
     link_stmt = (
         select(AssignmentSetClass)
-        .options(
-            selectinload(AssignmentSetClass.assignment_set).selectinload(AssignmentSet.items),
-            selectinload(AssignmentSetClass.assignment_set).selectinload(
-                AssignmentSet.set_submissions
-            ),
-        )
+        .options(selectinload(AssignmentSetClass.assignment_set))
         .where(AssignmentSetClass.class_id == cls.id)
         .order_by(AssignmentSetClass.assigned_at.desc())
     )
     links = list((await db.execute(link_stmt)).scalars().all())
+    set_ids = [lk.set_id for lk in links]
+
+    item_cnt_map: dict[UUID, int] = {}
+    sub_agg_map: dict[UUID, tuple[int, int, int]] = {}
+    if set_ids:
+        item_cnt_rows = (
+            await db.execute(
+                select(AssignmentSetItem.set_id, func.count(AssignmentSetItem.id))
+                .where(AssignmentSetItem.set_id.in_(set_ids))
+                .group_by(AssignmentSetItem.set_id)
+            )
+        ).all()
+        item_cnt_map = {row[0]: int(row[1] or 0) for row in item_cnt_rows}
+
+        if student_ids:
+            sub_agg_rows = (
+                await db.execute(
+                    select(
+                        SetSubmission.set_id,
+                        func.count(
+                            case(
+                                (
+                                    or_(
+                                        SetSubmission.status.in_(
+                                            (
+                                                SetSubmissionStatus.PENDING_TEACHER.value,
+                                                SetSubmissionStatus.CORRECT.value,
+                                                SetSubmissionStatus.RETURNED.value,
+                                            )
+                                        ),
+                                        SetSubmission.attempt_count > 0,
+                                    ),
+                                    1,
+                                ),
+                                else_=None,
+                            )
+                        ),
+                        func.count(
+                            case(
+                                (
+                                    SetSubmission.status
+                                    == SetSubmissionStatus.PENDING_TEACHER.value,
+                                    1,
+                                ),
+                                else_=None,
+                            )
+                        ),
+                        func.count(
+                            case(
+                                (
+                                    SetSubmission.status == SetSubmissionStatus.CORRECT.value,
+                                    1,
+                                ),
+                                else_=None,
+                            )
+                        ),
+                    )
+                    .where(
+                        SetSubmission.set_id.in_(set_ids),
+                        SetSubmission.student_id.in_(student_ids),
+                    )
+                    .group_by(SetSubmission.set_id)
+                )
+            ).all()
+            sub_agg_map = {
+                row[0]: (int(row[1] or 0), int(row[2] or 0), int(row[3] or 0))
+                for row in sub_agg_rows
+            }
 
     assigned_sets: list[ClassAssignedSetSummaryDTO] = []
     for lk in links:
         aset = lk.assignment_set
-        cls_subs = [s for s in aset.set_submissions if s.student_id in student_id_set]
-        submitted_cnt = sum(
-            1
-            for s in cls_subs
-            if s.status
-            in (
-                SetSubmissionStatus.PENDING_TEACHER.value,
-                SetSubmissionStatus.CORRECT.value,
-                SetSubmissionStatus.RETURNED.value,
-            )
-            or s.attempt_count > 0
-        )
-        pending_cnt = sum(
-            1 for s in cls_subs if s.status == SetSubmissionStatus.PENDING_TEACHER.value
-        )
-        correct_cnt = sum(1 for s in cls_subs if s.status == SetSubmissionStatus.CORRECT.value)
+        submitted_cnt, pending_cnt, correct_cnt = sub_agg_map.get(aset.id, (0, 0, 0))
         assigned_sets.append(
             ClassAssignedSetSummaryDTO(
                 set_id=aset.id,
                 title=aset.title,
                 deadline=aset.deadline,
                 is_published=aset.is_published,
-                item_count=len(aset.items),
+                item_count=item_cnt_map.get(aset.id, 0),
                 total_students=len(student_ids),
                 submitted_count=submitted_cnt,
                 pending_teacher_count=pending_cnt,
@@ -364,49 +398,17 @@ async def batch_add_students_to_class(
     """批量导入/添加学生到班级：不存在的学号自动建号（密码=学号）并入班，已存在学生直接入班。"""
     cls = await get_teacher_owned_class(db, class_id, teacher)
 
-    valid_candidates: list[tuple[str, str]] = []
-    seen_in_batch: set[str] = set()
-    invalid_items: list[StudentImportInvalidItem] = []
-
-    for item in req.students:
-        stu_no = item.student_no.strip()
-        if not stu_no or not _STUDENT_NO_RE.match(stu_no):
-            invalid_items.append(
-                StudentImportInvalidItem(
-                    student_no=stu_no or "(空)",
-                    reason="学号需为 6~32 位字母、数字、下划线或连字符，且至少包含 1 位数字",
-                )
-            )
-            continue
-        if stu_no in seen_in_batch:
-            continue
-        seen_in_batch.add(stu_no)
-        disp = (item.display_name or "").strip() or stu_no
-        valid_candidates.append((stu_no, disp[:64]))
-
+    valid_candidates, _, invalid_items = validate_student_import_batch(
+        req.students,
+        record_batch_dups_as_skipped=False,
+    )
     if not valid_candidates:
         return ClassStudentBatchAddResponse(
             invalid_count=len(invalid_items),
             invalid_items=invalid_items,
         )
 
-    candidate_nos = [c[0] for c in valid_candidates]
-    existing_users = list(
-        (
-            await db.execute(
-                select(User).where(
-                    or_(User.username.in_(candidate_nos), User.student_no.in_(candidate_nos))
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    user_by_key: dict[str, User] = {}
-    for u in existing_users:
-        user_by_key[u.username] = u
-        if u.student_no:
-            user_by_key[u.student_no] = u
+    user_by_key = await lookup_users_by_student_keys(db, [c[0] for c in valid_candidates])
 
     to_create: list[tuple[str, str]] = []
     matched_students: list[tuple[str, User]] = []
@@ -418,7 +420,7 @@ async def batch_add_students_to_class(
             invalid_items.append(
                 StudentImportInvalidItem(
                     student_no=stu_no,
-                    reason="该账号为教师账号，无法加入学生班级",
+                    reason=f"该账号为{describe_non_student_role(found.role)}，无法加入学生班级",
                 )
             )
         else:
@@ -428,30 +430,7 @@ async def batch_add_students_to_class(
     created_nos: list[str] = []
     target_students: list[tuple[str, UUID]] = [(sno, u.id) for sno, u in matched_students]
     if to_create:
-        pw_map = await asyncio.to_thread(_hash_passwords, [c[0] for c in to_create])
-        user_rows = [
-            {
-                "id": uuid4(),
-                "username": stu_no,
-                "display_name": disp,
-                "student_no": stu_no,
-                "phone": None,
-                "password_hash": pw_map[stu_no],
-                "role": UserRole.STUDENT.value,
-                "created_at": now,
-                "updated_at": now,
-            }
-            for stu_no, disp in to_create
-        ]
-        inserted_rows = (
-            await db.execute(
-                pg_insert(User)
-                .values(user_rows)
-                .on_conflict_do_nothing()
-                .returning(User.id, User.username)
-            )
-        ).all()
-        inserted_by_username: dict[str, UUID] = {row.username: row.id for row in inserted_rows}
+        inserted_by_username = await bulk_insert_student_accounts(db, to_create, now=now)
         missing_nos: list[str] = []
         for stu_no, _ in to_create:
             if stu_no in inserted_by_username:
@@ -462,22 +441,7 @@ async def batch_add_students_to_class(
 
         if missing_nos:
             # 并发请求抢先建号时，回查已存在账号并纳入班级成员校验
-            concurrent_users = (
-                (
-                    await db.execute(
-                        select(User).where(
-                            or_(User.username.in_(missing_nos), User.student_no.in_(missing_nos))
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            concurrent_map: dict[str, User] = {}
-            for cu in concurrent_users:
-                concurrent_map[cu.username] = cu
-                if cu.student_no:
-                    concurrent_map[cu.student_no] = cu
+            concurrent_map = await lookup_users_by_student_keys(db, missing_nos)
             for stu_no in missing_nos:
                 cu = concurrent_map.get(stu_no)
                 if cu is None:
@@ -486,7 +450,7 @@ async def batch_add_students_to_class(
                     invalid_items.append(
                         StudentImportInvalidItem(
                             student_no=stu_no,
-                            reason="该账号为教师账号，无法加入学生班级",
+                            reason=f"该账号为{describe_non_student_role(cu.role)}，无法加入学生班级",
                         )
                     )
                 else:

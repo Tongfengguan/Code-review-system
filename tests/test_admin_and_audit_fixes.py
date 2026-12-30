@@ -2,32 +2,24 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
-import asyncpg
 import pytest
-from alembic import command
-from alembic.config import Config as AlembicConfig
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
-    create_async_engine,
 )
-from sqlalchemy.pool import NullPool
 
-from app.core.config import BACKEND_DIR, settings
 from app.core.database import get_db_session, get_db_session_factory
 from app.core.security import create_access_token, hash_password
 from app.main import create_app
 from app.models import Assignment, Submission, User
 from app.schemas.enums import AssignmentScope, SubmissionStatus, UserRole
 from app.scripts.seed_db import seed_database
+from db_helpers import create_clean_test_engine
 from review_engine.guardrails import ASTLeakageScanner, scan_fields_for_leaks
 from review_engine.pipeline import _escape_prompt_boundary_tags
 from review_engine.redaction import scrub_hidden_text
@@ -39,59 +31,10 @@ from review_engine.schemas import (
 )
 from review_engine.truncator import format_numbered_source, truncate_head_tail
 
-TEST_DB_NAME = "educode_test_db"
-
-
-def _build_test_db_url(base_url: str, db_name: str = TEST_DB_NAME) -> str:
-    parsed = urlsplit(base_url)
-    return urlunsplit((parsed.scheme, parsed.netloc, f"/{db_name}", parsed.query, parsed.fragment))
-
-
-TEST_DATABASE_URL = _build_test_db_url(settings.DATABASE_URL, TEST_DB_NAME)
-
-
-async def _ensure_test_db() -> None:
-    parsed = urlsplit(settings.DATABASE_URL)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or settings.POSTGRES_PORT
-    user = parsed.username or settings.POSTGRES_USER
-    password = parsed.password or settings.POSTGRES_PASSWORD
-    admin_conn: asyncpg.Connection | None = None
-    for admin_db in ("postgres", settings.POSTGRES_DB):
-        try:
-            admin_conn = await asyncpg.connect(
-                host=host, port=port, user=user, password=password, database=admin_db
-            )
-            break
-        except Exception:
-            continue
-    if admin_conn is None:
-        raise RuntimeError("无法连接 PostgreSQL 16 实例")
-    try:
-        exists = await admin_conn.fetchval(
-            "SELECT 1 FROM pg_database WHERE datname = $1", TEST_DB_NAME
-        )
-        if not exists:
-            await admin_conn.execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
-    finally:
-        await admin_conn.close()
-
-
-def _reset_alembic(db_url: str) -> None:
-    cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
-    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", db_url)
-    cfg.attributes["configure_logger"] = False
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
-
 
 @pytest.fixture
 async def admin_api_env() -> AsyncGenerator[dict[str, Any], None]:
-    await _ensure_test_db()
-    await asyncio.to_thread(_reset_alembic, TEST_DATABASE_URL)
-
-    engine: AsyncEngine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    engine = await create_clean_test_engine()
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async with session_factory() as db:

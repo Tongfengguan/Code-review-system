@@ -7,20 +7,20 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_student, get_current_user
 from app.core.database import get_db_session
-from app.core.security import get_current_student, get_current_user
 from app.models.user import User
 from app.schemas.enums import AssignmentLanguage, SubmissionStatus
 from app.schemas.profile import (
     ProfileOverviewResponse,
     ProfileProblemListResponse,
+    ProfileProblemScope,
     ProfileSubmissionListResponse,
     PublicProblemListResponse,
-)
-from app.services.profile_service import (
-    ProfileProblemScope,
     PublicProblemSortBy,
     PublicProblemStatusFilter,
+)
+from app.services.profile_service import (
     get_profile_overview,
     list_profile_problems,
     list_profile_submissions,

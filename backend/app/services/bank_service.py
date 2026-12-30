@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import copy
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.models.assignment import Assignment
 from app.models.assignment_set import AssignmentSetItem
@@ -26,29 +26,8 @@ from app.schemas.enums import (
     AssignmentScope,
     BankProblemStatus,
 )
+from app.services._common import build_ilike_pattern, count_test_cases, dump_entry_signature
 from review_engine.redaction import normalize_newlines
-
-
-def _dump_entry_signature(sig: Any, language: AssignmentLanguage) -> dict[str, Any]:
-    if language != AssignmentLanguage.PYTHON or not sig:
-        return {}
-    if hasattr(sig, "model_dump"):
-        return sig.model_dump(mode="json")
-    if isinstance(sig, dict):
-        return dict(sig)
-    return {}
-
-
-def _count_cases(raw_cases: list[dict[str, Any]] | None) -> tuple[int, int]:
-    pub = 0
-    hid = 0
-    for c in raw_cases or []:
-        if isinstance(c, dict):
-            if bool(c.get("is_public", True)):
-                pub += 1
-            else:
-                hid += 1
-    return pub, hid
 
 
 async def _get_owned_bank_problem(
@@ -125,6 +104,12 @@ async def list_bank_problems(
 ) -> list[BankProblemListItemResponse]:
     stmt = (
         select(Assignment)
+        .options(
+            defer(Assignment.description_md),
+            defer(Assignment.starter_code),
+            defer(Assignment.reference_solution),
+            defer(Assignment.rubric_config),
+        )
         .where(
             Assignment.teacher_id == teacher.id,
             Assignment.scope == AssignmentScope.BANK.value,
@@ -135,20 +120,22 @@ async def list_bank_problems(
         stmt = stmt.where(Assignment.bank_status == bank_status.value)
     if language is not None:
         stmt = stmt.where(Assignment.language == language.value)
+    kw = (keyword or "").strip()
+    if kw:
+        pattern = build_ilike_pattern(kw)
+        stmt = stmt.where(
+            or_(
+                Assignment.title.ilike(pattern, escape="\\"),
+                Assignment.language.ilike(pattern, escape="\\"),
+            )
+        )
 
     problems = list((await db.execute(stmt)).scalars().all())
-    kw = (keyword or "").strip().lower()
-    if kw:
-        problems = [
-            p
-            for p in problems
-            if kw in p.title.lower() or kw in p.language.lower()
-        ]
 
     used_map = await _count_sets_using_problems(db, [p.id for p in problems])
     result: list[BankProblemListItemResponse] = []
     for p in problems:
-        pub_cnt, hid_cnt = _count_cases(p.test_cases_config)
+        pub_cnt, hid_cnt = count_test_cases(p.test_cases_config)
         result.append(
             BankProblemListItemResponse(
                 id=p.id,
@@ -198,7 +185,7 @@ async def create_bank_problem(
         language=req.language.value,
         starter_code=normalize_newlines(req.starter_code),
         reference_solution=clean_ref,
-        entry_signature=_dump_entry_signature(req.entry_signature, req.language),
+        entry_signature=dump_entry_signature(req.entry_signature, req.language),
         rubric_config=[r.model_dump(mode="json") for r in req.rubric_config],
         test_cases_config=[c.model_dump(mode="json") for c in req.test_cases_config],
         ai_pass_threshold=float(req.ai_pass_threshold),
@@ -235,7 +222,7 @@ async def update_bank_problem(
     prob.language = req.language.value
     prob.starter_code = normalize_newlines(req.starter_code)
     prob.reference_solution = clean_ref
-    prob.entry_signature = _dump_entry_signature(req.entry_signature, req.language)
+    prob.entry_signature = dump_entry_signature(req.entry_signature, req.language)
     prob.rubric_config = [r.model_dump(mode="json") for r in req.rubric_config]
     prob.test_cases_config = [c.model_dump(mode="json") for c in req.test_cases_config]
     prob.ai_pass_threshold = float(req.ai_pass_threshold)

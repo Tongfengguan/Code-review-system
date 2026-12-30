@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from datetime import UTC, datetime
-from uuid import uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import DEMO_USERNAMES, settings
 from app.core.security import (
-    DUMMY_PASSWORD_HASH,
     create_access_token,
+    get_dummy_password_hash,
     hash_password,
     verify_and_update_password,
     verify_password,
@@ -27,14 +24,15 @@ from app.schemas.auth import (
     LoginRequest,
     StudentBatchImportRequest,
     StudentBatchImportResponse,
-    StudentImportInvalidItem,
     TeacherRegisterRequest,
     TokenResponse,
     UserProfileResponse,
 )
-from app.schemas.enums import UserRole
-
-_STUDENT_NO_RE = re.compile(r"^(?=.*\d)[A-Za-z0-9_-]{6,32}$")
+from app.services.student_import import (
+    bulk_insert_student_accounts,
+    lookup_users_by_student_keys,
+    validate_student_import_batch,
+)
 
 
 async def authenticate_and_issue_token(
@@ -55,7 +53,7 @@ async def authenticate_and_issue_token(
 
     if user is None:
         # 对不存在账号同样在后台线程执行一次哑哈希校验，抵御响应耗时差异引发的账号枚举
-        await asyncio.to_thread(verify_password, req.password, DUMMY_PASSWORD_HASH)
+        await asyncio.to_thread(verify_password, req.password, get_dummy_password_hash())
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号或密码错误",
@@ -100,39 +98,15 @@ async def register_teacher_and_issue_token(
     )
 
 
-def _hash_student_passwords(student_nos: list[str]) -> dict[str, str]:
-    """在后台线程批量计算学生初始密码（密码 = 学号）哈希。"""
-    return {stu_no: hash_password(stu_no) for stu_no in student_nos}
-
-
 async def batch_import_students(
     db: AsyncSession,
     req: StudentBatchImportRequest,
 ) -> StudentBatchImportResponse:
     """教师一键批量导入学生账号：登录账号与初始密码均自动设为学号，自动跳过已存在学号。"""
-    valid_candidates: list[tuple[str, str]] = []
-    seen_in_batch: set[str] = set()
-    skipped_student_nos: list[str] = []
-    invalid_items: list[StudentImportInvalidItem] = []
-
-    for item in req.students:
-        stu_no = item.student_no.strip()
-        if not stu_no or not _STUDENT_NO_RE.match(stu_no):
-            invalid_items.append(
-                StudentImportInvalidItem(
-                    student_no=stu_no or "(空)",
-                    reason="学号需为 6~32 位字母、数字、下划线或连字符，且至少包含 1 位数字",
-                )
-            )
-            continue
-
-        if stu_no in seen_in_batch:
-            skipped_student_nos.append(stu_no)
-            continue
-        seen_in_batch.add(stu_no)
-
-        disp = (item.display_name or "").strip() or stu_no
-        valid_candidates.append((stu_no, disp[:64]))
+    valid_candidates, skipped_student_nos, invalid_items = validate_student_import_batch(
+        req.students,
+        record_batch_dups_as_skipped=True,
+    )
 
     if not valid_candidates:
         return StudentBatchImportResponse(
@@ -144,13 +118,10 @@ async def batch_import_students(
             invalid_items=invalid_items,
         )
 
-    candidate_nos = [c[0] for c in valid_candidates]
-    existing_stmt = select(User.username).where(User.username.in_(candidate_nos))
-    existing_set = set((await db.execute(existing_stmt)).scalars().all())
-
+    existing_map = await lookup_users_by_student_keys(db, [c[0] for c in valid_candidates])
     to_create: list[tuple[str, str]] = []
     for stu_no, disp in valid_candidates:
-        if stu_no in existing_set:
+        if stu_no in existing_map:
             skipped_student_nos.append(stu_no)
         else:
             to_create.append((stu_no, disp))
@@ -165,42 +136,14 @@ async def batch_import_students(
             invalid_items=invalid_items,
         )
 
-    pw_map = await asyncio.to_thread(
-        _hash_student_passwords,
-        [c[0] for c in to_create],
-    )
-    now = datetime.now(UTC)
-    insert_rows = [
-        {
-            "id": uuid4(),
-            "username": stu_no,
-            "display_name": disp,
-            "student_no": stu_no,
-            "phone": None,
-            "password_hash": pw_map[stu_no],
-            "role": UserRole.STUDENT.value,
-            "created_at": now,
-            "updated_at": now,
-        }
-        for stu_no, disp in to_create
-    ]
-    inserted_set = set(
-        (
-            await db.execute(
-                pg_insert(User)
-                .values(insert_rows)
-                .on_conflict_do_nothing()
-                .returning(User.username)
-            )
-        )
-        .scalars()
-        .all()
+    inserted_by_username = await bulk_insert_student_accounts(
+        db, to_create, now=datetime.now(UTC)
     )
     await db.commit()
 
     created_nos: list[str] = []
     for stu_no, _ in to_create:
-        if stu_no in inserted_set:
+        if stu_no in inserted_by_username:
             created_nos.append(stu_no)
         else:
             skipped_student_nos.append(stu_no)

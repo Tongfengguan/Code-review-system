@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import case, distinct, func, select
+from sqlalchemy import case, distinct, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.submission import Submission
@@ -69,109 +69,103 @@ async def get_assignment_leaderboard(
     participant_count = int(counts_row.participant_count or 0)
 
     if is_pub_train:
-        ranked_stmt = (
+        ranked_subq = (
             select(
-                Submission.student_id,
+                Submission.student_id.label("student_id"),
                 Submission.version_no.label("submit_attempts"),
-                User.display_name,
-                User.student_no,
+                User.display_name.label("display_name"),
+                User.student_no.label("student_no"),
+                literal(0.0).label("final_score"),
                 Submission.created_at.label("reviewed_at"),
+                func.row_number()
+                .over(
+                    order_by=(
+                        Submission.version_no.asc(),
+                        Submission.created_at.asc(),
+                        Submission.id.asc(),
+                    )
+                )
+                .label("rank_no"),
             )
             .join(User, User.id == Submission.student_id)
             .where(
                 Submission.assignment_id == assignment_id,
                 Submission.status == SubmissionStatus.CORRECT.value,
             )
-            .order_by(
-                Submission.version_no.asc(),
-                Submission.created_at.asc(),
-                Submission.id.asc(),
-            )
+            .subquery()
         )
-        ranked_rows = (await db.execute(ranked_stmt)).all()
-        my_rank = None
-        my_final_score = None
-        my_status_hint = "暂未通过全部样例（AC），AC 后自动上榜"
-        top_entries: list[LeaderboardEntryResponse] = []
-        for idx, row in enumerate(ranked_rows, start=1):
-            is_me = row.student_id == current_user.id
-            if is_me:
-                my_rank = idx
-                my_final_score = None
-                my_status_hint = f"已通过全部样例（AC），当前位列第 {idx} 名"
-            if idx <= 10:
-                top_entries.append(
-                    LeaderboardEntryResponse(
-                        rank_no=idx,
-                        masked_display_name=(
-                            row.display_name if is_me else mask_display_name(row.display_name)
-                        ),
-                        masked_student_no=(
-                            row.student_no if is_me else mask_student_no(row.student_no)
-                        ),
-                        final_score=0.0,
-                        reviewed_at=row.reviewed_at,
-                        submit_attempts=int(row.submit_attempts),
-                        is_me=is_me,
+        default_hint = "暂未通过全部样例（AC），AC 后自动上榜"
+    else:
+        ranked_subq = (
+            select(
+                Submission.student_id.label("student_id"),
+                Submission.version_no.label("submit_attempts"),
+                User.display_name.label("display_name"),
+                User.student_no.label("student_no"),
+                TeacherReview.final_score.label("final_score"),
+                TeacherReview.reviewed_at.label("reviewed_at"),
+                func.row_number()
+                .over(
+                    order_by=(
+                        TeacherReview.final_score.desc(),
+                        TeacherReview.reviewed_at.asc(),
+                        Submission.version_no.asc(),
+                        Submission.id.asc(),
                     )
                 )
-        return LeaderboardResponse(
-            assignment_id=assignment_id,
-            is_public_training=True,
-            passed_count=passed_count,
-            participant_count=participant_count,
-            my_rank=my_rank,
-            my_final_score=my_final_score,
-            my_status_hint=my_status_hint,
-            top_entries=top_entries,
+                .label("rank_no"),
+            )
+            .join(
+                TeacherReview,
+                (TeacherReview.submission_id == Submission.id)
+                & (TeacherReview.decision == TeacherDecision.CORRECT.value),
+            )
+            .join(User, User.id == Submission.student_id)
+            .where(
+                Submission.assignment_id == assignment_id,
+                Submission.status == SubmissionStatus.CORRECT.value,
+            )
+            .subquery()
         )
+        default_hint = "暂未通过教师终审，暂未上榜"
 
-    ranked_stmt = (
-        select(
-            Submission.student_id,
-            Submission.version_no.label("submit_attempts"),
-            User.display_name,
-            User.student_no,
-            TeacherReview.final_score,
-            TeacherReview.reviewed_at,
+    # SQL 窗口函数下推：无论全班人数多少，仅拉取 Top 10 与当前用户最多 11 行
+    ranked_rows = (
+        await db.execute(
+            select(ranked_subq)
+            .where(
+                (ranked_subq.c.rank_no <= 10)
+                | (ranked_subq.c.student_id == current_user.id)
+            )
+            .order_by(ranked_subq.c.rank_no.asc())
         )
-        .join(
-            TeacherReview,
-            (TeacherReview.submission_id == Submission.id)
-            & (TeacherReview.decision == TeacherDecision.CORRECT.value),
-        )
-        .join(User, User.id == Submission.student_id)
-        .where(
-            Submission.assignment_id == assignment_id,
-            Submission.status == SubmissionStatus.CORRECT.value,
-        )
-        .order_by(
-            TeacherReview.final_score.desc(),
-            TeacherReview.reviewed_at.asc(),
-            Submission.version_no.asc(),
-            Submission.id.asc(),
-        )
-    )
-    ranked_rows = (await db.execute(ranked_stmt)).all()
+    ).all()
 
     my_rank: int | None = None
     my_final_score: float | None = None
-    my_status_hint = "暂未通过教师终审，暂未上榜"
+    my_status_hint = default_hint
     top_entries: list[LeaderboardEntryResponse] = []
 
-    for idx, row in enumerate(ranked_rows, start=1):
+    for row in ranked_rows:
+        rank_no = int(row.rank_no)
         is_me = row.student_id == current_user.id
-        score_val = float(row.final_score if row.final_score is not None else 0.0)
+        score_val = (
+            0.0 if is_pub_train else float(row.final_score if row.final_score is not None else 0.0)
+        )
 
         if is_me:
-            my_rank = idx
-            my_final_score = score_val
-            my_status_hint = f"已通过教师终审，当前位列第 {idx} 名"
+            my_rank = rank_no
+            if is_pub_train:
+                my_final_score = None
+                my_status_hint = f"已通过全部样例（AC），当前位列第 {rank_no} 名"
+            else:
+                my_final_score = score_val
+                my_status_hint = f"已通过教师终审，当前位列第 {rank_no} 名"
 
-        if idx <= 10:
+        if rank_no <= 10:
             top_entries.append(
                 LeaderboardEntryResponse(
-                    rank_no=idx,
+                    rank_no=rank_no,
                     masked_display_name=(
                         row.display_name if is_me else mask_display_name(row.display_name)
                     ),
@@ -187,6 +181,7 @@ async def get_assignment_leaderboard(
 
     return LeaderboardResponse(
         assignment_id=assignment_id,
+        is_public_training=is_pub_train,
         passed_count=passed_count,
         participant_count=participant_count,
         my_rank=my_rank,

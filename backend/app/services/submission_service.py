@@ -377,15 +377,21 @@ async def get_submission_report_detail(
             summary_markdown=scrub_hidden_text(rep.summary_markdown, hidden_ids, hidden_names),
         )
 
-    teacher_evidence = _build_teacher_tool_evidence(rep.tool_evidence, asg.test_cases_config)
-    return TeacherReviewReportDetailResponse(
-        **common_fields,
-        test_pass_rate=float(rep.test_pass_rate),
-        hidden_passed_count=rep.hidden_passed_count,
-        hidden_total_count=rep.hidden_total_count,
-        rubric_scores=rep.rubric_scores or [],
-        annotations=rep.annotations or [],
-        tool_evidence=teacher_evidence,
-        guardrail_audit=rep.guardrail_audit or {},
-        summary_markdown=rep.summary_markdown,
+    if current_user.role in (UserRole.TEACHER.value, UserRole.ADMIN.value):
+        teacher_evidence = _build_teacher_tool_evidence(rep.tool_evidence, asg.test_cases_config)
+        return TeacherReviewReportDetailResponse(
+            **common_fields,
+            test_pass_rate=float(rep.test_pass_rate),
+            hidden_passed_count=rep.hidden_passed_count,
+            hidden_total_count=rep.hidden_total_count,
+            rubric_scores=rep.rubric_scores or [],
+            annotations=rep.annotations or [],
+            tool_evidence=teacher_evidence,
+            guardrail_audit=rep.guardrail_audit or {},
+            summary_markdown=rep.summary_markdown,
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="权限不足：当前角色无权查看评审报告详情",
     )

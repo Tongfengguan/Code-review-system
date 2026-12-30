@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from app.models.assignment import Assignment
 from app.models.assignment_set import (
@@ -18,6 +18,7 @@ from app.models.assignment_set import (
     SetSubmission,
 )
 from app.models.course_class import ClassStudent, CourseClass
+from app.models.review_report import ReviewReport
 from app.models.submission import Submission
 from app.models.user import User
 from app.schemas.auth import UserProfileResponse
@@ -35,29 +36,30 @@ from app.schemas.profile import (
     ProfileOverviewResponse,
     ProfileProblemItemDTO,
     ProfileProblemListResponse,
+    ProfileProblemScope,
     ProfileStatsDTO,
     ProfileSubmissionItemDTO,
     ProfileSubmissionListResponse,
     PublicProblemItemDTO,
     PublicProblemListResponse,
+    PublicProblemSortBy,
+    PublicProblemStatusFilter,
     ScoreTrendPointDTO,
     StudentClassSummaryDTO,
 )
 from app.services._common import (
+    build_ilike_pattern,
     compute_report_hidden_status,
     is_public_training_assignment,
 )
 from app.services._common import (
     ensure_utc as _ensure_utc,
 )
-from app.services.assignment_service import (
-    _fetch_assignment_aggregates,
-    _fetch_student_latest_progress,
+from app.services.analytics_helpers import (
+    fetch_assignment_aggregates,
+    fetch_student_latest_progress,
+    project_public_training_view,
 )
-
-PublicProblemStatusFilter = Literal["all", "passed", "attempted", "unsubmitted"]
-PublicProblemSortBy = Literal["default", "pass_rate_desc", "participants_desc", "newest"]
-ProfileProblemScope = Literal["submitted", "passed", "unpassed", "all"]
 
 
 def _format_entry_hint_text(language: str, entry_signature: dict[str, object] | None) -> str:
@@ -149,7 +151,14 @@ async def list_public_problems(
     """查询全平台已发布的公开题目列表（严格隔离教师私有题库与班级套题快照副本）。"""
     stmt = (
         select(Assignment)
-        .options(selectinload(Assignment.teacher))
+        .options(
+            selectinload(Assignment.teacher),
+            defer(Assignment.description_md),
+            defer(Assignment.starter_code),
+            defer(Assignment.reference_solution),
+            defer(Assignment.rubric_config),
+            defer(Assignment.test_cases_config),
+        )
         .where(
             Assignment.is_published.is_(True),
             Assignment.scope.in_((AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)),
@@ -168,9 +177,9 @@ async def list_public_problems(
         a.id: f"P{idx:03d}" for idx, a in enumerate(chronological_asgs, start=1)
     }
 
-    agg_map = await _fetch_assignment_aggregates(db, asg_ids)
+    agg_map = await fetch_assignment_aggregates(db, asg_ids)
     stu_map = (
-        await _fetch_student_latest_progress(db, current_user.id, asg_ids)
+        await fetch_student_latest_progress(db, current_user.id, asg_ids)
         if current_user.role == UserRole.STUDENT.value
         else {}
     )
@@ -189,13 +198,13 @@ async def list_public_problems(
             asg.id,
             (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
         )
-        if is_pub_train:
-            my_ai = None
-            my_final = None
-            if is_locked:
-                my_status = StudentAssignmentViewStatus.CORRECT
-            elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
-                my_status = StudentAssignmentViewStatus.AI_REJECTED
+        my_status, my_ai, my_final = project_public_training_view(
+            my_status,
+            my_ai,
+            my_final,
+            is_locked,
+            is_public_training=is_pub_train,
+        )
         lang_enum = AssignmentLanguage(asg.language)
         if lang_enum == AssignmentLanguage.PYTHON:
             python_count += 1
@@ -296,17 +305,29 @@ async def list_public_problems(
     )
 
 
+def _profile_submission_load_options() -> tuple[Any, ...]:
+    """个人中心提交列表通用列延迟选项（跳过源码、题面、富文本标注与总结等大字段）。"""
+    return (
+        defer(Submission.source_code),
+        selectinload(Submission.assignment).defer(Assignment.description_md),
+        selectinload(Submission.assignment).defer(Assignment.starter_code),
+        selectinload(Submission.assignment).defer(Assignment.reference_solution),
+        selectinload(Submission.assignment).defer(Assignment.rubric_config),
+        selectinload(Submission.review_report).defer(ReviewReport.annotations),
+        selectinload(Submission.review_report).defer(ReviewReport.summary_markdown),
+        selectinload(Submission.review_report).defer(ReviewReport.rubric_scores),
+        selectinload(Submission.review_report).defer(ReviewReport.guardrail_audit),
+        selectinload(Submission.teacher_review),
+    )
+
+
 async def _load_student_all_submissions(
     db: AsyncSession,
     student_id: UUID,
 ) -> list[Submission]:
     stmt = (
         select(Submission)
-        .options(
-            selectinload(Submission.assignment),
-            selectinload(Submission.review_report),
-            selectinload(Submission.teacher_review),
-        )
+        .options(*_profile_submission_load_options())
         .where(Submission.student_id == student_id)
         .order_by(Submission.created_at.desc(), Submission.version_no.desc())
     )
@@ -348,7 +369,14 @@ async def get_profile_overview(
 
     asg_stmt = (
         select(Assignment)
-        .options(selectinload(Assignment.teacher))
+        .options(
+            selectinload(Assignment.teacher),
+            defer(Assignment.description_md),
+            defer(Assignment.starter_code),
+            defer(Assignment.reference_solution),
+            defer(Assignment.rubric_config),
+            defer(Assignment.test_cases_config),
+        )
         .where(
             Assignment.is_published.is_(True),
             Assignment.scope.in_((AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)),
@@ -359,7 +387,7 @@ async def get_profile_overview(
     asg_ids = [a.id for a in published_asgs]
     visible_asg_id_set = set(asg_ids) | enrolled_set_asg_ids
 
-    stu_progress = await _fetch_student_latest_progress(db, current_user.id, asg_ids)
+    stu_progress = await fetch_student_latest_progress(db, current_user.id, asg_ids)
     all_subs = await _load_student_all_submissions(db, current_user.id)
     visible_subs = [s for s in all_subs if s.assignment_id in visible_asg_id_set]
 
@@ -580,26 +608,32 @@ async def list_profile_problems(
         .scalars()
         .all()
     )
+    visibility_clause: Any = Assignment.scope.in_(
+        (AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)
+    )
+    if enrolled_set_asg_ids:
+        visibility_clause = or_(visibility_clause, Assignment.id.in_(enrolled_set_asg_ids))
+
     stmt = (
         select(Assignment)
+        .options(
+            defer(Assignment.description_md),
+            defer(Assignment.starter_code),
+            defer(Assignment.reference_solution),
+            defer(Assignment.rubric_config),
+            defer(Assignment.test_cases_config),
+        )
         .where(
             Assignment.is_published.is_(True),
-            Assignment.scope != AssignmentScope.BANK.value,
+            visibility_clause,
         )
         .order_by(Assignment.created_at.desc(), Assignment.id.asc())
     )
-    all_candidates = list((await db.execute(stmt)).scalars().all())
-    published_asgs = [
-        a
-        for a in all_candidates
-        if a.scope in (AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value)
-        or a.id in enrolled_set_asg_ids
-    ]
+    published_asgs = list((await db.execute(stmt)).scalars().all())
     asg_ids = [a.id for a in published_asgs]
 
-    agg_map = await _fetch_assignment_aggregates(db, asg_ids)
-    stu_progress = await _fetch_student_latest_progress(db, current_user.id, asg_ids)
-    all_subs = await _load_student_all_submissions(db, current_user.id)
+    agg_map = await fetch_assignment_aggregates(db, asg_ids)
+    stu_progress = await fetch_student_latest_progress(db, current_user.id, asg_ids)
     set_info_map = await _load_set_info_by_assignment_ids(
         db,
         [a.id for a in published_asgs if a.scope == AssignmentScope.SET_ITEM.value],
@@ -607,10 +641,25 @@ async def list_profile_problems(
 
     sub_count_map: dict[UUID, int] = {}
     latest_time_map: dict[UUID, datetime] = {}
-    for s in all_subs:
-        sub_count_map[s.assignment_id] = sub_count_map.get(s.assignment_id, 0) + 1
-        if s.assignment_id not in latest_time_map:
-            latest_time_map[s.assignment_id] = s.created_at
+    if asg_ids:
+        sub_agg_rows = (
+            await db.execute(
+                select(
+                    Submission.assignment_id,
+                    func.count(Submission.id),
+                    func.max(Submission.created_at),
+                )
+                .where(
+                    Submission.student_id == current_user.id,
+                    Submission.assignment_id.in_(asg_ids),
+                )
+                .group_by(Submission.assignment_id)
+            )
+        ).all()
+        for aid, cnt, max_dt in sub_agg_rows:
+            sub_count_map[aid] = int(cnt or 0)
+            if max_dt is not None:
+                latest_time_map[aid] = max_dt
 
     submitted_cnt = 0
     passed_cnt = 0
@@ -633,17 +682,13 @@ async def list_profile_problems(
 
         is_set_item = asg.scope == AssignmentScope.SET_ITEM.value
         is_pub_train = is_public_training_assignment(asg)
-        if is_pub_train:
-            my_ai = None
-            my_final = None
-            _, _, _, is_locked_p = stu_progress.get(
-                asg.id,
-                (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
-            )
-            if is_locked_p:
-                my_status = StudentAssignmentViewStatus.CORRECT
-            elif my_status != StudentAssignmentViewStatus.UNSUBMITTED:
-                my_status = StudentAssignmentViewStatus.AI_REJECTED
+        my_status, my_ai, my_final = project_public_training_view(
+            my_status,
+            my_ai,
+            my_final,
+            is_locked_p,
+            is_public_training=is_pub_train,
+        )
         set_meta = set_info_map.get(asg.id)
         all_dtos.append(
             ProfileProblemItemDTO(
@@ -707,32 +752,62 @@ async def list_profile_submissions(
     page: int = 1,
     page_size: int = 12,
 ) -> ProfileSubmissionListResponse:
-    """单次查询返回当前学生跨作业的全局提交记录（支持按关键词/状态/语言筛选与分页）。"""
-    all_subs = await _load_student_all_submissions(db, current_user.id)
-    visible_subs = [
-        s
-        for s in all_subs
-        if s.assignment is not None
-        and s.assignment.is_published
-        and s.assignment.scope != AssignmentScope.BANK.value
+    """SQL 下推筛选与分页返回当前学生跨作业的全局提交记录（支持按关键词/状态/语言筛选）。"""
+    filters: list[Any] = [
+        Submission.student_id == current_user.id,
+        Assignment.is_published.is_(True),
+        Assignment.scope != AssignmentScope.BANK.value,
     ]
+    if status_filter is not None:
+        filters.append(Submission.status == status_filter.value)
+    if language is not None:
+        filters.append(Assignment.language == language.value)
+    kw = (keyword or "").strip()
+    if kw:
+        pattern = build_ilike_pattern(kw)
+        searchable = func.concat(
+            Assignment.title,
+            " v",
+            cast(Submission.version_no, String),
+            " ",
+            cast(Submission.id, String),
+        )
+        filters.append(searchable.ilike(pattern, escape="\\"))
 
-    kw = (keyword or "").strip().lower()
-    filtered: list[Submission] = []
-    for s in visible_subs:
-        if status_filter is not None and s.status != status_filter.value:
-            continue
-        if language is not None and s.assignment.language != language.value:
-            continue
-        if kw:
-            hay = f"{s.assignment.title} v{s.version_no} {s.id}".lower()
-            if kw not in hay:
-                continue
-        filtered.append(s)
+    total = int(
+        (
+            await db.execute(
+                select(func.count(Submission.id))
+                .join(Assignment, Submission.assignment_id == Assignment.id)
+                .where(*filters)
+            )
+        ).scalar_one()
+        or 0
+    )
 
-    total = len(filtered)
-    start = (page - 1) * page_size
-    paged = filtered[start : start + page_size]
+    if total == 0:
+        return ProfileSubmissionListResponse(
+            total=0,
+            page=page,
+            page_size=page_size,
+            items=[],
+        )
+
+    paged = list(
+        (
+            await db.execute(
+                select(Submission)
+                .join(Assignment, Submission.assignment_id == Assignment.id)
+                .options(*_profile_submission_load_options())
+                .where(*filters)
+                .order_by(Submission.created_at.desc(), Submission.version_no.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
     paged_set_asg_ids = list(
         {s.assignment_id for s in paged if s.assignment.scope == AssignmentScope.SET_ITEM.value}
     )

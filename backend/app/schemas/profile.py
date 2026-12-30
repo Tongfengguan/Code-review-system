@@ -18,6 +18,11 @@ from app.schemas.enums import (
 )
 from review_engine.schemas import EntrySignatureSpec, HiddenTestCoarseStatus
 
+# 查询筛选字面量类型（供路由与服务层共用）
+PublicProblemStatusFilter = Literal["all", "passed", "attempted", "unsubmitted"]
+PublicProblemSortBy = Literal["default", "pass_rate_desc", "participants_desc", "newest"]
+ProfileProblemScope = Literal["submitted", "passed", "unpassed", "all"]
+
 # ==============================================================================
 # 公开题目列表 DTO（GET /api/v1/problems/public）
 # ==============================================================================

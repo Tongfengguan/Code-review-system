@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 class Submission(Base):
-    """学生多版本源码快照与 7 态人机协同状态机表（含 3 个部分唯一索引并发锁）。"""
+    """学生多版本源码快照与 8 态人机协同状态机表（含 3 个部分唯一索引并发锁）。"""
 
     __tablename__ = "submissions"
     __table_args__ = (

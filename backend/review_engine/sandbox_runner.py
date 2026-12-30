@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import math
 import os
 import re
 import secrets
@@ -27,7 +26,6 @@ import uuid
 import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +34,32 @@ from docker.errors import APIError, DockerException, NotFound
 from pydantic import BaseModel, Field, field_validator
 
 from review_engine.redaction import normalize_newlines as _normalize_newlines
+from review_engine.sandbox_assertions import (
+    MAX_OUTPUT_CHARS,
+    normalize_clike_output,
+    python_values_equal,
+    redact_hidden_error,
+)
+from review_engine.sandbox_assertions import (
+    OOM_ERROR_MSG as _OOM_ERROR_MSG,
+)
+from review_engine.sandbox_assertions import (
+    build_aborted_result as _build_aborted_result,
+)
+from review_engine.sandbox_assertions import (
+    build_case_execution_result as _build_case_execution_result,
+)
+from review_engine.sandbox_assertions import (
+    outputs_equal as _outputs_equal,
+)
+from review_engine.sandbox_maintenance import (
+    cleanup_orphan_containers,
+    cleanup_orphan_containers_with_ids,
+    cleanup_stale_runtime_dirs,
+    inspect_sandbox_health,
+    parse_docker_created_utc,
+)
 from review_engine.schemas import (
-    HIDDEN_CASE_REDACTED,
     SENTINEL_END,
     SENTINEL_START,
     CaseExecutionResult,
@@ -53,7 +75,6 @@ from review_engine.schemas import (
 DEFAULT_SANDBOX_IMAGE = "educode-sandbox:alpine"
 DEFAULT_SANDBOX_TIMEOUT_SEC = 5
 DEFAULT_SANDBOX_CONCURRENCY_LIMIT = 4
-MAX_OUTPUT_CHARS = 65536
 MAX_CONTAINER_LOG_BYTES = 512 * 1024
 SANDBOX_INFRA_ERROR_MSG = "沙箱容器基础设施暂不可用，请稍后重试或联系管理员"
 
@@ -102,6 +123,12 @@ SANDBOX_IMAGE = _ACTIVE_SANDBOX_CONFIG.image
 SANDBOX_CONCURRENCY_LIMIT = _ACTIVE_SANDBOX_CONFIG.concurrency_limit
 SANDBOX_CONCURRENCY_SEM = asyncio.Semaphore(SANDBOX_CONCURRENCY_LIMIT)
 
+# 兼容既有单测对内部辅助函数的直接导入
+_parse_docker_created_utc = parse_docker_created_utc
+_python_values_equal = python_values_equal
+_normalize_clike_output = normalize_clike_output
+_redact_hidden_error = redact_hidden_error
+
 __all__ = [
     "DEFAULT_SANDBOX_CONCURRENCY_LIMIT",
     "DEFAULT_SANDBOX_IMAGE",
@@ -117,12 +144,15 @@ __all__ = [
     "build_sentinel_markers",
     "build_sentinel_regex",
     "cleanup_orphan_containers",
+    "cleanup_orphan_containers_with_ids",
+    "cleanup_stale_runtime_dirs",
     "close_docker_client",
     "configure_sandbox",
     "execute_in_hardened_container",
     "extract_last_sentinel_envelope",
     "get_runtime_dir",
     "get_sandbox_config",
+    "inspect_sandbox_health",
     "run_command_on_source_in_sandbox",
     "run_tests_in_sandbox",
     "validate_safe_filename",
@@ -138,7 +168,6 @@ _SENTINEL_RE = re.compile(
     rf"{re.escape(SENTINEL_START)}\s*\n(.*?)\n{re.escape(SENTINEL_END)}",
     re.DOTALL,
 )
-_ISO_NANO_RE = re.compile(r"\.(\d{6})\d+")
 
 
 def build_sentinel_markers(nonce: str = "") -> tuple[str, str]:
@@ -374,11 +403,6 @@ def resolve_language_filename(filename: str | None, language: ProgrammingLanguag
     if language == "c":
         return safe if lower.endswith(".c") else "main.c"
     return safe if lower.endswith((".cpp", ".cc", ".cxx")) else "main.cpp"
-
-
-_OOM_ERROR_MSG = (
-    "触发 256MB 内存硬限额（OOM/SIGKILL 137），请排查超大规模内存分配或无限递归"
-)
 
 
 def _create_safe_workspace(
@@ -702,126 +726,7 @@ async def run_command_on_source_in_sandbox(
             sandbox_config=cfg,
         )
     finally:
-        shutil.rmtree(run_dir, ignore_errors=True)
-
-
-def _normalize_clike_output(text: Any) -> str:
-    """规范化 C/C++ 标准输出：统一 LF、去除首尾多余空行并逐行 rstrip()。"""
-    raw = _normalize_newlines(text if isinstance(text, str) else str(text))
-    lines = [ln.rstrip() for ln in raw.splitlines()]
-    while lines and lines[0] == "":
-        lines.pop(0)
-    while lines and lines[-1] == "":
-        lines.pop()
-    return "\n".join(lines)
-
-
-def _python_values_equal(actual: Any, expected: Any, depth: int = 0) -> bool:
-    """Python 返回值递归严格等价断言：严格隔离 bool 与 int（防 True == 1 误判），支持浮点近似。"""
-    if depth > 64:
-        return False
-
-    # 1. 严格区分 bool 与 int / float（Python 中 isinstance(True, int) 为 True，必须用 type() 隔离）
-    if (type(actual) is bool) or (type(expected) is bool):
-        return (type(actual) is bool) and (type(expected) is bool) and (actual is expected)
-
-    if actual is None or expected is None:
-        return actual is None and expected is None
-
-    # 2. 整数与浮点数比对（大整数保持精确相等，涉及 float 时启用 rel_tol=1e-6, abs_tol=1e-9）
-    if type(actual) is int and type(expected) is int:
-        return actual == expected
-
-    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
-        fa, fb = float(actual), float(expected)
-        if not (math.isfinite(fa) and math.isfinite(fb)):
-            return False
-        return math.isclose(fa, fb, rel_tol=1e-6, abs_tol=1e-9)
-
-    # 3. 序列递归比对（JSON 反序列化后 tuple 变为 list，统一按有序序列逐项递归校验）
-    if isinstance(actual, (list, tuple)) and isinstance(expected, (list, tuple)):
-        if len(actual) != len(expected):
-            return False
-        return all(
-            _python_values_equal(a, b, depth + 1)
-            for a, b in zip(actual, expected, strict=True)
-        )
-
-    # 4. 字典递归比对
-    if isinstance(actual, dict) and isinstance(expected, dict):
-        if len(actual) != len(expected):
-            return False
-        norm_expected = {str(k): v for k, v in expected.items()}
-        if set(actual.keys()) != set(norm_expected.keys()):
-            return False
-        return all(
-            _python_values_equal(actual[k], norm_expected[k], depth + 1)
-            for k in actual
-        )
-
-    if type(actual) is str and type(expected) is str:
-        return _normalize_newlines(actual) == _normalize_newlines(expected)
-
-    return (type(actual) is type(expected)) and (actual == expected)
-
-
-def _outputs_equal(actual: Any, expected: Any, language: ProgrammingLanguage = "python") -> bool:
-    """宿主机外置等价性断言分发入口。"""
-    if language in ("c", "cpp"):
-        if actual is None:
-            return False
-        return _normalize_clike_output(actual) == _normalize_clike_output(expected)
-    return _python_values_equal(actual, expected)
-
-
-def _collect_sensitive_tokens(value: Any, out: set[str]) -> None:
-    """提取隐藏用例输入/期望中的敏感字面量，防止异常消息回显隐藏数据。"""
-    if value is None or type(value) is bool:
-        return
-    if isinstance(value, (int, float)):
-        token = str(value)
-        if len(token) >= 2:
-            out.add(token)
-        return
-    if isinstance(value, str):
-        stripped = value.strip()
-        if len(stripped) >= 2:
-            out.add(stripped)
-        for line in stripped.splitlines():
-            part = line.strip()
-            if len(part) >= 2:
-                out.add(part)
-        return
-    if isinstance(value, (list, tuple, set)):
-        if value:
-            dumped = json.dumps(list(value), ensure_ascii=False)
-            if len(dumped) >= 3:
-                out.add(dumped)
-            out.add(repr(value))
-        for item in value:
-            _collect_sensitive_tokens(item, out)
-        return
-    if isinstance(value, dict):
-        if value:
-            out.add(json.dumps(value, ensure_ascii=False))
-            out.add(repr(value))
-        for v in value.values():
-            _collect_sensitive_tokens(v, out)
-
-
-def _redact_hidden_error(error_msg: str | None, case: SandboxTestCaseSpec) -> str | None:
-    """脱敏隐藏用例报错文本，避免学生通过 raise Exception(str(inp)) 套取隐藏测试输入。"""
-    if not error_msg:
-        return None
-    tokens: set[str] = set()
-    _collect_sensitive_tokens(case.input, tokens)
-    _collect_sensitive_tokens(case.expected, tokens)
-
-    sanitized = error_msg
-    for tok in sorted(tokens, key=len, reverse=True):
-        if tok in sanitized:
-            sanitized = sanitized.replace(tok, HIDDEN_CASE_REDACTED)
-    return sanitized
+        await _safe_rmtree(run_dir)
 
 
 def _normalize_test_cases(
@@ -845,87 +750,6 @@ def _extract_entry_name(
         name = entry_signature.get("name")
         return str(name) if name else None
     return None
-
-
-def _build_aborted_result(
-    *,
-    active_cases: Sequence[SandboxTestCaseSpec],
-    status: SandboxStatus,
-    exit_code: int,
-    duration_ms: int,
-    stderr_msg: str,
-    stdout_msg: str = "",
-) -> SandboxRunResult:
-    """构造超时、OOM 或编译失败时的标准化脱敏 SandboxRunResult。"""
-    pub_total = sum(1 for c in active_cases if c.is_public)
-    hid_total = len(active_cases) - pub_total
-    case_results = [
-        CaseExecutionResult(
-            case_id=c.case_id,
-            is_public=c.is_public,
-            passed=False,
-            input=c.input if c.is_public else HIDDEN_CASE_REDACTED,
-            expected=c.expected if c.is_public else HIDDEN_CASE_REDACTED,
-            actual=None if c.is_public else HIDDEN_CASE_REDACTED,
-            error=stderr_msg[:500] if c.is_public else _redact_hidden_error(stderr_msg[:500], c),
-            error_line=None,
-        )
-        for c in active_cases
-    ]
-    return SandboxRunResult(
-        ok=False,
-        status=status,
-        exit_code=exit_code,
-        duration_ms=duration_ms,
-        passed_count=0,
-        total_count=len(active_cases),
-        pass_rate=0.0,
-        public_passed=0,
-        public_total=pub_total,
-        hidden_passed=0,
-        hidden_total=hid_total,
-        stdout=stdout_msg[:MAX_OUTPUT_CHARS],
-        stderr=stderr_msg[:MAX_OUTPUT_CHARS],
-        case_results=case_results,
-    )
-
-
-def _build_case_execution_result(
-    *,
-    case: SandboxTestCaseSpec,
-    passed: bool,
-    actual_val: Any,
-    err_msg: str | None,
-    err_line: int | None,
-    language: ProgrammingLanguage,
-) -> CaseExecutionResult:
-    """按公私可见性构造单条用例执行结果（隐藏用例强制三重脱敏）。"""
-    if case.is_public:
-        display_actual = (
-            _normalize_clike_output(actual_val)
-            if (language in ("c", "cpp") and actual_val is not None)
-            else actual_val
-        )
-        return CaseExecutionResult(
-            case_id=case.case_id,
-            is_public=True,
-            passed=passed,
-            input=case.input,
-            expected=case.expected,
-            actual=display_actual if err_msg is None else None,
-            error=err_msg,
-            error_line=err_line,
-        )
-    return CaseExecutionResult(
-        case_id=case.case_id,
-        is_public=False,
-        passed=passed,
-        input=HIDDEN_CASE_REDACTED,
-        expected=HIDDEN_CASE_REDACTED,
-        actual=HIDDEN_CASE_REDACTED,
-        error=_redact_hidden_error(err_msg, case),
-        error_line=err_line,
-    )
 
 
 async def _compile_clike_once_for_batch(
@@ -1419,154 +1243,3 @@ async def run_tests_in_sandbox(
         stderr=agg_stderr,
         case_results=case_results,
     )
-
-
-def _parse_docker_created_utc(created_raw: str) -> datetime | None:
-    """解析 Docker 容器 Created ISO-8601 时间戳并严格归一化为 UTC aware datetime。"""
-    if not created_raw:
-        return None
-    cleaned = created_raw.strip()
-    if cleaned.endswith("Z"):
-        cleaned = f"{cleaned[:-1]}+00:00"
-    cleaned = _ISO_NANO_RE.sub(r".\1", cleaned)
-    try:
-        dt = datetime.fromisoformat(cleaned)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
-
-
-async def cleanup_orphan_containers(
-    max_age_sec: int = 60,
-    *,
-    run_id: str | None = None,
-    now_utc: datetime | None = None,
-) -> int:
-    """清理存活时间超过 max_age_sec 的 educode.sandbox=true 孤儿容器（严格基于 UTC 时间差计算）。"""
-    global _DOCKER_CLIENT
-    try:
-        client = await _get_docker_client()
-        labels: list[str] = ["educode.sandbox=true"]
-        if run_id:
-            labels.append(f"educode.run_id={run_id}")
-        containers = await asyncio.to_thread(
-            client.containers.list,
-            all=True,
-            filters={"label": labels},
-        )
-    except (DockerException, OSError):
-        _drop_docker_client_ref()
-        return 0
-    if now_utc is None:
-        ref_utc = datetime.now(UTC)
-    elif now_utc.tzinfo is None:
-        ref_utc = now_utc.replace(tzinfo=UTC)
-    else:
-        ref_utc = now_utc.astimezone(UTC)
-    removed_count = 0
-
-    for container in containers:
-        attrs = getattr(container, "attrs", None) or {}
-        created_raw = str(attrs.get("Created", ""))
-        created_utc = _parse_docker_created_utc(created_raw)
-        if created_utc is None:
-            continue
-        age_sec = (ref_utc - created_utc).total_seconds()
-        if age_sec > float(max_age_sec):
-            await _force_remove_container(container)
-            removed_count += 1
-
-    return removed_count
-
-
-def _cleanup_stale_runtime_dirs_sync(
-    max_age_sec: int,
-    runtime_dir: Path,
-) -> tuple[int, int]:
-    """清理宿主机临时运行目录中超期的沙箱子目录（缓解 Windows 句柄锁残留 M-04）。"""
-    if not runtime_dir.exists() or not runtime_dir.is_dir():
-        return 0, 0
-    cutoff_ts = time.time() - float(max_age_sec)
-    removed_dirs = 0
-    freed_bytes = 0
-    for child in list(runtime_dir.iterdir()):
-        if not child.is_dir():
-            continue
-        try:
-            st = child.stat()
-        except OSError:
-            continue
-        if st.st_mtime >= cutoff_ts:
-            continue
-        dir_bytes = 0
-        for fp in child.rglob("*"):
-            if fp.is_file():
-                with contextlib.suppress(OSError):
-                    dir_bytes += fp.stat().st_size
-        if _safe_rmtree_sync(child, retries=3):
-            removed_dirs += 1
-            freed_bytes += dir_bytes
-    return removed_dirs, freed_bytes
-
-
-async def cleanup_stale_runtime_dirs(
-    max_age_sec: int = 60,
-    runtime_dir: Path | None = None,
-) -> tuple[int, int]:
-    """异步清理超期的宿主机沙箱临时运行子目录，返回 (清理目录数, 释放字节数)。"""
-    target_dir = (runtime_dir or get_runtime_dir()).resolve()
-    return await asyncio.to_thread(_cleanup_stale_runtime_dirs_sync, max_age_sec, target_dir)
-
-
-def _inspect_sandbox_health_sync(max_age_sec: int, image_name: str) -> dict[str, Any]:
-    """探测 Docker 守护进程、沙箱镜像、活跃及孤儿容器数量（供管理员看板展示）。"""
-    try:
-        client = _get_or_init_docker_client_sync()
-        client.ping()
-    except Exception:
-        _drop_docker_client_ref()
-        return {
-            "docker_ok": False,
-            "image_ready": False,
-            "active_containers": 0,
-            "orphan_containers": 0,
-        }
-
-    image_ready = False
-    with contextlib.suppress(Exception):
-        client.images.get(image_name)
-        image_ready = True
-
-    active_cnt = 0
-    orphan_cnt = 0
-    ref_utc = datetime.now(UTC)
-    with contextlib.suppress(Exception):
-        containers = client.containers.list(all=True, filters={"label": ["educode.sandbox=true"]})
-        for c in containers:
-            attrs = getattr(c, "attrs", None) or {}
-            c_status = str(getattr(c, "status", "")).lower()
-            if c_status == "running":
-                active_cnt += 1
-            created_utc = _parse_docker_created_utc(str(attrs.get("Created", "")))
-            if created_utc is not None and (ref_utc - created_utc).total_seconds() > float(
-                max_age_sec
-            ):
-                orphan_cnt += 1
-
-    return {
-        "docker_ok": True,
-        "image_ready": image_ready,
-        "active_containers": active_cnt,
-        "orphan_containers": orphan_cnt,
-    }
-
-
-async def inspect_sandbox_health(
-    max_age_sec: int = 60,
-    image: str | None = None,
-) -> dict[str, Any]:
-    """异步探测沙箱健康状态（不阻塞事件循环）。"""
-    img = image or _ACTIVE_SANDBOX_CONFIG.image
-    return await asyncio.to_thread(_inspect_sandbox_health_sync, max_age_sec, img)

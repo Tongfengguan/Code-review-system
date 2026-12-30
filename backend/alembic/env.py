@@ -1,4 +1,4 @@
-"""Alembic 异步迁移运行环境（自动读取 settings.DATABASE_URL 与 5 表 Base.metadata）。"""
+"""Alembic 异步迁移运行环境（自动读取 settings.DATABASE_URL 与 12 表 Base.metadata）。"""
 
 from __future__ import annotations
 

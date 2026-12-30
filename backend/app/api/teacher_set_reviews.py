@@ -8,8 +8,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_teacher
 from app.core.database import get_db_session
-from app.core.security import get_current_teacher
 from app.models.user import User
 from app.schemas.enums import SetSubmissionStatus
 from app.schemas.sets import (
@@ -18,7 +18,7 @@ from app.schemas.sets import (
     TeacherSetReviewDetailResponse,
     TeacherSetReviewQueueResponse,
 )
-from app.services.set_service import (
+from app.services.sets import (
     get_teacher_set_review_detail,
     list_teacher_set_review_queue,
     submit_teacher_set_review_decision,

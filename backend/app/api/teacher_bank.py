@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_teacher, parse_optional_enum_filter
 from app.core.database import get_db_session
-from app.core.security import get_current_teacher
 from app.models.user import User
 from app.schemas.assignments import TeacherAssignmentDetailResponse
 from app.schemas.bank import (
@@ -40,15 +40,11 @@ async def get_bank_problems(
     keyword: Annotated[str | None, Query(max_length=128)] = None,
 ) -> list[BankProblemListItemResponse]:
     """查询当前教师私有题库列表（支持按 draft/ready、语言、关键字筛选）。"""
-    parsed_status: BankProblemStatus | None = None
-    if bank_status is not None and bank_status.strip() and bank_status.strip() != "all":
-        try:
-            parsed_status = BankProblemStatus(bank_status.strip())
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"非法的题库状态筛选值: {bank_status}",
-            ) from exc
+    parsed_status = parse_optional_enum_filter(
+        bank_status,
+        BankProblemStatus,
+        label="题库状态",
+    )
 
     return await list_bank_problems(
         db=db,

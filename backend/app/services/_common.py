@@ -7,16 +7,16 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import and_, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.assignment import Assignment
 from app.models.assignment_set import AssignmentSet, AssignmentSetClass, AssignmentSetItem
-from app.models.course_class import ClassStudent
+from app.models.course_class import ClassStudent, CourseClass
 from app.models.review_report import ReviewReport
 from app.models.submission import Submission
 from app.models.user import User
-from app.schemas.enums import AssignmentScope, UserRole
+from app.schemas.enums import AssignmentLanguage, AssignmentScope, UserRole
 from review_engine.schemas import HiddenTestCoarseStatus, compute_hidden_test_status
 
 
@@ -99,6 +99,61 @@ async def get_teacher_owned_assignment(
     return asg
 
 
+def dump_entry_signature(sig: Any, language: AssignmentLanguage) -> dict[str, Any]:
+    """将 Python 入口签名模型/字典序列化为 JSONB 字典，C/C++ 统一归一化为空字典 {}。"""
+    if language != AssignmentLanguage.PYTHON or not sig:
+        return {}
+    if hasattr(sig, "model_dump"):
+        return sig.model_dump(mode="json")
+    if isinstance(sig, dict):
+        return dict(sig)
+    return {}
+
+
+def count_test_cases(raw_cases: list[dict[str, Any]] | None) -> tuple[int, int]:
+    """统计测试用例配置中的 (public_count, hidden_count)。"""
+    pub = 0
+    hid = 0
+    for c in raw_cases or []:
+        if isinstance(c, dict):
+            if bool(c.get("is_public", True)):
+                pub += 1
+            else:
+                hid += 1
+    return pub, hid
+
+
+def exclude_public_training_clause() -> Any:
+    """SQLAlchemy 过滤条件：排除不设截止时间的公开日常训练题（不进教师人工核验队列）。"""
+    return not_(
+        and_(
+            Assignment.scope.in_(
+                [AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value]
+            ),
+            Assignment.deadline.is_(None),
+        )
+    )
+
+
+async def get_teacher_owned_class(
+    db: AsyncSession,
+    class_id: UUID,
+    teacher: User,
+    *,
+    not_found_detail: str = "目标班级不存在",
+    forbidden_detail: str = "权限不足：无权管理其他教师创建的班级",
+) -> CourseClass:
+    """加载教学班级并严格校验其归属当前教师（越权返回 403）。"""
+    cls = (
+        await db.execute(select(CourseClass).where(CourseClass.id == class_id))
+    ).scalar_one_or_none()
+    if cls is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found_detail)
+    if cls.teacher_id != teacher.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=forbidden_detail)
+    return cls
+
+
 async def get_assignment_for_user_access(
     db: AsyncSession,
     assignment_id: UUID,
@@ -108,12 +163,14 @@ async def get_assignment_for_user_access(
     unpublished_detail: str = "作业不存在或尚未发布",
     teacher_forbidden_detail: str = "权限不足：无权访问其他教师创建的作业",
 ) -> Assignment:
-    """按师生角色统一加载作业并执行私有题库隔离、班级归属与教师归属校验。"""
+    """按师生及管理员角色统一加载作业并执行私有题库隔离、班级归属与教师归属校验。"""
     asg = (
         await db.execute(select(Assignment).where(Assignment.id == assignment_id))
     ).scalar_one_or_none()
     if asg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=missing_detail)
+    if current_user.role == UserRole.ADMIN.value:
+        return asg
     if current_user.role == UserRole.STUDENT.value:
         if asg.scope == AssignmentScope.BANK.value or not asg.is_published:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=unpublished_detail)
@@ -124,12 +181,15 @@ async def get_assignment_for_user_access(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=unpublished_detail,
                 )
-    if current_user.role == UserRole.TEACHER.value and asg.teacher_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=teacher_forbidden_detail,
-        )
-    return asg
+        return asg
+    if current_user.role == UserRole.TEACHER.value:
+        if asg.teacher_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=teacher_forbidden_detail,
+            )
+        return asg
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问目标作业")
 
 
 async def lock_submission_group(
@@ -163,6 +223,12 @@ def count_configured_hidden_cases(test_cases_config: list[dict[str, Any]] | None
         for c in (test_cases_config or [])
         if isinstance(c, dict) and not bool(c.get("is_public", True))
     )
+
+
+def build_ilike_pattern(keyword: str) -> str:
+    """转义 LIKE 通配符并构造包含匹配模式（配合 .ilike(..., escape='\\\\') 使用）。"""
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 def compute_report_hidden_status(

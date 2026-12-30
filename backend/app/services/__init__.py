@@ -1,5 +1,6 @@
-"""业务网关服务层汇总导出（涵盖常规 REST 服务、0 LLM 试运行、两段短事务 POST-SSE 与后台巡检）。"""
+"""业务网关服务层汇总导出（常规 REST 服务、0-LLM 试运行、两段短事务 POST-SSE、套题组卷与巡检）。"""
 
+from app.core.database import get_db_session_factory
 from app.services.assignment_service import (
     create_assignment,
     get_assignment_detail_for_user,
@@ -12,16 +13,18 @@ from app.services.leaderboard_service import (
     mask_display_name,
     mask_student_no,
 )
-from app.services.review_service import (
+from app.services.review import (
     PreparedStreamReview,
+    SafeReviewStreamingResponse,
+    StreamLifecycleState,
     create_reviewing_submission_tx1,
     encode_sse_frame,
     finalize_submission_review_tx2,
-    get_db_session_factory,
     get_review_concurrency_semaphore,
     get_review_pipeline,
     mark_submission_failed_tx,
     recover_zombie_reviews,
+    recover_zombie_reviews_with_ids,
     run_assignment_dry_run,
     run_periodic_maintenance_loop,
     stream_submission_review_events,
@@ -39,6 +42,8 @@ from app.services.teacher_service import (
 
 __all__ = [
     "PreparedStreamReview",
+    "SafeReviewStreamingResponse",
+    "StreamLifecycleState",
     "authenticate_and_issue_token",
     "create_assignment",
     "create_reviewing_submission_tx1",
@@ -59,6 +64,7 @@ __all__ = [
     "mask_display_name",
     "mask_student_no",
     "recover_zombie_reviews",
+    "recover_zombie_reviews_with_ids",
     "run_assignment_dry_run",
     "run_periodic_maintenance_loop",
     "stream_submission_review_events",

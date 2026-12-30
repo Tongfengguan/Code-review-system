@@ -5,18 +5,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import api_v1_router
 from app.core.config import settings
-from app.core.database import engine
+from app.core.database import engine, get_db_session_factory
+from app.core.exceptions import register_exception_handlers
 from app.services.review_service import (
     close_shared_llm_clients,
-    get_db_session_factory,
     recover_zombie_reviews,
     run_periodic_maintenance_loop,
 )
@@ -97,6 +99,29 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    register_exception_handlers(application)
+
+    @application.middleware("http")
+    async def attach_request_id_and_timing(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        req_id = (request.headers.get("X-Request-ID") or "").strip()[:64] or uuid.uuid4().hex[:16]
+        request.state.request_id = req_id
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        response.headers["X-Request-ID"] = req_id
+        if response.status_code >= 500 or elapsed_ms >= 2000:
+            logger.warning(
+                "HTTP %s %s -> %d (%dms, request_id=%s)",
+                request.method,
+                request.url.path,
+                response.status_code,
+                elapsed_ms,
+                req_id,
+            )
+        return response
 
     cors_origins = (
         list(settings.CORS_ORIGINS)

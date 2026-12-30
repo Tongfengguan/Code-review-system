@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from app.models.assignment import Assignment
 from app.models.course_class import ClassStudent, CourseClass
+from app.models.review_report import ReviewReport
 from app.models.submission import Submission
 from app.models.teacher_review import TeacherReview
 from app.models.user import User
@@ -40,10 +42,19 @@ from app.schemas.teacher import (
     TopFailedCaseStatDTO,
 )
 from app.services._common import (
+    exclude_public_training_clause,
     get_teacher_owned_assignment,
+    get_teacher_owned_class,
     is_public_training_assignment,
     lock_submission_group,
 )
+from app.services.analytics_helpers import (
+    accumulate_case_failures,
+    build_case_meta_map,
+    resolve_prev_submission_ids,
+)
+
+logger = logging.getLogger(__name__)
 
 
 async def get_teacher_assignment_stats(
@@ -111,7 +122,11 @@ async def get_teacher_assignment_stats(
     sub_stmt = (
         select(Submission)
         .options(
-            selectinload(Submission.review_report),
+            defer(Submission.source_code),
+            selectinload(Submission.review_report).defer(ReviewReport.annotations),
+            selectinload(Submission.review_report).defer(ReviewReport.summary_markdown),
+            selectinload(Submission.review_report).defer(ReviewReport.rubric_scores),
+            selectinload(Submission.review_report).defer(ReviewReport.guardrail_audit),
             selectinload(Submission.teacher_review),
         )
         .where(Submission.assignment_id == assignment_id)
@@ -131,15 +146,7 @@ async def get_teacher_assignment_stats(
         subs_by_student.setdefault(sub.student_id, []).append(sub)
 
     # 构建题目预设用例元数据字典以填充名称、公私属性与定义顺序
-    case_meta: dict[str, dict[str, Any]] = {}
-    for idx, c in enumerate(asg.test_cases_config or []):
-        if isinstance(c, dict) and "case_id" in c:
-            cid = str(c["case_id"])
-            case_meta[cid] = {
-                "name": c.get("name"),
-                "is_public": bool(c.get("is_public", True)),
-                "order": idx,
-            }
+    case_meta = build_case_meta_map(asg.test_cases_config)
 
     total_students = len(all_students)
     submitted_students = 0
@@ -224,27 +231,12 @@ async def get_teacher_assignment_stats(
             test_total_cnt = int(rep.public_total_count + rep.hidden_total_count)
 
             # 按学生最新提交 tool_evidence.tests.case_results 聚合高频失败用例
-            evidence = rep.tool_evidence if isinstance(rep.tool_evidence, dict) else {}
-            tests_obj = evidence.get("tests") if isinstance(evidence, dict) else None
-            case_results = tests_obj.get("case_results") if isinstance(tests_obj, dict) else None
-            if isinstance(case_results, list):
-                seen_in_submission: set[str] = set()
-                for cr in case_results:
-                    if not isinstance(cr, dict) or "case_id" not in cr:
-                        continue
-                    cid = str(cr["case_id"])
-                    if cid in seen_in_submission:
-                        continue
-                    seen_in_submission.add(cid)
-                    case_eval_counts[cid] = case_eval_counts.get(cid, 0) + 1
-                    if not bool(cr.get("passed", False)):
-                        case_fail_counts[cid] = case_fail_counts.get(cid, 0) + 1
-                    if cid not in case_dynamic_meta:
-                        case_dynamic_meta[cid] = {
-                            "name": cr.get("name"),
-                            "is_public": bool(cr.get("is_public", True)),
-                            "order": 9999,
-                        }
+            accumulate_case_failures(
+                rep.tool_evidence,
+                case_eval_counts,
+                case_fail_counts,
+                case_dynamic_meta,
+            )
 
         final_score_val: float | None = None
         reviewed_at_val: datetime | None = None
@@ -363,50 +355,37 @@ async def get_teacher_review_queue(
 ) -> TeacherReviewQueueResponse:
     """分页拉取当前教师归属作业的核验队列（支持按题目与班级筛选，默认排除 superseded）。"""
     if assignment_id is not None:
-        asg = (
-            await db.execute(select(Assignment).where(Assignment.id == assignment_id))
-        ).scalar_one_or_none()
-        if asg is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标作业不存在")
-        if asg.teacher_id != teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="权限不足：无权查看其他教师作业的待审队列",
-            )
+        await get_teacher_owned_assignment(
+            db,
+            assignment_id,
+            teacher,
+            forbidden_detail="权限不足：无权查看其他教师作业的待审队列",
+        )
 
     class_student_filter = None
     if class_id is not None:
-        cls = await db.get(CourseClass, class_id)
-        if cls is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标班级不存在")
-        if cls.teacher_id != teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="权限不足：无权按其他教师的班级筛选核验队列",
-            )
+        await get_teacher_owned_class(
+            db,
+            class_id,
+            teacher,
+            forbidden_detail="权限不足：无权按其他教师的班级筛选核验队列",
+        )
         class_student_filter = Submission.student_id.in_(
             select(ClassStudent.student_id).where(ClassStudent.class_id == class_id)
         )
 
-    # 公开日常训练题（scope='public'/'standalone' 且无截止时间）仅判 AC/WA，不进入教师人工核验队列
-    exclude_public_training = not_(
-        and_(
-            Assignment.scope.in_(
-                [AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value]
-            ),
-            Assignment.deadline.is_(None),
-        )
-    )
-
-    filters = [
+    # 单题核验队列统一排除套题子题（走整组套题核验）与无截止时间的公开日常训练题
+    base_filters: list[Any] = [
         Assignment.teacher_id == teacher.id,
         Assignment.scope != AssignmentScope.SET_ITEM.value,
-        exclude_public_training,
+        exclude_public_training_clause(),
     ]
     if assignment_id is not None:
-        filters.append(Submission.assignment_id == assignment_id)
+        base_filters.append(Submission.assignment_id == assignment_id)
     if class_student_filter is not None:
-        filters.append(class_student_filter)
+        base_filters.append(class_student_filter)
+
+    filters = list(base_filters)
 
     clean_status = (status_param or "").strip()
     if not clean_status or clean_status == "all":
@@ -435,14 +414,9 @@ async def get_teacher_review_queue(
     total = int((await db.execute(total_stmt)).scalar_one() or 0)
 
     pending_filters = [
-        Assignment.teacher_id == teacher.id,
-        exclude_public_training,
+        *base_filters,
         Submission.status == SubmissionStatus.PENDING_TEACHER.value,
     ]
-    if assignment_id is not None:
-        pending_filters.append(Submission.assignment_id == assignment_id)
-    if class_student_filter is not None:
-        pending_filters.append(class_student_filter)
     pending_total_stmt = (
         select(func.count(Submission.id))
         .join(Assignment, Submission.assignment_id == Assignment.id)
@@ -454,9 +428,17 @@ async def get_teacher_review_queue(
         select(Submission)
         .join(Assignment, Submission.assignment_id == Assignment.id)
         .options(
-            selectinload(Submission.assignment),
+            defer(Submission.source_code),
+            selectinload(Submission.assignment).defer(Assignment.description_md),
+            selectinload(Submission.assignment).defer(Assignment.starter_code),
+            selectinload(Submission.assignment).defer(Assignment.reference_solution),
+            selectinload(Submission.assignment).defer(Assignment.rubric_config),
+            selectinload(Submission.assignment).defer(Assignment.test_cases_config),
             selectinload(Submission.student),
-            selectinload(Submission.review_report),
+            selectinload(Submission.review_report).defer(ReviewReport.annotations),
+            selectinload(Submission.review_report).defer(ReviewReport.summary_markdown),
+            selectinload(Submission.review_report).defer(ReviewReport.rubric_scores),
+            selectinload(Submission.review_report).defer(ReviewReport.tool_evidence),
             selectinload(Submission.teacher_review),
         )
         .where(*filters)
@@ -467,37 +449,7 @@ async def get_teacher_review_queue(
     page_subs = (await db.execute(items_stmt)).scalars().all()
 
     # 批量解析同一生同题上一版本 prev_submission_id（支持教师一键查看 Diff）
-    prev_map: dict[UUID, UUID] = {}
-    candidates_for_prev = [s for s in page_subs if s.version_no > 1]
-    if candidates_for_prev:
-        pair_clauses = [
-            and_(
-                Submission.assignment_id == s.assignment_id,
-                Submission.student_id == s.student_id,
-                Submission.version_no < s.version_no,
-            )
-            for s in candidates_for_prev
-        ]
-        prev_stmt = (
-            select(
-                Submission.id,
-                Submission.assignment_id,
-                Submission.student_id,
-                Submission.version_no,
-            )
-            .where(or_(*pair_clauses))
-            .order_by(Submission.version_no.desc())
-        )
-        prev_rows = (await db.execute(prev_stmt)).all()
-        for s in candidates_for_prev:
-            for pr in prev_rows:
-                if (
-                    pr.assignment_id == s.assignment_id
-                    and pr.student_id == s.student_id
-                    and pr.version_no < s.version_no
-                ):
-                    prev_map[s.id] = pr.id
-                    break
+    prev_map = await resolve_prev_submission_ids(db, page_subs)
 
     queue_items: list[TeacherQueueItemDTO] = []
     for sub in page_subs:
@@ -639,6 +591,13 @@ async def submit_teacher_review_decision(
         ) from exc
 
     await db.refresh(new_review)
+    logger.info(
+        "教师单题终审完成 teacher_id=%s submission_id=%s decision=%s final_score=%s",
+        teacher.id,
+        sub.id,
+        new_review.decision,
+        new_review.final_score,
+    )
     return TeacherReviewDecisionResponse(
         review_id=new_review.id,
         submission_id=sub.id,
@@ -729,17 +688,13 @@ async def batch_approve_teacher_reviews(
             )
             continue
 
-        rep = (
+        ai_score_db = (
             await db.execute(
-                select(Submission)
-                .options(selectinload(Submission.review_report))
-                .where(Submission.id == sub.id)
+                select(ReviewReport.ai_score).where(ReviewReport.submission_id == sub.id)
             )
         ).scalar_one_or_none()
         ai_score_raw = (
-            float(rep.review_report.ai_score)
-            if (rep is not None and rep.review_report is not None)
-            else float(asg.ai_pass_threshold)
+            float(ai_score_db) if ai_score_db is not None else float(asg.ai_pass_threshold)
         )
         final_score = round(min(float(asg.max_score), max(0.0, ai_score_raw)), 2)
 
@@ -768,6 +723,12 @@ async def batch_approve_teacher_reviews(
                 )
             )
 
+    logger.info(
+        "教师批量核验完成 teacher_id=%s approved=%d skipped=%d",
+        teacher.id,
+        len(approved_ids),
+        len(skipped_items),
+    )
     return TeacherBatchApproveResponse(
         approved_count=len(approved_ids),
         skipped_count=len(skipped_items),

@@ -69,7 +69,7 @@ async def _check_solution_access(
     - 归属教师：始终可查看与发布。
     - 学生：本人已通过该题（存在 status='correct' 提交）或题目已过截止时间，方可查看与发布。
     """
-    if current_user.role == UserRole.TEACHER.value:
+    if current_user.role in (UserRole.TEACHER.value, UserRole.ADMIN.value):
         return True, True, None
 
     now = datetime.now(UTC)
@@ -105,24 +105,28 @@ def _to_item_response(
     post: SolutionPost,
     assignment: Assignment,
     current_user: User,
+    *,
+    author_override: User | None = None,
 ) -> SolutionPostItemResponse:
+    author = author_override if author_override is not None else post.author
     is_author = post.author_id == current_user.id
     is_owner_teacher = (
         current_user.role == UserRole.TEACHER.value and assignment.teacher_id == current_user.id
     )
+    is_admin = current_user.role == UserRole.ADMIN.value
     return SolutionPostItemResponse(
         id=post.id,
         assignment_id=post.assignment_id,
         author_id=post.author_id,
-        author_display_name=post.author.display_name,
-        author_role=UserRole(post.author.role),
-        author_student_no=post.author.student_no,
+        author_display_name=author.display_name,
+        author_role=UserRole(author.role),
+        author_student_no=author.student_no,
         title=post.title,
         content_md=post.content_md,
         code=post.code,
         language=AssignmentLanguage(post.language),
         can_edit=is_author,
-        can_delete=is_author or is_owner_teacher,
+        can_delete=is_author or is_owner_teacher or is_admin,
         created_at=post.created_at,
         updated_at=post.updated_at,
     )
@@ -192,15 +196,7 @@ async def create_solution_post(
     )
     db.add(post)
     await db.commit()
-
-    refreshed = (
-        await db.execute(
-            select(SolutionPost)
-            .options(selectinload(SolutionPost.author))
-            .where(SolutionPost.id == post.id)
-        )
-    ).scalar_one()
-    return _to_item_response(refreshed, asg, current_user)
+    return _to_item_response(post, asg, current_user, author_override=current_user)
 
 
 async def update_solution_post(
@@ -265,7 +261,8 @@ async def delete_solution_post(
     is_owner_teacher = (
         current_user.role == UserRole.TEACHER.value and asg.teacher_id == current_user.id
     )
-    if not (is_author or is_owner_teacher):
+    is_admin = current_user.role == UserRole.ADMIN.value
+    if not (is_author or is_owner_teacher or is_admin):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="权限不足：仅作者或作业归属教师可删除该题解",

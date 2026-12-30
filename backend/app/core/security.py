@@ -1,29 +1,34 @@
-"""基于 pwdlib (Argon2/Bcrypt) 与 PyJWT 的双角色认证鉴权模块。"""
+"""基于 pwdlib (Argon2/Bcrypt) 与 PyJWT 的三角色密码哈希与令牌签发/校验模块。
+
+说明：FastAPI 路由鉴权依赖已解耦至 ``app.api.deps``，本模块保留兼容导出以免破坏既有引用。
+"""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from functools import lru_cache
+from typing import Any
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from pwdlib.hashers.bcrypt import BcryptHasher
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import ALLOWED_JWT_ALGORITHMS, settings
-from app.core.database import get_db_session, get_db_session_factory
+from app.core.exceptions import UnauthorizedError
 from app.models.user import User
 from app.schemas.enums import UserRole
 
 # 默认使用 Argon2 生成新哈希，同时兼容验证旧 Bcrypt 哈希并支持 verify_and_update 透明升级
 password_hasher = PasswordHash((Argon2Hasher(), BcryptHasher()))
-DUMMY_PASSWORD_HASH = password_hasher.hash("educode_dummy_timing_guard")
-bearer_scheme = HTTPBearer(auto_error=False)
+
+
+@lru_cache(maxsize=1)
+def get_dummy_password_hash() -> str:
+    """懒计算哑密码哈希（用于防账号枚举恒时校验，避免 import 阶段阻塞执行 Argon2）。"""
+    return password_hasher.hash("educode_dummy_timing_guard")
 
 
 def ensure_runtime_jwt_security() -> None:
@@ -99,7 +104,7 @@ def create_access_token(
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
-    """解析并校验 JWT Token，失败统一抛出 401 HTTPException。"""
+    """解析并校验 JWT Token，失败统一抛出 401 UnauthorizedError。"""
     ensure_runtime_jwt_security()
     jwt_handler = _get_jwt_handler()
     try:
@@ -113,24 +118,12 @@ def decode_access_token(token: str) -> dict[str, Any]:
             },
         )
         if not isinstance(payload, dict) or "sub" not in payload or "role" not in payload:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="无效的认证令牌载荷",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            raise UnauthorizedError("无效的认证令牌载荷")
         return payload
     except jwt.ExpiredSignatureError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="登录凭证已过期，请重新登录",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        raise UnauthorizedError("登录凭证已过期，请重新登录") from exc
     except jwt.PyJWTError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="无效的认证令牌",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        raise UnauthorizedError("无效的认证令牌") from exc
 
 
 def extract_token_claims(
@@ -138,20 +131,12 @@ def extract_token_claims(
 ) -> tuple[UUID, dict[str, Any]]:
     """校验 Bearer 认证头并解析用户 UUID 与完整 JWT 载荷。"""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="未提供有效的 Bearer 认证令牌",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise UnauthorizedError("未提供有效的 Bearer 认证令牌")
     payload = decode_access_token(credentials.credentials)
     try:
         user_uuid = UUID(str(payload["sub"]))
     except (ValueError, TypeError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="认证令牌用户标识格式非法",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        raise UnauthorizedError("认证令牌用户标识格式非法") from exc
     return user_uuid, payload
 
 
@@ -163,7 +148,7 @@ def extract_user_id_from_credentials(
     return user_uuid
 
 
-def _ensure_token_not_revoked(payload: dict[str, Any], user: User) -> None:
+def ensure_token_not_revoked(payload: dict[str, Any], user: User) -> None:
     """校验令牌签发时间是否早于账号密码变更或强制下线时间（M-01）。"""
     valid_after = user.token_valid_after
     if valid_after is None:
@@ -176,127 +161,37 @@ def _ensure_token_not_revoked(payload: dict[str, Any], user: User) -> None:
     raw_iat_us = payload.get("iat_us")
     if isinstance(raw_iat_us, int | float):
         if int(raw_iat_us) < int(valid_after_utc.timestamp() * 1_000_000):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="登录凭证已失效（密码已变更或被管理员强制下线），请重新登录",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            raise UnauthorizedError("登录凭证已失效（密码已变更或被管理员强制下线），请重新登录")
         return
     raw_iat = payload.get("iat")
     if isinstance(raw_iat, int | float) and int(raw_iat) < int(valid_after_utc.timestamp()):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="登录凭证已失效（密码已变更或被管理员强制下线），请重新登录",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise UnauthorizedError("登录凭证已失效（密码已变更或被管理员强制下线），请重新登录")
 
 
-async def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> User:
-    """校验 Bearer Token 并加载当前登录用户实体。"""
-    user_uuid, payload = extract_token_claims(credentials)
-    result = await db.execute(select(User).where(User.id == user_uuid))
-    user = result.scalar_one_or_none()
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="当前认证用户不存在或已被移除",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    _ensure_token_not_revoked(payload, user)
-    return user
+_ensure_token_not_revoked = ensure_token_not_revoked
 
 
-async def get_current_student(
-    current_user: Annotated[User, Depends(get_current_user)],
-) -> User:
-    """强制要求当前用户角色为 student，非学生角色一律返回 403 Forbidden。"""
-    if current_user.role != UserRole.STUDENT.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：该接口仅允许学生角色访问",
-        )
-    return current_user
+_DEPS_COMPAT_EXPORTS = frozenset(
+    {
+        "bearer_scheme",
+        "get_current_admin",
+        "get_current_student",
+        "get_current_teacher",
+        "get_current_user",
+        "get_short_lived_admin",
+        "get_short_lived_student",
+        "get_short_lived_teacher",
+        "get_short_lived_user",
+    }
+)
 
 
-async def get_current_teacher(
-    current_user: Annotated[User, Depends(get_current_user)],
-) -> User:
-    """强制要求当前用户角色为 teacher，非教师角色一律返回 403 Forbidden。"""
-    if current_user.role != UserRole.TEACHER.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：该接口仅允许教师角色访问",
-        )
-    return current_user
+def __getattr__(name: str) -> Any:
+    """PEP 562 懒转发：兼容从 app.core.security 导入 FastAPI 鉴权依赖且彻底规避循环导入。"""
+    if name in _DEPS_COMPAT_EXPORTS:
+        from app.api import deps
 
-
-async def get_current_admin(
-    current_user: Annotated[User, Depends(get_current_user)],
-) -> User:
-    """强制要求当前用户角色为 admin，非管理员角色一律返回 403 Forbidden。"""
-    if current_user.role != UserRole.ADMIN.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：该接口仅允许系统管理员访问",
-        )
-    return current_user
-
-
-async def get_short_lived_user(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-    session_factory: Annotated[
-        async_sessionmaker[AsyncSession],
-        Depends(get_db_session_factory),
-    ],
-) -> User:
-    """零长连接驻留鉴权依赖：查完用户即刻关闭会话，专用于 SSE、Docker 沙箱与 ZIP 文件处理路由。"""
-    user_uuid, payload = extract_token_claims(credentials)
-    async with session_factory() as db:
-        user = (await db.execute(select(User).where(User.id == user_uuid))).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="当前认证用户不存在或已被移除",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    _ensure_token_not_revoked(payload, user)
-    return user
-
-
-async def get_short_lived_student(
-    current_user: Annotated[User, Depends(get_short_lived_user)],
-) -> User:
-    """零长连接驻留的学生角色鉴权依赖。"""
-    if current_user.role != UserRole.STUDENT.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：该接口仅允许学生角色访问",
-        )
-    return current_user
-
-
-async def get_short_lived_teacher(
-    current_user: Annotated[User, Depends(get_short_lived_user)],
-) -> User:
-    """零长连接驻留的教师角色鉴权依赖。"""
-    if current_user.role != UserRole.TEACHER.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：该接口仅允许教师角色访问",
-        )
-    return current_user
-
-
-async def get_short_lived_admin(
-    current_user: Annotated[User, Depends(get_short_lived_user)],
-) -> User:
-    """零长连接驻留的系统管理员角色鉴权依赖。"""
-    if current_user.role != UserRole.ADMIN.value:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：该接口仅允许系统管理员访问",
-        )
-    return current_user
+        return getattr(deps, name)
+    if name == "DUMMY_PASSWORD_HASH":
+        return get_dummy_password_hash()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

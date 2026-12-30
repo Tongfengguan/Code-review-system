@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from review_engine.sandbox_runner import SandboxRuntimeConfig, configure_sandbox
+from review_engine.sandbox_runner import SandboxRuntimeConfig
 
 DEV_ENV_NAME = "development"
 INSECURE_DEFAULT_JWT_SECRET = "replace_with_at_least_32_bytes_random_secret_key"
@@ -26,6 +26,9 @@ MIN_PRODUCTION_JWT_SECRET_BYTES_BY_ALG: dict[str, int] = {
 ALLOWED_JWT_ALGORITHMS = frozenset(MIN_PRODUCTION_JWT_SECRET_BYTES_BY_ALG.keys())
 _SECRET_CONFIG_FIELDS = frozenset(
     {"JWT_SECRET", "POSTGRES_PASSWORD", "DATABASE_URL", "LLM_API_KEY"}
+)
+LLM_API_KEY_PLACEHOLDERS = frozenset(
+    {"", "填入你的API_KEY", "your_api_key_here", "replace_me"}
 )
 DEMO_USERNAMES = frozenset(
     {"T2018042", *(f"202330{i:04d}" for i in range(1, 60))}
@@ -76,6 +79,10 @@ class Settings(BaseSettings):
         ),
         repr=False,
     )
+    DB_POOL_SIZE: int = Field(default=10, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(default=20, ge=0, le=200)
+    DB_POOL_RECYCLE_SEC: int = Field(default=1800, ge=60)
+    DB_POOL_TIMEOUT_SEC: int = Field(default=30, ge=1)
 
     # 3. JWT 认证鉴权配置
     JWT_SECRET: str = Field(default=INSECURE_DEFAULT_JWT_SECRET, repr=False)
@@ -237,6 +244,11 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def llm_api_key_configured(self) -> bool:
+        """是否已配置非占位值的有效大模型 API Key。"""
+        return (self.LLM_API_KEY or "").strip() not in LLM_API_KEY_PLACEHOLDERS
+
+    @property
     def runtime_dir(self) -> Path:
         """跨平台宿主机沙箱临时运行目录（默认回退至系统临时目录下的 educode_runtime）。"""
         if self.EDUCODE_RUNTIME_DIR and self.EDUCODE_RUNTIME_DIR.strip():
@@ -263,10 +275,8 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """获取单例全局配置对象，并将沙箱配置同步注入 review_engine 内核。"""
-    loaded = Settings()
-    configure_sandbox(loaded.to_sandbox_config())
-    return loaded
+    """获取单例全局配置对象（纯只读加载，不在 import 期触发外部模块全局副作用）。"""
+    return Settings()
 
 
 settings = get_settings()

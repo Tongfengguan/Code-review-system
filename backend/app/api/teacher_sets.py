@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_teacher, parse_optional_enum_filter
 from app.core.database import get_db_session
-from app.core.security import get_current_teacher
 from app.models.user import User
 from app.schemas.enums import SetSubmissionStatus
 from app.schemas.sets import (
@@ -19,7 +19,7 @@ from app.schemas.sets import (
     TeacherSetListItemResponse,
     TeacherSetStatsResponse,
 )
-from app.services.set_service import (
+from app.services.sets import (
     create_teacher_set,
     delete_teacher_set,
     get_teacher_set_detail,
@@ -106,15 +106,11 @@ async def get_set_stats(
     keyword: Annotated[str | None, Query(max_length=64)] = None,
 ) -> TeacherSetStatsResponse:
     """查看套题各班学生作答进度、单题 AI 达标与加权总分学情统计。"""
-    parsed_status: SetSubmissionStatus | None = None
-    if status_param is not None and status_param.strip() and status_param.strip() != "all":
-        try:
-            parsed_status = SetSubmissionStatus(status_param.strip())
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"非法的套题学情状态筛选值: {status_param}",
-            ) from exc
+    parsed_status = parse_optional_enum_filter(
+        status_param,
+        SetSubmissionStatus,
+        label="套题学情状态",
+    )
 
     return await get_teacher_set_stats(
         db=db,

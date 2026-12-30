@@ -1,5 +1,11 @@
-"""FastAPI 业务网关 15 个 REST/POST-SSE 接口 DTO 与 5 表枚举契约汇总导出。"""
+"""FastAPI 业务网关 REST/POST-SSE 接口 DTO 与 12 表枚举契约汇总导出。"""
 
+from app.schemas._validators import (
+    MAX_CUSTOM_RUN_PAYLOAD_BYTES,
+    MAX_TEST_CASE_COUNT,
+    validate_assignment_rules,
+    validate_json_payload_size,
+)
 from app.schemas.assignments import (
     AssignmentCreateRequest,
     AssignmentListItemResponse,
@@ -17,6 +23,9 @@ from app.schemas.auth import (
 from app.schemas.enums import (
     AssignmentLanguage,
     AssignmentPolicyLevel,
+    AssignmentScope,
+    BankProblemStatus,
+    SetSubmissionStatus,
     StudentAssignmentViewStatus,
     SubmissionStatus,
     TeacherDecision,
@@ -26,6 +35,12 @@ from app.schemas.leaderboard import (
     LeaderboardEntryResponse,
     LeaderboardResponse,
 )
+from app.schemas.profile import (
+    ProfileProblemScope,
+    PublicProblemSortBy,
+    PublicProblemStatusFilter,
+)
+from app.schemas.sets import SetItemSnapshot
 from app.schemas.submissions import (
     DryRunRequest,
     DryRunResponse,
@@ -49,7 +64,6 @@ from app.schemas.submissions import (
     validate_source_code_size,
 )
 from app.schemas.teacher import (
-    MAX_CUSTOM_RUN_PAYLOAD_BYTES,
     StatusDistributionDTO,
     StudentAssignmentStatRowDTO,
     TeacherAssignmentStatsResponse,
@@ -67,13 +81,19 @@ __all__ = [
     "AssignmentLanguage",
     "AssignmentListItemResponse",
     "AssignmentPolicyLevel",
+    "AssignmentScope",
     "AssignmentUpdateRequest",
+    "BankProblemStatus",
     "DryRunRequest",
     "DryRunResponse",
     "LeaderboardEntryResponse",
     "LeaderboardResponse",
     "LoginRequest",
     "MAX_CUSTOM_RUN_PAYLOAD_BYTES",
+    "MAX_TEST_CASE_COUNT",
+    "ProfileProblemScope",
+    "PublicProblemSortBy",
+    "PublicProblemStatusFilter",
     "PublicTestCaseDTO",
     "ReviewReportDetailResponse",
     "SSEAnnotationPayload",
@@ -84,6 +104,8 @@ __all__ = [
     "SSEStageProgressPayload",
     "SSESummaryChunkPayload",
     "SSEToolResultPayload",
+    "SetItemSnapshot",
+    "SetSubmissionStatus",
     "StatusDistributionDTO",
     "StudentAssignmentDetailResponse",
     "StudentAssignmentStatRowDTO",
@@ -110,6 +132,8 @@ __all__ = [
     "UserProfileResponse",
     "UserRole",
     "ZipTestCaseParseResponse",
+    "validate_assignment_rules",
+    "validate_json_payload_size",
     "validate_safe_source_filename",
     "validate_source_code_size",
 ]

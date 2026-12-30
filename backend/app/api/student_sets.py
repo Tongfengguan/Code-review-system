@@ -8,15 +8,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_student
 from app.core.database import get_db_session
-from app.core.security import get_current_student
 from app.models.user import User
 from app.schemas.sets import (
     StudentSetDetailResponse,
     StudentSetListItemResponse,
     StudentSetSubmitResponse,
 )
-from app.services.set_service import (
+from app.services.sets import (
     get_student_set_detail,
     list_student_sets,
     submit_student_set,

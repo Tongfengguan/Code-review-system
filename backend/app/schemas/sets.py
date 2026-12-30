@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.enums import (
     AssignmentLanguage,
@@ -15,6 +15,24 @@ from app.schemas.enums import (
     TeacherDecision,
 )
 from review_engine.schemas import EntrySignatureSpec
+
+
+class SetItemSnapshot(BaseModel):
+    """SetSubmission.item_snapshots JSONB 单项类型化模型（取代散落的裸 dict 读取）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    assignment_id: str
+    set_item_id: str | None = None
+    title: str | None = None
+    weight_percent: float = 0.0
+    max_score: float | None = None
+    submission_id: str | None = None
+    version_no: int | None = None
+    ai_score: float = 0.0
+    final_score: float | None = None
+    weighted_ai_score: float = 0.0
+    needs_revision: bool = False
 
 
 class SetClassBriefDTO(BaseModel):
