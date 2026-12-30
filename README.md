@@ -46,7 +46,7 @@ EduCode 面向《程序设计基础》《数据结构与算法》等高校实践
 - 📡 **先护栏后推流的 POST-SSE**：所有 `annotation` 与 `summary_chunk` 事件都在护栏校验完成后才下发，不会把未经检查的模型文本透传给学生；流式期间不占用数据库连接并带 15s 心跳，支持同代码 `code_sha256` 历史有效报告 0-Token 秒级缓存复用。
 - 📦 **加固 Docker 沙箱**：无网络、只读根文件系统、非特权用户、丢弃全部 capabilities、PID / 内存 / CPU 硬限额、挂钟超时强杀与孤儿容器巡检；每次执行注入动态随机 `sentinel_nonce` 哨兵（Python 隔离子进程运行防 `os._exit(0)` 伪造，C/C++ 单次编译多容器只读复用 `/runner_bin/app_bin:ro`），并将 `DockerException` 脱敏收口为 `infra_error`。
 - 🙈 **隐藏用例多级脱敏与单用例隔离**：每条用例运行在独立一次性容器中，仅挂载剥离 `expected` 后的单条纯输入 `case.json`（断言在宿主机内存完成）；落库证据屏蔽为 `[HIDDEN_CASE_REDACTED]`，学生端接口与 AI Prompt 仅暴露粗粒度隐藏状态 `hidden_test_status`（零隐藏 `case_id` 与精确计数外泄），归属教师核验端按题库动态回填隐藏输入与期望。
-- 👩‍🏫 **师生双端全链路闭环（含班级、私有题库与组卷加权）**：学生端含班级作业大厅、套题作答与整组提交页、公开题库（稳定题号 `P001`…）、个人中心（含「我的班级」与得分走势）、Monaco 工作台（试运行 0 LLM、版本 Diff、过截止或 `correct` 解锁参考解与题解区）与脱敏排行榜；教师端含教师注册、班级管理（班级码、批量建号入班与已有学生勾选入班）、私有题库（`draft`/`ready` 对学生绝对不可见）、作业组卷与多班发布（权重和 100%、快照副本隔离防改题污染）、公开/独立题管理（含 `.zip` 导题）、人工核验台（套题整组勾题打回/调分加权终审 + 单题终审双模式及自定义输入试运行）与套题分班/单题学情统计。
+- 👩‍🏫 **学生 / 教师 / 管理员三端全链路闭环（含班级、私有题库、组卷加权与运维治理）**：学生端含班级作业大厅、套题作答与整组提交页、公开题库（稳定题号 `P001`…，支持日常训练 **AC / WA 即时判题**）、个人中心（含「我的班级」、得分走势与自助改密）、Monaco 工作台（试运行与自定义输入自测 0 LLM、版本 Diff、过截止或 `correct` 解锁参考解与题解区）与脱敏排行榜；教师端含班级管理（班级码、批量建号入班、已有学生勾选入班与本班学生密码重置）、私有题库（`draft`/`ready` 对学生绝对不可见，支持克隆与一键发布到公开题库）、作业组卷与多班发布（权重和 100%、快照副本隔离防改题污染）、公开/独立题管理（含 `.zip` 模板下载与导题、参考答案 std 一键验题）、人工核验台（套题整组勾题打回/调分加权终审 + 单题批量通过/核验双模式及自定义输入试运行）与套题分班/单题学情统计（含组卷极值洞察）；系统管理员端提供**系统运维看板**（全站资产/提交趋势/6 项基础设施健康探针/僵尸评审回收/孤儿沙箱清理）与**全站账号管理**（统一开通教师/学生账号、高熵临时密码重置与 JWT 强制下线）。
 - 🎨 **现代化交互体验**：全站采用「幽灵斗篷 · 奶油雾紫」暖象牙主题，集成 `markdown-it` + **KaTeX 数学公式渲染** + `DOMPurify` 安全净化；编码工作台支持题面栏与 AI 反馈栏双侧独立收起展开，并在试运行与 AI 初审节点提供**趣味贴纸互动弹窗（`MascotFeedbackPopup`）**。
 - 🔁 **并发与状态一致性**：`submissions` 上 3 个部分唯一索引，配合流式信号量零泄漏控制、两段短事务和跨 `tx1`/`tx2`/教师终审统一的组级 `SELECT ... FOR UPDATE` 行锁，防止重复入队、双击并发、Read Committed 竞态与旧提交残留；套题子题支持 `ai_passed` 历次最高分暂存与整组 `set_submissions` 锁定流转；3 分钟僵尸态自动回收。
 
@@ -74,29 +74,31 @@ stateDiagram-v2
 
 ## 🖥️ 页面一览
 
-界面在紧凑刷题平台骨架基础上升级为**「幽灵斗篷 · 奶油雾紫」暖象牙主题**（暖象牙画纸 `#F6F2EA` × 云朵白卡片 `#FFFDF9` × 雾紫主色 `#6C618A` × 暖炭紫暗色编辑器栏 `#282630`），内置 **KaTeX 数学公式渲染**与**趣味贴纸反馈弹窗**，师生双端共包含 **13 个路由视图页面**（通用 2 页 + 学生端 4 页 + 教师端 7 页）：
+界面在紧凑刷题平台骨架基础上升级为**「幽灵斗篷 · 奶油雾紫」暖象牙主题**（暖象牙画纸 `#F6F2EA` × 云朵白卡片 `#FFFDF9` × 雾紫主色 `#6C618A` × 暖炭紫暗色编辑器栏 `#282630`），内置 **KaTeX 数学公式渲染**与**趣味贴纸反馈弹窗**，三端共包含 **15 个路由视图页面**（通用 2 页 + 学生端 4 页 + 教师端 7 页 + 管理员端 2 页）：
 
 | 角色 | 页面 | 路由与功能 |
 | --- | --- | --- |
-| 通用 | **登录与教师注册页** `LoginView` | `/login` · 学生 / 教师登录并按角色分流；支持教师凭教师号与手机号注册新账号 |
-| 通用 | **公开题库** `PublicProblemsView` | `/problems` · 长期开放训练题检索（固定题号 `P001`…）、语言 / 完成度筛选排序（教师端区分本人发布题目与跨教师只读保护） |
+| 通用 | **三角色统一登录页** `LoginView` | `/login` · 学生 / 教师 / 管理员三角色切换登录并按角色分流（免鉴权教师自助注册已按 C-01 安全收口关闭，教师账号由管理员统一开通） |
+| 通用 | **公开题库** `PublicProblemsView` | `/problems` · 长期开放训练题（AC / WA 即时判题）与公开练习题检索（固定题号 `P001`…）、语言 / 完成度筛选排序（教师端区分本人发布题目与跨教师只读保护） |
 | 学生 | **班级作业大厅** `AssignmentHallView` | `/hall` · 展示所在班级收到的已发布作业套题进度、独立作业卡片与脱敏 Top 10 排行榜 |
 | 学生 | **套题作答与提交页** `StudentSetDetailView` | `/sets/:setId` · 查看套题各题权重占比、单题历史最高 AI 达标分、实时加权总分，整组达标后一键送审 |
-| 学生 | **个人中心** `StudentProfileView` | `/profile` · 个人信息、「我的班级」进度统计、做题完成度、得分走势、我的题目与全局历史提交检索 |
-| 学生 | **编码与 AI 初审工作台** `StudentWorkbenchView` | `/workbench/:assignmentId` · Monaco 编辑器（Python / C / C++）、套题上下文切换栏、题面 / AI 反馈双侧独立收起展开、KaTeX 公式渲染、试运行公开用例、POST-SSE 提交、4 步进度条、行级批注与 Hover 引导、Rubric 分项、趣味贴纸互动反馈弹窗、历史版本 Diff、参考解与题解区 |
-| 教师 | **人工核验台** `TeacherReviewQueueView` | `/teacher/queue` · 支持**套题整组核验**（`TeacherSetReviewPanel`，分班筛选、勾题打回重做或调分加权通过）与**单题终审队列**（`ReviewWorkspacePanel`）双模式同屏核验，内置可折叠教师自定义输入 0-LLM 自测面板 |
-| 教师 | **班级管理** `TeacherClassesView` | `/teacher/classes` · 教学班级 CRUD、班级码管理、批量导入新学生建号入班、检索勾选全校已有学生入班、成员移除与套题进度查看 |
-| 教师 | **私有题库** `TeacherProblemBankView` | `/teacher/bank` · 教师专属私有题库（`draft` 编辑中 / `ready` 已完成状态管理），对学生绝对不可见，供组卷安全复用 |
+| 学生 | **个人中心** `StudentProfileView` | `/profile` · 个人信息、「我的班级」进度统计、做题完成度、得分走势、我的题目、全局历史提交检索与自助修改密码 |
+| 学生 | **编码与 AI 初审工作台** `StudentWorkbenchView` | `/workbench/:assignmentId` · Monaco 编辑器（Python / C / C++）、套题上下文切换栏、题面 / AI 反馈双侧独立收起展开、KaTeX 公式渲染、试运行公开用例、自定义输入 0-AI 自测、POST-SSE 提交、4 步进度条、行级批注与 Hover 引导、Rubric 分项、趣味贴纸互动反馈弹窗、历史版本 Diff、参考解与题解区 |
+| 教师 | **人工核验台** `TeacherReviewQueueView` | `/teacher/queue` · 支持**套题整组核验**（`TeacherSetReviewPanel`，分班筛选、勾题打回重做或调分加权通过）与**单题终审队列**（`ReviewWorkspacePanel`，支持批量终审通过）双模式同屏核验，内置可折叠教师自定义输入 0-LLM 自测面板 |
+| 教师 | **班级管理** `TeacherClassesView` | `/teacher/classes` · 教学班级 CRUD、班级码管理、批量导入新学生建号入班、检索勾选全校已有学生入班、本班学生密码重置、成员移除与套题进度查看 |
+| 教师 | **私有题库** `TeacherProblemBankView` | `/teacher/bank` · 教师专属私有题库（`draft` 编辑中 / `ready` 已完成状态管理），对学生绝对不可见，支持一键克隆与一键发布为公开题 |
 | 教师 | **作业组卷与发布** `TeacherSetsView` | `/teacher/sets` · 从私有题库 `ready` 题目选题、配置总和严格 100% 百分比权重（`SetComposeDrawer`）、多选班级发布与快照副本隔离 |
-| 教师 | **套题分班学情** `TeacherSetStatsView` | `/teacher/sets/:setId/stats` · 按班级查看套题完成率、通过人数、各题 AI 达标分与加权总分明细 |
-| 教师 | **公开题与独立作业管理** `TeacherAssignmentManageView` | `/teacher/assignments` · 抽屉式发题表单（语言、结构化 Markdown 题面、`starter_code`、`reference_solution`、入口签名、Rubric、公开 / 隐藏用例与 `.zip` 批量导入、`ai_pass_threshold`、可选 `deadline`）+ **一键批量导入学生账号弹窗** |
-| 教师 | **单题学情统计** `TeacherAssignmentStatsView` | `/teacher/assignments/:assignmentId/stats` · 提交率、终审正确率、AI 过关率、均分 / 人均提交、状态分布、**高频失败用例 Top 3**、学生明细 |
+| 教师 | **套题分班学情** `TeacherSetStatsView` | `/teacher/sets/:setId/stats` · 按班级查看套题完成率、通过人数、组卷极值洞察、各题 AI 达标分与加权总分明细 |
+| 教师 | **公开题与独立作业管理** `TeacherAssignmentManageView` | `/teacher/assignments` · 抽屉式发题表单（语言、结构化 Markdown 题面、`starter_code`、`reference_solution`、入口签名、Rubric、公开 / 隐藏用例、标准 `.zip` 模板下载与批量导入、参考答案一键验题、`ai_pass_threshold`、可选 `deadline`）+ **一键批量导入学生账号弹窗** |
+| 教师 | **单题学情统计** `TeacherAssignmentStatsView` | `/teacher/assignments/:assignmentId/stats` · 提交率、终审正确率、AI 过关率、均分 / 人均提交、状态分布、**高频失败用例 Top 3**、学生明细与报告预览弹窗 |
+| 管理员 | **系统运维看板** `AdminDashboardView` | `/admin/dashboard` · 全站三角色账号规模、教学资产与累计提交统计、近 14 天活跃趋势与状态分布、6 项基础设施健康探针、一键回收僵尸评审任务与清理沙箱孤儿容器/临时目录 |
+| 管理员 | **全站账号管理** `AdminUsersView` | `/admin/users` · 按角色与关键词检索全站账号、统一开通教师/学生/管理员账号、编辑资料、重置高熵临时密码、强制会话下线（JWT 吊销）与安全删除（拦截误删名下有作业教师） |
 
 ### 界面截图
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/login.png" alt="登录页"><br><sub>登录与教师注册页</sub></td>
+    <td align="center"><img src="docs/screenshots/login.png" alt="登录页"><br><sub>统一登录页</sub></td>
     <td align="center"><img src="docs/screenshots/hall.png" alt="作业大厅"><br><sub>学生 · 作业大厅</sub></td>
   </tr>
   <tr>
@@ -161,17 +163,17 @@ flowchart LR
 ```text
 Code review system/
 ├── backend/
-│   ├── app/              # FastAPI 网关：api(15 路由模块 / 53 个 /api/v1 接口) / core / models(12 表) /
-│   │                     #   schemas / services(含 _common、班级/题库/组卷编排) / scripts(seed_db, seed_demo_class)
+│   ├── app/              # FastAPI 网关：api(16 路由模块 / 70 个 /api/v1 接口) / core / models(12 表) /
+│   │                     #   schemas / services(含 _common、管理员运维、班级/题库/组卷与评审拆分子包) / scripts(seed_db, seed_demo_class)
 │   ├── review_engine/    # 独立 AI 评审内核：schemas / redaction / static_analyzer / sandbox_runner /
 │   │                     #   truncator / llm_client / guardrails / pipeline
-│   └── alembic/          # 异步迁移（0001 ~ 0005）
+│   └── alembic/          # 异步迁移（0001 ~ 0006）
 ├── sandbox/              # Dockerfile + 容器内双语言执行器 exec_runner.py（含 Nonce 哨兵与 Python 子进程隔离）
-├── frontend/             # Vue 3 + Pinia + Element Plus + Monaco + KaTeX（奶油雾紫主题、13 个路由视图与共享组件/composables）
+├── frontend/             # Vue 3 + Pinia + Element Plus + Monaco + KaTeX（奶油雾紫主题、15 个路由视图与共享组件/composables）
 ├── datasets/             # seed_assignments.json（4 道课程题）/ public_problems.json（5 道 C++ 公开训练题）/
 │                         #   eval_20_samples.jsonl（20 份对比评测样本）/ demo_class_plans.json（50 人演示班级数据方案）
 ├── scripts/              # 一键启动编排 (start_dev.py)、20 份对比评测脚本与实测报告
-├── tests/                # 16 个测试文件（224 离线 + 4 live_llm）：FN-01~08 / SEC-01~06 / 班级题库组卷 / 扩展接口与 ISS 回归
+├── tests/                # 20 个测试文件（260 离线 + 4 live_llm）：FN-01~08 / SEC-01~06 / 管理员运维 / 班级题库组卷 / 扩展接口与 ISS 回归
 ├── start.ps1             # Windows PowerShell 一键启动入口
 ├── start.bat             # Windows 资源管理器双击一键启动入口
 ├── docker-compose.yml    # PostgreSQL 16
@@ -267,7 +269,7 @@ npm run dev
 
 ### 演示账号与班级种子数据
 
-`python -m app.scripts.seed_db` 会幂等创建 1 名教师（`T2018042`）、3 名学生（`2023300057` / `2023300058` / `2023300059`，默认密码均为 `123456`），4 道课程作业（`datasets/seed_assignments.json`）与 5 道 C++ 无截止公开训练题（`datasets/public_problems.json`），以及 **2 个演示班级（`SE2023-01` 2023级软件工程1班 / `CS2023-02` 2023级计算机科学2班）、教师私有题库（4 道 `ready` + 1 道 `draft` 草稿）与 2 套分班作业套题**。若答辩演示需要更饱满的 50 人班级学情与排行榜数据，还可在 `backend/` 目录下额外执行 `python -m app.scripts.seed_demo_class`（仅限 `APP_ENV=development`，方案外置于 `datasets/demo_class_plans.json`），幂等补充 47 名学生账号（`2023300001`~`2023300047`，密码 `123456`）及多版本提交、典型错误报告、教师终审记录与示范题解。**演示账号与默认密码仅用于本地开发与答辩演示，请勿在公开部署中使用。**
+`python -m app.scripts.seed_db` 会幂等创建 1 名系统管理员（`admin` / `admin`）、1 名教师（`T2018042`）、3 名学生（`2023300057` / `2023300058` / `2023300059`，教师与学生默认密码均为 `123456`），4 道课程作业（`datasets/seed_assignments.json`）与 5 道 C++ 无截止公开训练题（`datasets/public_problems.json`），以及 **2 个演示班级（`SE2023-01` 2023级软件工程1班 / `CS2023-02` 2023级计算机科学2班）、教师私有题库（4 道 `ready` + 1 道 `draft` 草稿）与 2 套分班作业套题**。若答辩演示需要更饱满的 50 人班级学情与排行榜数据，还可在 `backend/` 目录下额外执行 `python -m app.scripts.seed_demo_class`（仅限 `APP_ENV=development`，方案外置于 `datasets/demo_class_plans.json`），幂等补充 47 名学生账号（`2023300001`~`2023300047`，密码 `123456`）及多版本提交、典型错误报告、教师终审记录与示范题解。**演示账号与默认密码仅用于本地开发与答辩演示，请勿在公开部署中使用。**
 
 ## ⚙️ 配置说明
 
@@ -292,7 +294,7 @@ npm run dev
 
 ## 🔌 API 概览
 
-接口前缀为 `/api/v1`，共 **53 个 `/api/v1` 接口**（**15 个核心业务闭环接口** + **12 个账号管理、教学协同与训练扩展接口** + **26 个班级管理、私有题库与作业组卷加权评审接口**，另含 `GET /health` 存活探针共 54 个端点），通过 JWT Bearer 鉴权并校验 `student` / `teacher` 角色、班级可见性与教师归属隔离：
+接口前缀为 `/api/v1`，共 **70 个 `/api/v1` 接口**（**15 个核心业务闭环接口** + **17 个账号安全、教学协同与训练扩展接口** + **29 个班级管理、私有题库与作业组卷加权评审接口** + **9 个系统管理员运维与账号管理接口**，另含 `GET /health` 存活探针共 71 个端点），通过 JWT Bearer 鉴权并严格校验 `student` / `teacher` / `admin` 三角色、令牌吊销水位（`token_valid_after`）、班级可见性与教师归属隔离：
 
 ### 1. 15 个核心业务闭环接口
 
@@ -314,13 +316,15 @@ npm run dev
 | 终审 | `GET /teacher/reviews/queue` | 教师（仅归属作业） | 待审队列（自动过滤 `superseded`） |
 | 终审 | `POST /teacher/reviews/{submission_id}` | 归属教师 | 判定 `correct` / `returned`，非 `pending_teacher` 返回 `409` |
 
-### 2. 12 个账号管理、教学协同与训练扩展接口
+### 2. 17 个账号安全、教学协同与训练扩展接口
 
 | 分组 | 方法与路径 | 角色 | 说明 |
 | --- | --- | --- | --- |
-| 教师注册 | `POST /auth/register/teacher` | 公开 | 教师凭教师号与手机号注册账号并直接签发 JWT（`201`） |
+| 教师注册（已收口） | `POST /auth/register/teacher` | 公开（固定 `403`） | 按 C-01 安全收口永久关闭免鉴权自助注册，教师账号统一由管理员后台开通 |
+| 密码修改 | `POST /auth/change-password` | 登录用户 | 校验原密码并修改登录密码，推进 `token_valid_after` 即刻吊销旧 JWT 并签发新令牌 |
 | 学生导入 | `POST /teacher/students/import` | 教师 | 一键批量导入学生账号（学号需 6~32 位字母/数字/下划线/连字符且含至少 1 位数字，账号与初始密码均自动设为学号） |
-| 公开题库 | `GET /problems/public` | 登录用户 | 公开训练题分页检索（按发布时间分配稳定题号 `P001`… 不随筛选漂移）、语言 / 完成状态筛选与排序 |
+| 公开题库 | `GET /problems/public` | 登录用户 | 公开训练题（AC / WA 即时判题）与练习题分页检索（固定题号 `P001`… 不随筛选漂移）、语言 / 完成状态筛选与排序 |
+| 自定义自测 | `POST /assignments/{id}/custom-run` | 学生 | **0 LLM**，以自定义输入在加固沙箱自测代码，不写 `submissions` |
 | 个人中心 | `GET /profile/overview` | 学生 | 学生个人画像、做题统计、「我的班级」汇总、得分趋势与近期提交 |
 | 个人中心 | `GET /profile/problems` | 学生 | 按已提交 / 已通过 / 未通过 / 全部维度检索个人题目（含稳定题号 `problem_code`） |
 | 个人中心 | `GET /profile/submissions` | 学生 | 跨作业全局历史提交分页检索 |
@@ -328,10 +332,13 @@ npm run dev
 | 题解社区 | `POST /assignments/{id}/solutions` | 已解锁学生 / 归属教师 | 发布题解 |
 | 题解社区 | `PUT /assignments/{id}/solutions/{post_id}` | 作者本人 | 编辑本人题解 |
 | 题解社区 | `DELETE /assignments/{id}/solutions/{post_id}` | 作者本人 / 归属教师 | 删除题解 |
+| 出题验题 | `POST /teacher/assignments/verify-cases` | 教师 | 出题阶段使用参考答案（std）一键验证全部公开与隐藏用例 |
+| ZIP 模板 | `GET /teacher/assignments/testcases-template-zip` | 教师 | 下载按语言生成的标准 `.zip` 测试样例模板（`1.in`/`1.out`…） |
 | ZIP 导题 | `POST /teacher/assignments/parse-testcases-zip` | 教师 | 流式限额与真实解压防炸弹校验，批量解析 `1.in`/`1.out` 为隐藏用例 |
+| 批量终审 | `POST /teacher/reviews/batch-approve` | 教师 | 对本人归属作业的多条待审提交执行批量终审通过 |
 | 教师自测 | `POST /teacher/reviews/{submission_id}/run` | 归属教师 | **0 LLM**，以自定义输入（`<= 256 KB`）在加固沙箱试跑学生代码 |
 
-### 3. 26 个班级管理、私有题库与作业组卷加权评审接口
+### 3. 29 个班级管理、私有题库与作业组卷加权评审接口
 
 | 分组 | 方法与路径 | 角色 | 说明 |
 | --- | --- | --- | --- |
@@ -343,20 +350,35 @@ npm run dev
 | 班级成员 | `POST /teacher/classes/{class_id}/students` | 归属教师 | 批量导入学生入班（新学号自动建号且初始密码=学号，已有学生直接入班） |
 | 班级成员 | `POST /teacher/classes/{class_id}/students/by-ids` | 归属教师 | 勾选系统中已有学生账号加入当前班级 |
 | 班级成员 | `DELETE /teacher/classes/{class_id}/students/{student_id}` | 归属教师 | 将学生移出当前班级（不删除学生账号） |
-| 班级成员 | `GET /teacher/classes/{class_id}/available-students` | 归属教师 | 关键词搜索尚未加入当前班级的全校学生 |
+| 班级成员 | `POST /teacher/classes/{class_id}/students/{student_id}/reset-password` | 归属教师 | 重置本班学生登录密码并吊销其旧登录凭证（严格限制仅限本班成员，防跨班越权） |
+| 班级成员 | `GET /teacher/classes/{class_id}/available-students` | 归属教师 | 关键词搜索尚未加入当前班级的全校学生（含 SQL `ILIKE` 通配符安全转义） |
 | 私有题库 | `GET / POST /teacher/bank` | 教师 | 筛选查询本人私有题库（`draft`/`ready`、语言、关键词）/ 新建题库题目（恒不公开） |
 | 私有题库 | `GET / PUT / DELETE /teacher/bank/{problem_id}` | 归属教师 | 查看 / 编辑切换 `draft`/`ready` / 删除私有题库原题（不影响已发布套题快照） |
+| 私有题库 | `POST /teacher/bank/{problem_id}/clone` | 归属教师 | 一键复制私有题库原题为新草稿副本 |
+| 私有题库 | `POST /teacher/bank/{problem_id}/publish-public` | 归属教师 | 将私有题库 `ready` 题目一键复制发布为公开训练题 |
 | 作业组卷 | `GET / POST /teacher/sets` | 教师 | 查询本人作业套题 / 从私有题库 `ready` 题按权重总和=100% 组卷并多班发布（生成快照副本） |
 | 作业组卷 | `GET / PUT / DELETE /teacher/sets/{set_id}` | 归属教师 | 查看 / 更新发布班级、截止时间与权重 / 删除套题及其快照副本 |
-| 套题学情 | `GET /teacher/sets/{set_id}/stats` | 归属教师 | 按班级与状态查看套题各生进度、单题 AI 达标与加权总分统计 |
+| 套题学情 | `GET /teacher/sets/{set_id}/stats` | 归属教师 | 按班级与状态查看套题各生进度、组卷极值洞察、单题 AI 达标与加权总分统计 |
 | 整组核验 | `GET /teacher/set-reviews/queue` | 教师 | 分页拉取套题整组待审/已审队列（支持按班级、套题、状态筛选） |
 | 整组核验 | `GET /teacher/set-reviews/{set_submission_id}` | 归属教师 | 查看整组核验详情（各题权重、绑定的历史最高 AI 达标提交 ID 与分值） |
 | 整组核验 | `POST /teacher/set-reviews/{set_submission_id}` | 归属教师 | 教师整组终审：采纳或微调单题分自动算加权总分判 `correct`，或勾选指定题打回 `returned` |
 
+### 4. 9 个系统管理员运维与账号管理接口
+
+| 分组 | 方法与路径 | 角色 | 说明 |
+| --- | --- | --- | --- |
+| 运维看板 | `GET /admin/dashboard` | 管理员 | 全站账号与资产统计、提交状态分布、近 14 天趋势、AI 均分/护栏率与 6 项系统健康探针 |
+| 账号管理 | `GET / POST /admin/users` | 管理员 | 按角色与关键词分页检索全站账号（含 `ILIKE` 通配符安全转义）/ 统一创建三角色账号 |
+| 账号管理 | `PUT / DELETE /admin/users/{user_id}` | 管理员 | 编辑用户资料 / 删除账号（禁止删除自己、禁止删除最后一名管理员、删除名下有作业教师返回 `409`） |
+| 凭证安全 | `POST /admin/users/{user_id}/reset-password` | 管理员 | 为指定账号生成/重置高熵临时密码并推进 `token_valid_after` 吊销旧令牌 |
+| 凭证安全 | `POST /admin/users/{user_id}/revoke-tokens` | 管理员 | 强制指定账号会话下线，原 JWT 立即失效返回 `401` |
+| 运维维护 | `POST /admin/maintenance/recover-zombies` | 管理员 | 手动回收超时停留在 `ai_reviewing` 的僵尸提交并返回真实回收 ID 列表 |
+| 运维维护 | `POST /admin/maintenance/cleanup-sandbox` | 管理员 | 手动清理残留的 `educode.sandbox=true` 孤儿容器与宿主机过期临时运行目录 |
+
 ### 数据模型
 
-严格维持 **12 张物理表**（对应 Alembic `0001`~`0005` 异步迁移）：
-- **5 张核心评审业务表**：`users`（含可空 `phone` 及 `uq_users_phone_not_null`）、`assignments`（含 `reference_solution`、可空 `deadline` 及 `scope`/`bank_status`/`source_problem_id` 用途隔离）、`submissions`（含 `ai_passed` 8 态与 3 条部分唯一索引 `uq_sub_one_correct_per_stu` / `uq_sub_one_pending_per_stu` / `uq_sub_one_reviewing_per_stu`）、`review_reports`（`annotations` 建 GIN 索引）、`teacher_reviews`；
+严格维持 **12 张物理表**（对应 Alembic `0001`~`0006` 异步迁移）：
+- **5 张核心评审业务表**：`users`（支持 `admin`/`teacher`/`student` 三角色、可空 `phone` 及 `uq_users_phone_not_null`、JWT 吊销水位 `token_valid_after`）、`assignments`（含 `reference_solution`、可空 `deadline` 及 `scope`/`bank_status`/`source_problem_id` 用途隔离）、`submissions`（含 `ai_passed` 8 态与 3 条部分唯一索引 `uq_sub_one_correct_per_stu` / `uq_sub_one_pending_per_stu` / `uq_sub_one_reviewing_per_stu`）、`review_reports`（`annotations` 建 GIN 索引）、`teacher_reviews`；
 - **1 张题解社区扩展表**：`solution_posts`；
 - **6 张班级管理与作业组卷扩展表**：`classes`、`class_students`、`assignment_sets`、`assignment_set_classes`、`assignment_set_items`、`set_submissions`。
 
@@ -368,12 +390,12 @@ npm run dev
 
 ## 🧪 测试与质量门禁
 
-> **自动化验收覆盖边界说明**：当前自动化验证覆盖为**后端离线确定性单测 + FastAPI HTTP/SSE API 级端到端集成测试（共 16 个测试文件、228 个用例：224 离线 + 4 `@pytest.mark.live_llm` 真实 DeepSeek 冒烟，基于 `httpx` ASGI 直连 PostgreSQL 16 独立测试库与加固 Docker 沙箱）+ `SEC-01~06` 容器安全实测 + 前端 `vue-tsc --noEmit` 类型检查与 `npm run build` 生产构建校验**；未引入 Playwright / Cypress 等真实浏览器 DOM 自动化测试，因此师生前端页面的可视化 DOM 交互不纳入自动化浏览器 E2E 声明范围。
+> **自动化验收覆盖边界说明**：当前仓库内置的自动化测试套件覆盖**后端离线确定性单测 + FastAPI HTTP/SSE API 级端到端集成测试（共 20 个测试文件、264 个用例：260 离线 + 4 `@pytest.mark.live_llm` 真实 DeepSeek 冒烟，基于 `httpx` ASGI 直连 PostgreSQL 16 独立测试库与加固 Docker 沙箱）+ `SEC-01~06` 容器安全实测 + 前端 `vue-tsc --noEmit` 类型检查与 `npm run build` 生产构建校验**；仓库本身未引入 Playwright / Cypress 浏览器自动化依赖（全栈联调阶段已通过独立无头 Chromium/Edge CDP 对三端 13 个核心页面完成人工辅助端到端巡检，实现 0 Console Error、0 Warning、0 JS 异常与 0 非预期 4xx/5xx）。
 
 ```powershell
 cd backend
 # 代码检查
-ruff check . ..\tests ..\sandbox\exec_runner.py
+ruff check . ..\tests ..\scripts ..\sandbox\exec_runner.py
 # 离线确定性测试（不消耗 API 额度）
 pytest -m "not live_llm"
 # 真实 DeepSeek 端到端冒烟（需要有效 LLM_API_KEY）
@@ -438,7 +460,8 @@ docker ps -a -f label=educode.sandbox=true
 - **容器加固**：`network_mode=none`、`cap_drop=ALL`、`no-new-privileges`、`read_only`、`user=1000:1000`、`pids_limit=64`、`mem_limit=256m`、`nano_cpus=0.5`，`/tmp` 使用 `noexec` 的 tmpfs。
 - **异步资源管理**：所有 `docker-py` 调用都经 `asyncio.to_thread()` 包装，`finally` 中无条件 `remove(force=True)`，并有 UTC 时间基准的孤儿容器巡检。
 - **防作弊与哨兵隔离**：每条用例在独立一次性容器中运行（C/C++ 单次编译后只读挂载复用 `/runner_bin/app_bin:ro`），注入随机 `sentinel_nonce` 且 Python 在隔离子进程内运行学生代码，杜绝窥探 Nonce 或 `os._exit(0)` 伪造输出；隐藏用例及其期望输出不会出现在学生端接口、Prompt 或报告中，断言只在宿主机内存完成。
-- **路径穿越与解压炸弹防护**：文件名禁止包含 `/`、`\`、`..`，经 `resolve()` 与 `is_relative_to()` 双重校验；`.zip` 导题接口执行流式限额与真实解压字节校验（单文件 `<= 1 MB`、累计 `<= 10 MB`）。
+- **路径穿越、通配符与解压炸弹防护**：文件名禁止包含 `/`、`\`、`..`，经 `resolve()` 与 `is_relative_to()` 双重校验（统一映射 HTTP `400`）；全站后台 `ILIKE` 检索统一转义 `%` / `_` / `\` 通配符；`.zip` 导题接口执行流式限额与真实解压字节校验（单文件 `<= 1 MB`、累计 `<= 10 MB`）。
+- **凭证安全与会话吊销**：免鉴权教师自助注册已按 C-01 永久关闭（固定 `403`）；密码修改、教师重置本班学生密码、管理员重置密码与强制下线均推进 `users.token_valid_after` 实时吊销旧 JWT；前端监听跨标签页存储变更并自动清态回跳 `/login`。
 - **前端 XSS 防护**：题面、AI 总结与题解统一使用 `markdown-it({ html: false })` + KaTeX + `DOMPurify` 渲染净化；Monaco Hover 禁用命令链接与 HTML。
 
 ## 🗺️ 开发进度
@@ -447,7 +470,7 @@ docker ps -a -f label=educode.sandbox=true
 - [x] Wave 1：沙箱与题库、AI 护栏与客户端、5 表数据库与常规 API、前端双端页面
 - [x] Wave 2：4 步流水线总装、试运行与两段短事务 POST-SSE
 - [x] Wave 3：API 级全链路回归终验、20 份样本轻量对比评测与安全/门控加固
-- [x] 后续增强、架构重构与班级组卷闭环：教师注册与学生批量导入、公开训练题库（稳定题号 `P001`…）与个人中心、题解社区与 ZIP 导题、一键启动脚本与 50 人演示班级数据填充、深层并发/沙箱 Nonce 隔离加固、「奶油雾紫」主题与 KaTeX 公式 / 趣味贴纸互动升级、全仓前后端与内核模块化重构、**班级管理 + 教师私有题库 + 作业组卷百分比加权评分与整组终审闭环（12 表 / 53 个 `/api/v1` 接口 / 13 个路由视图）**
+- [x] 后续增强、三角色治理与全栈质检收口：班级管理 + 教师私有题库（支持克隆与一键公开）+ 作业组卷百分比加权评分与整组终审闭环、公开训练题 AC / WA 即时判题与自定义自测、参考答案一键验题与标准 `.zip` 样例模板下载、单题批量终审、**系统管理员（`admin`）运维看板与全站账号治理（C-01 关闭免鉴权注册 + JWT `token_valid_after` 吊销水位）**、后端服务/评审内核拆分解耦与全栈安全边界修复（最终对齐 **12 张物理表 / Alembic `0001`~`0006` / 70 个 `/api/v1` 接口 / 15 个路由视图 / 20 个测试文件 264 用例全绿**）
 
 详细记录见 [PROGRESS.md](./PROGRESS.md)。
 
@@ -464,9 +487,9 @@ docker ps -a -f label=educode.sandbox=true
 
 | 目录 | 内容 |
 | --- | --- |
-| `设计文档/` | 系统详细设计文档（`.md` / `.html`）：需求 `REQ-01`~`REQ-08`、四层架构、核心 Schema、沙箱安全模型、12 张物理表（5 核心表 + `solution_posts` + 6 班级与组题扩展表，Alembic `0001`~`0005`）、状态机、53 个 `/api/v1` 接口清单（15 核心 + 12 扩展 + 26 班级/题库/组卷接口）、13 个路由视图与测试方案 |
+| `设计文档/` | 系统详细设计文档（`.md` / `.html`）：需求 `REQ-01`~`REQ-08`、四层架构、核心 Schema、沙箱安全模型、12 张物理表（5 核心表 + `solution_posts` + 6 班级与组题扩展表，Alembic `0001`~`0006`）、状态机、70 个 `/api/v1` 接口清单、15 个路由视图与测试方案 |
 | `项目开发指导文档/` | `phase_0.md` ~ `phase_6.md` 分阶段开发指导 |
-| `原型预览/` | 早期登录页 / 学生端 / 教师端静态 HTML 交互原型（初版蓝白布局参考，现已演进为前端奶油雾紫主题与 13 页面实现） |
+| `原型预览/` | 早期登录页 / 学生端 / 教师端静态 HTML 交互原型（初版蓝白布局参考，现已演进为前端奶油雾紫主题与 15 页面实现） |
 | `学习文档/` | 工程学习路线与参考资料（`.md` / `.html`） |
 
 12 周排期：M1 题库与沙箱 → M2 评审内核 → M3 数据库与后端接口 → M4 师生双端前端 → M5 测试与对比评测 → M6 联调优化与论文答辩。
