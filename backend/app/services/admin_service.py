@@ -49,6 +49,7 @@ from app.schemas.enums import (
     SubmissionStatus,
     UserRole,
 )
+from app.services._common import build_ilike_pattern
 from app.services.review_service import recover_zombie_reviews_with_ids
 from review_engine.sandbox_runner import (
     cleanup_orphan_containers_with_ids,
@@ -409,13 +410,13 @@ async def list_admin_users(
         filters.append(User.role == role.value)
     kw = (keyword or "").strip()
     if kw:
-        pattern = f"%{kw}%"
+        pattern = build_ilike_pattern(kw)
         filters.append(
             or_(
-                User.username.ilike(pattern),
-                User.display_name.ilike(pattern),
-                User.student_no.ilike(pattern),
-                User.phone.ilike(pattern),
+                User.username.ilike(pattern, escape="\\"),
+                User.display_name.ilike(pattern, escape="\\"),
+                User.student_no.ilike(pattern, escape="\\"),
+                User.phone.ilike(pattern, escape="\\"),
             )
         )
 

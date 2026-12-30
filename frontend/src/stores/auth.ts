@@ -7,7 +7,12 @@ import type {
   UserRole,
 } from "@/types/api";
 import { getMeApi, loginApi, registerTeacherApi } from "@/api/endpoints";
-import { ApiHttpError, AUTH_TOKEN_STORAGE_KEY, AUTH_USER_STORAGE_KEY } from "@/api/http";
+import {
+  ApiHttpError,
+  AUTH_TOKEN_STORAGE_KEY,
+  AUTH_USER_STORAGE_KEY,
+  notifyUnauthorized,
+} from "@/api/http";
 
 function readInitialToken(): { token: string | null; remember: boolean } {
   if (typeof window === "undefined") {
@@ -115,10 +120,24 @@ export const useAuthStore = defineStore("auth", () => {
 
   if (typeof window !== "undefined") {
     window.addEventListener("storage", (ev: StorageEvent) => {
-      if (ev.key === AUTH_TOKEN_STORAGE_KEY && !ev.newValue) {
+      if (ev.storageArea !== window.localStorage || !rememberMe.value) {
+        return;
+      }
+      if (ev.key === null || (ev.key === AUTH_TOKEN_STORAGE_KEY && !ev.newValue)) {
+        const hadToken = Boolean(token.value);
         token.value = null;
         user.value = null;
         initialized.value = true;
+        if (hadToken) {
+          notifyUnauthorized();
+        }
+        return;
+      }
+      if (ev.key === AUTH_TOKEN_STORAGE_KEY && ev.newValue && ev.newValue !== token.value) {
+        token.value = ev.newValue;
+        user.value = readInitialUser();
+        initialized.value = false;
+        void restoreSession();
       }
     });
   }

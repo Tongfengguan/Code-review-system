@@ -78,7 +78,7 @@ function formatPydanticMessage(msg: string, loc: string): string {
   const cleanLoc = loc
     .replace(/^body\./, "")
     .replace(/^query\./, "")
-    .replace(/item_scores\.(\d+)\.final_score/, "第 $1 题得分")
+    .replace(/item_scores\.(\d+)\.final_score/, (_, idx: string) => `第 ${Number(idx) + 1} 题得分`)
     .replace(/final_score/, "终审得分")
     .replace(/weight_percent/, "题目权重")
     .replace(/teacher_comment/, "教师评语");

@@ -10,6 +10,7 @@
 7. 班级批量导生准确识别管理员账号为「管理员账号」（而非误报「教师账号」）。
 8. X-Request-ID 请求追踪中间件自动生成与透传，PathTraversalError 统一映射为 HTTP 400。
 9. 排行榜 SQL ROW_NUMBER() 窗口函数在超过 10 人时精准返回 Top 10 与第 12 名本人排名。
+10. 管理员用户列表与班级可选学生列表 SQL ILIKE 通配符（% / _ / \\）安全转义。
 """
 
 from __future__ import annotations
@@ -880,3 +881,89 @@ async def test_leaderboard_sql_window_ranking_beyond_top_10(
     async with sf() as db:
         cnt = len((await db.execute(select(Submission.id))).scalars().all())
         assert cnt == 12
+
+
+@pytest.mark.asyncio
+async def test_ilike_wildcard_escaping_in_admin_users_and_class_available_students(
+    refactor_api_env: dict[str, Any],
+) -> None:
+    """管理员用户检索与班级可选学生检索必须转义 SQL LIKE 通配符（% / _ / \\）。"""
+    client: AsyncClient = refactor_api_env["client"]
+    sf: async_sessionmaker[AsyncSession] = refactor_api_env["session_factory"]
+
+    async with sf() as db:
+        admin = User(
+            username="admin_like_test",
+            display_name="管理员",
+            role=UserRole.ADMIN.value,
+            password_hash=hash_password("Pass1234!"),
+        )
+        teacher = User(
+            username="T_like_test",
+            display_name="林老师",
+            role=UserRole.TEACHER.value,
+            password_hash=hash_password("Pass1234!"),
+        )
+        stu_plain = User(
+            username="2023880001",
+            display_name="普通学生甲",
+            student_no="2023880001",
+            role=UserRole.STUDENT.value,
+            password_hash=hash_password("Pass1234!"),
+        )
+        stu_underscore = User(
+            username="stu_under_02",
+            display_name="特例_下划线",
+            student_no="2023880002",
+            role=UserRole.STUDENT.value,
+            password_hash=hash_password("Pass1234!"),
+        )
+        db.add_all([admin, teacher, stu_plain, stu_underscore])
+        await db.flush()
+
+        cls = CourseClass(
+            teacher_id=teacher.id,
+            name="通配符回归班",
+            class_code="CLS-WILDC1",
+        )
+        db.add(cls)
+        await db.commit()
+        cls_id = cls.id
+
+    # 1. 管理员搜索 "%" 不应匹配任何不含字面 % 的用户
+    r_adm_pct = await client.get(
+        "/api/v1/admin/users",
+        params={"keyword": "%"},
+        headers=_auth_header(admin),
+    )
+    assert r_adm_pct.status_code == 200
+    assert r_adm_pct.json()["total"] == 0
+
+    # 2. 管理员搜索 "_" 应仅命中包含字面 "_" 的账号/姓名，不得把普通学生也匹配出来
+    r_adm_us = await client.get(
+        "/api/v1/admin/users",
+        params={"keyword": "_"},
+        headers=_auth_header(admin),
+    )
+    assert r_adm_us.status_code == 200
+    matched_usernames = {item["username"] for item in r_adm_us.json()["items"]}
+    assert "stu_under_02" in matched_usernames
+    assert "2023880001" not in matched_usernames
+
+    # 3. 班级可选学生搜索 "%" 应返回空列表；搜索 "_" 仅命中 stu_under_02
+    r_cls_pct = await client.get(
+        f"/api/v1/teacher/classes/{cls_id}/available-students",
+        params={"keyword": "%"},
+        headers=_auth_header(teacher),
+    )
+    assert r_cls_pct.status_code == 200
+    assert r_cls_pct.json() == []
+
+    r_cls_us = await client.get(
+        f"/api/v1/teacher/classes/{cls_id}/available-students",
+        params={"keyword": "_"},
+        headers=_auth_header(teacher),
+    )
+    assert r_cls_us.status_code == 200
+    assert [u["username"] for u in r_cls_us.json()] == ["stu_under_02"]
+

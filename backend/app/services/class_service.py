@@ -38,7 +38,7 @@ from app.schemas.classes import (
     ClassUpdateRequest,
 )
 from app.schemas.enums import SetSubmissionStatus, UserRole
-from app.services._common import get_teacher_owned_class
+from app.services._common import build_ilike_pattern, get_teacher_owned_class
 from app.services.student_import import (
     bulk_insert_student_accounts,
     describe_non_student_role,
@@ -613,12 +613,12 @@ async def list_available_students_for_class(
     )
     kw = (keyword or "").strip()
     if kw:
-        pattern = f"%{kw}%"
+        pattern = build_ilike_pattern(kw)
         stmt = stmt.where(
             or_(
-                User.username.ilike(pattern),
-                User.display_name.ilike(pattern),
-                User.student_no.ilike(pattern),
+                User.username.ilike(pattern, escape="\\"),
+                User.display_name.ilike(pattern, escape="\\"),
+                User.student_no.ilike(pattern, escape="\\"),
             )
         )
     students = list((await db.execute(stmt)).scalars().all())

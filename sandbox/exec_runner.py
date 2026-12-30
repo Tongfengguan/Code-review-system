@@ -30,7 +30,8 @@ SENTINEL_END = "__EDUCODE_RESULT_END__"
 PRECOMPILED_BIN_PATH = Path("/runner_bin/app_bin")
 _VALID_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_CAPTURE_CHARS = 65536  # 64 KB 单流捕获上限
-MAX_WORKER_RESULT_BYTES = 256 * 1024  # 256 KB 子进程私有通道结果上限（严格小于宿主机 512 KB 日志上限）
+# 256 KB 子进程私有通道结果上限（严格小于宿主机 512 KB 日志上限）
+MAX_WORKER_RESULT_BYTES = 256 * 1024
 MAX_ENVELOPE_BYTES = 256 * 1024  # 256 KB 哨兵 JSON 载荷上限
 _RESULT_FD_ENV_KEY = "_EDUCODE_RESULT_FD"
 _RUNNER_PID = os.getpid()
