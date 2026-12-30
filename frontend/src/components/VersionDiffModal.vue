@@ -106,6 +106,7 @@ async function fetchAndRenderDiff(): Promise<void> {
     return;
   }
   if (baseId === targetId) {
+    diffData.value = null;
     errorMsg.value = "请选择两个不同的提交版本进行对比";
     disposeDiffResources();
     return;

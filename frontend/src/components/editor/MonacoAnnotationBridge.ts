@@ -72,6 +72,7 @@ export class MonacoAnnotationBridge {
       renderLineHighlight: "line",
       glyphMargin: false,
       folding: true,
+      fixedOverflowWidgets: true,
       hover: {
         enabled: true,
         delay: 180,
@@ -87,16 +88,20 @@ export class MonacoAnnotationBridge {
     this.flashDecorations = this.editor.createDecorationsCollection();
     this.registerMultiLangHoverProvider();
 
-    if (options.onChange) {
-      const cb = options.onChange;
-      this.disposables.push(
-        this.targetModel.onDidChangeContent(() => {
-          if (!this.suppressChangeCallback && !this.isDisposed) {
-            cb(this.targetModel.getValue());
+    this.disposables.push(
+      this.targetModel.onDidChangeContent((ev) => {
+        if (!this.suppressChangeCallback && !this.isDisposed) {
+          // 当用户编辑引起换行变动时清理旧批注行映射，防止 Hover 行号漂移（H-11）
+          const hasLineDelta = ev.changes.some(
+            (c) => c.range.startLineNumber !== c.range.endLineNumber || c.text.includes("\n")
+          );
+          if (hasLineDelta && this.itemsByLine.size > 0) {
+            this.clearAnnotations();
           }
-        })
-      );
-    }
+          options.onChange?.(this.targetModel.getValue());
+        }
+      })
+    );
 
     if (options.onCtrlEnter) {
       const runCb = options.onCtrlEnter;
@@ -212,6 +217,7 @@ export class MonacoAnnotationBridge {
         message: `${item.title}：${item.diagnosis}`,
       });
 
+      // Hover 内容统一由 model.uri 隔离的 registerMultiLangHoverProvider 提供，避免与装饰器 hoverMessage 重复渲染
       decos.push({
         range: new this.monaco.Range(startLine, 1, endLine, 1),
         options: {
@@ -293,6 +299,39 @@ export class MonacoAnnotationBridge {
     }
   }
 
+  private buildHoverMarkdowns(hits: CodeAnnotation[]): MonacoApi.IMarkdownString[] {
+    return hits.map((h) => {
+      const sevText = SEVERITY_LABELS[h.severity] ?? h.severity;
+      const catText = CATEGORY_LABELS[h.category] ?? h.category;
+      const rubricTag = h.rubric_item_id ? ` · 评分项 \`${h.rubric_item_id}\`` : "";
+      const sourceTag = h.evidence_source ? ` · 来源 \`${h.evidence_source}\`` : "";
+
+      const lines: string[] = [
+        `**[${sevText}] ${h.title}**`,
+        `*分类：${catText}${rubricTag}${sourceTag}*`,
+        "",
+        `- **客观诊断**：${h.diagnosis}`,
+        `- **启发思考**：${h.socratic_hint}`,
+      ];
+
+      if (h.minimal_fix && h.minimal_fix.suggested_snippet) {
+        const trimmedFix = h.minimal_fix.suggested_snippet
+          .split("\n")
+          .slice(0, 3)
+          .join("\n");
+        lines.push("");
+        lines.push(`**微修参考（≤3 行）**：${h.minimal_fix.rationale}`);
+        lines.push(`\`\`\`${this.currentLanguage}\n${trimmedFix}\n\`\`\``);
+      }
+
+      return {
+        isTrusted: false,
+        supportHtml: false,
+        value: lines.join("\n"),
+      };
+    });
+  }
+
   private registerMultiLangHoverProvider(): void {
     this.hoverDisposable = this.monaco.languages.registerHoverProvider(
       ["python", "c", "cpp"],
@@ -309,37 +348,6 @@ export class MonacoAnnotationBridge {
             return null;
           }
 
-          const contents: MonacoApi.IMarkdownString[] = hits.map((h) => {
-            const sevText = SEVERITY_LABELS[h.severity] ?? h.severity;
-            const catText = CATEGORY_LABELS[h.category] ?? h.category;
-            const rubricTag = h.rubric_item_id ? ` · 评分项 \`${h.rubric_item_id}\`` : "";
-            const sourceTag = h.evidence_source ? ` · 来源 \`${h.evidence_source}\`` : "";
-
-            const lines: string[] = [
-              `**[${sevText}] ${h.title}**`,
-              `*分类：${catText}${rubricTag}${sourceTag}*`,
-              "",
-              `- **客观诊断**：${h.diagnosis}`,
-              `- **启发思考**：${h.socratic_hint}`,
-            ];
-
-            if (h.minimal_fix && h.minimal_fix.suggested_snippet) {
-              const trimmedFix = h.minimal_fix.suggested_snippet
-                .split("\n")
-                .slice(0, 3)
-                .join("\n");
-              lines.push("");
-              lines.push(`**微修参考（≤3 行）**：${h.minimal_fix.rationale}`);
-              lines.push(`\`\`\`${this.currentLanguage}\n${trimmedFix}\n\`\`\``);
-            }
-
-            return {
-              isTrusted: false,
-              supportHtml: false,
-              value: lines.join("\n"),
-            };
-          });
-
           return {
             range: new this.monaco.Range(
               position.lineNumber,
@@ -347,7 +355,7 @@ export class MonacoAnnotationBridge {
               position.lineNumber,
               this.targetModel.getLineMaxColumn(position.lineNumber)
             ),
-            contents,
+            contents: this.buildHoverMarkdowns(hits),
           };
         },
       }

@@ -160,11 +160,14 @@ const gradeBadgeText = computed<string>(() => {
   return m ? `${m[1]} 级` : "课程学生";
 });
 
+const savedPrefLang = ref<string>(
+  (typeof window !== "undefined" &&
+    window.localStorage.getItem("educode_profile_pref_lang")) ||
+    "auto"
+);
+
 const dominantLangText = computed<string>(() => {
-  const saved =
-    typeof window !== "undefined"
-      ? window.localStorage.getItem("educode_profile_pref_lang")
-      : null;
+  const saved = savedPrefLang.value;
   if (saved && saved !== "auto") {
     return formatLanguageLabel(saved as AssignmentLanguage);
   }
@@ -358,6 +361,7 @@ onMounted(() => {
         v-if="activeTab === 'info' || activeTab === 'settings'"
         :mode="activeTab === 'settings' ? 'settings' : 'overview'"
         :overview="overviewData"
+        @preference-changed="(lang) => (savedPrefLang = lang)"
         :user="authStore.user"
         :primary-class-summary-text="primaryClassSummaryText"
         @go-workbench="goWorkbench"

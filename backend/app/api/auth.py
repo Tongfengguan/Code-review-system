@@ -43,7 +43,7 @@ async def register_teacher(
     payload: TeacherRegisterRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> TokenResponse:
-    """教师注册接口：使用教师号与手机号注册并签发 JWT。"""
+    """已关闭免鉴权教师自助注册（C-01 安全收口：由系统管理员在后台统一创建教师账号）。"""
     return await register_teacher_and_issue_token(db=db, req=payload)
 
 

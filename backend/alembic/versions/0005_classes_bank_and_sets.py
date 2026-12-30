@@ -343,6 +343,7 @@ def downgrade() -> None:
     )
 
     op.drop_index("idx_assignments_scope_teacher", table_name="assignments")
+    op.execute("DELETE FROM assignments WHERE scope IN ('set_item', 'bank')")
     op.drop_constraint("ck_assignments_bank_status", "assignments", type_="check")
     op.drop_constraint("ck_assignments_scope", "assignments", type_="check")
     op.drop_column("assignments", "source_problem_id")

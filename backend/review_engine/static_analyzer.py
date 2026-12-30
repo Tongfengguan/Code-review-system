@@ -427,8 +427,7 @@ async def _run_ruff_check(
         "--no-cache",
         "--output-format=json",
         "--no-fix",
-        "--stdin-filename",
-        safe_py_name,
+        f"--stdin-filename={safe_py_name}",
         "--select",
         _RUFF_SELECT_RULES,
         "-",
@@ -772,7 +771,7 @@ def _parse_gcc_diagnostics(
                 continue
             if kind in ("error", "fatal error"):
                 has_error = True
-                safe_msg = f"头文件包含或预处理失败（{file_path.strip()}）：{raw_msg.strip()}"
+                safe_msg = "头文件包含或预处理失败：禁止引用非标准系统文件或受限路径"
                 issues.append(
                     StaticIssue(
                         source=compiler_source,

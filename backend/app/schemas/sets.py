@@ -90,6 +90,19 @@ class AssignmentSetUpdateRequest(BaseModel):
         if self.items is not None:
             if len(self.items) == 0:
                 raise ValueError("套题至少需要包含 1 道题目")
+            if len(self.items) > 30:
+                raise ValueError("单套作业最多包含 30 道题目")
+            seen_item_ids: set[UUID] = set()
+            seen_src_ids: set[UUID] = set()
+            for it in self.items:
+                if it.set_item_id is not None:
+                    if it.set_item_id in seen_item_ids:
+                        raise ValueError("更新套题项中存在重复的 set_item_id")
+                    seen_item_ids.add(it.set_item_id)
+                if it.source_problem_id is not None:
+                    if it.source_problem_id in seen_src_ids:
+                        raise ValueError("更新套题项中存在重复的 source_problem_id")
+                    seen_src_ids.add(it.source_problem_id)
             total_w = round(sum(float(it.weight_percent) for it in self.items), 2)
             if abs(total_w - 100.0) > 0.01:
                 raise ValueError(
@@ -440,8 +453,11 @@ class TeacherSetReviewDecisionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_decision(self) -> TeacherSetReviewDecisionRequest:
-        if self.decision == TeacherDecision.RETURNED and not self.teacher_comment.strip():
-            raise ValueError("打回整组作业时请填写修改意见或说明原因")
+        if self.decision == TeacherDecision.RETURNED:
+            if not self.teacher_comment.strip():
+                raise ValueError("打回整组作业时请填写修改意见或说明原因")
+            if not self.revision_assignment_ids:
+                raise ValueError("打回整组作业时请至少勾选 1 道需要学生修改的题目")
         return self
 
 

@@ -91,8 +91,25 @@ const totalWeight = computed<number>(() => {
 });
 
 const isWeightValid = computed<boolean>(
-  () => selectedItems.value.length > 0 && Math.abs(totalWeight.value - 100) <= 0.01
+  () =>
+    selectedItems.value.length > 0 &&
+    selectedItems.value.every(
+      (it) => Number.isFinite(Number(it.weight_percent)) && Number(it.weight_percent) > 0
+    ) &&
+    Math.abs(totalWeight.value - 100) <= 0.01
 );
+
+watch(noDeadline, (isNoDeadline) => {
+  if (!isNoDeadline && !deadlineLocal.value) {
+    deadlineLocal.value = defaultFutureDeadlineLocal(7);
+  }
+});
+
+watch([title, totalWeight, () => selectedClassIds.value.length, () => selectedItems.value.length], () => {
+  if (formError.value) {
+    formError.value = "";
+  }
+});
 
 const filteredBankProblems = computed<BankProblemListItemResponse[]>(() => {
   const kw = bankSearch.value.trim().toLowerCase();
@@ -241,21 +258,27 @@ async function handleSave(): Promise<void> {
     formError.value = "请至少从私有题库拉取 1 道「已完成」题目组成套题";
     return;
   }
+  if (selectedItems.value.some((it) => !Number.isFinite(Number(it.weight_percent)) || Number(it.weight_percent) <= 0)) {
+    formError.value = "每道题的百分比权重必须为大于 0% 的有效数字";
+    return;
+  }
   if (!isWeightValid.value) {
     formError.value = `套题内所有题目权重总和必须等于 100%（当前合计 ${totalWeight.value}%）`;
     return;
   }
-  if (selectedItems.value.some((it) => Number(it.weight_percent) <= 0)) {
-    formError.value = "每道题的百分比权重必须大于 0%";
-    return;
-  }
 
   let deadlineIso: string | null = null;
-  if (!noDeadline.value && deadlineLocal.value) {
-    const dt = new Date(deadlineLocal.value);
-    if (!Number.isNaN(dt.getTime())) {
-      deadlineIso = dt.toISOString();
+  if (!noDeadline.value) {
+    if (!deadlineLocal.value) {
+      formError.value = "请配置套题截止时间，或勾选「不设截止时间」";
+      return;
     }
+    const dt = new Date(deadlineLocal.value);
+    if (Number.isNaN(dt.getTime())) {
+      formError.value = "截止时间格式无效，请重新选择";
+      return;
+    }
+    deadlineIso = dt.toISOString();
   }
 
   saving.value = true;

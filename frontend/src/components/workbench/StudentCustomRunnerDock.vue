@@ -74,6 +74,8 @@ watch(
   { immediate: true }
 );
 
+let customRunSeq = 0;
+
 async function handleRunCustom(): Promise<void> {
   if (!props.assignmentId || props.disabled || isRunning.value) return;
   const source = props.getSourceCode();
@@ -101,26 +103,32 @@ async function handleRunCustom(): Promise<void> {
     return;
   }
 
+  const targetAsgId = props.assignmentId;
+  const seq = ++customRunSeq;
   isRunning.value = true;
   runError.value = "";
   expanded.value = true;
 
   try {
-    const resp = await customRunAssignmentApi(props.assignmentId, {
+    const resp = await customRunAssignmentApi(targetAsgId, {
       filename: props.filename,
       source_code: source,
       custom_input: parsedInput,
       expected_output: parsedExpected,
     });
+    if (seq !== customRunSeq || props.assignmentId !== targetAsgId) return;
     runResult.value = resp;
     activeTab.value = "result";
   } catch (err: unknown) {
+    if (seq !== customRunSeq || props.assignmentId !== targetAsgId) return;
     const msg = getApiErrorMessage(err, "自定义输入运行失败，请检查沙箱服务与输入格式");
     runError.value = msg;
     activeTab.value = "result";
     ElMessage.error(msg);
   } finally {
-    isRunning.value = false;
+    if (seq === customRunSeq) {
+      isRunning.value = false;
+    }
   }
 }
 

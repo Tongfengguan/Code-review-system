@@ -60,13 +60,13 @@
 ```text
 Code review system/
 ├── backend/
-│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、12 表 ORM、状态机与 53 个 /api/v1 接口
-│   │   ├── api/              # 15 个路由模块（auth / assignments / submissions / review_stream / teacher_assignments / teacher_reviews / teacher_students / teacher_classes / teacher_bank / teacher_sets / teacher_set_reviews / student_sets / leaderboard / profile / solutions）
+│   ├── app/                  # FastAPI 业务网关、JWT 鉴权、12 表 ORM、状态机与 70 个 /api/v1 接口
+│   │   ├── api/              # 16 个路由模块（auth / admin / assignments / submissions / review_stream / teacher_assignments / teacher_reviews / teacher_students / teacher_classes / teacher_bank / teacher_sets / teacher_set_reviews / student_sets / leaderboard / profile / solutions）
 │   │   ├── core/             # config.py / security.py / database.py
 │   │   ├── models/           # 12 张物理表 ORM（5 张核心评审表 + solution_posts + 6 张班级/套题/整组提交表）
-│   │   ├── schemas/          # 业务网关 REST DTO（鉴权与注册导入/作业/提交/排行榜/终审/学情统计/公开题库/个人中心/题解/班级/私有题库/套题组卷）
-│   │   ├── services/         # _common.py 公共辅助、业务逻辑、ZIP 导题解析、班级/私有题库/组题加权编排、两段短事务编排
-│   │   └── scripts/          # seed_db.py（幂等种子初始化，含演示班级/私有题库/分班套题）/ seed_demo_class.py（可选 50 人演示班级数据填充）
+│   │   ├── schemas/          # 业务网关 REST DTO（鉴权与注册导入/管理员运维与账号/作业/提交/排行榜/终审/学情统计/公开题库/个人中心/题解/班级/私有题库/套题组卷）
+│   │   ├── services/         # _common.py 公共辅助、业务逻辑、管理员运维与账号服务、ZIP 导题解析、班级/私有题库/组题加权编排、两段短事务编排
+│   │   └── scripts/          # seed_db.py（幂等种子初始化，含 admin 管理员与演示班级/私有题库/分班套题）/ seed_demo_class.py（可选 50 人演示班级数据填充）
 │   ├── review_engine/        # 独立轻量 AI 评审内核子包（进程内直调，零 Web/ORM 依赖）
 │   │   ├── schemas.py        # 评审流水线核心 Pydantic 契约、SSE StageEvent 与 L1 校验规则（含 L1_SCORE_OOB）
 │   │   ├── redaction.py      # 换行归一化、隐藏用例脱敏与安全文本清洗公共模块
@@ -76,7 +76,7 @@ Code review system/
 │   │   ├── llm_client.py
 │   │   ├── guardrails.py     # L1 错误解析 + L2 双语防泄露扫描器（全字段覆盖）+ 安全模板
 │   │   └── pipeline.py       # 4 步确定性单向流水线
-│   ├── alembic/              # Alembic 异步迁移脚本（0001 ~ 0005）
+│   ├── alembic/              # Alembic 异步迁移脚本（0001 ~ 0006）
 │   └── pyproject.toml
 ├── sandbox/
 │   ├── Dockerfile            # educode-sandbox:alpine 多语言加固镜像
@@ -90,11 +90,11 @@ Code review system/
 │       ├── styles/theme.css  # 奶油雾紫全局设计 Token 与 Element Plus 主题变量覆写
 │       ├── composables/      # useDebouncedWatch / useLogout / useMonacoBridge / useWorkbenchReviewStream
 │       ├── utils/            # browser / evidence / format / markdown（含 KaTeX + DOMPurify）
-│       ├── components/       # common / editor / profile / review / teacher / workbench 与抽屉弹窗（含 MascotFeedbackPopup 等）
-│       └── views/            # 师生双端共 13 个路由视图页面（通用 2 页 + 学生端 4 页 + 教师端 7 页）
+│       ├── components/       # admin / common / editor / profile / review / teacher / workbench 与抽屉弹窗（含 MascotFeedbackPopup 等）
+│       └── views/            # 三端共 15 个路由视图页面（通用 2 页 + 学生端 4 页 + 教师端 7 页 + 管理员端 2 页）
 ├── datasets/                 # seed_assignments.json（4 道课程题）/ public_problems.json（5 道 C++ 公开训练题）/ eval_20_samples.jsonl（20 份评测样本）/ demo_class_plans.json（50 人演示班级方案）
 ├── scripts/                  # start_dev.py（一键启动编排）与 20 份轻量对比评测脚本及报告
-├── tests/                    # 16 个测试文件（224 离线 + 4 live_llm）：FN-01~08、SEC-01~06、班级/私有题库/组题加权、扩展接口与 ISS 回归单元测试
+├── tests/                    # 17 个测试文件（250 离线 + 4 live_llm）：FN-01~08、SEC-01~06、管理员运维与安全修复、班级/私有题库/组题加权、扩展接口与 ISS 回归单元测试
 ├── start.ps1 / start.bat     # Windows 一键启动入口
 ├── docker-compose.yml        # PostgreSQL 16 本地开发编排
 ├── .env.example              # 环境变量模板（严禁提交真实 .env）
@@ -103,7 +103,7 @@ Code review system/
 
 **边界纪律**：
 - `backend/review_engine/` 必须保持纯净，**禁止导入 `fastapi`、`sqlalchemy` 或 `backend/app/` 下任何模块**；纯 Web 业务请求/响应 DTO 统一放入 `backend/app/schemas/`，不得塞入 `review_engine/schemas.py`。
-- 每次修改契约（评审 Schema / 12 张物理表字段 / 53 个 `/api/v1` 接口 DTO / SSE 事件格式），必须同步对齐 `backend/review_engine/schemas.py`、`backend/app/schemas/` 与 `frontend/src/types/api.ts`。
+- 每次修改契约（评审 Schema / 12 张物理表字段 / 70 个 `/api/v1` 接口 DTO / SSE 事件格式），必须同步对齐 `backend/review_engine/schemas.py`、`backend/app/schemas/` 与 `frontend/src/types/api.ts`。
 
 ---
 
@@ -140,8 +140,8 @@ Code review system/
 
 ## 5. 数据库、状态机与两段短事务规范
 
-1. **12 表模型与约束（5 核心表 + 1 题解表 + 6 班级与组题扩展表，对应 Alembic `0001`~`0005` 迁移）**：
-   - 严格维护 `users`（含可空 `phone` 及部分唯一索引 `uq_users_phone_not_null`，迁移 `0004`）、`assignments`（含 `reference_solution`、可空 `deadline`、`scope`/`bank_status`/`source_problem_id` 用途隔离，迁移 `0002`~`0005`）、`submissions`（含 `ai_passed` 套题达标暂存态）、`review_reports`、`teacher_reviews` 五张核心评审业务表，`solution_posts`（题解社区，迁移 `0002`），以及 `classes`、`class_students`、`assignment_sets`、`assignment_set_classes`、`assignment_set_items`、`set_submissions` 六张班级管理与组题加权扩展表（迁移 `0005`），共 12 张物理表。
+1. **12 表模型与约束（5 核心表 + 1 题解表 + 6 班级与组题扩展表，对应 Alembic `0001`~`0006` 迁移）**：
+   - 严格维护 `users`（含 `admin`/`teacher`/`student` 三角色、可空 `phone` 及部分唯一索引 `uq_users_phone_not_null`、JWT 吊销水位 `token_valid_after`，迁移 `0004`/`0006`）、`assignments`（含 `reference_solution`、可空 `deadline`、`scope`/`bank_status`/`source_problem_id` 用途隔离，迁移 `0002`~`0005`）、`submissions`（含 `ai_passed` 套题达标暂存态）、`review_reports`、`teacher_reviews` 五张核心评审业务表，`solution_posts`（题解社区，迁移 `0002`），以及 `classes`、`class_students`、`assignment_sets`、`assignment_set_classes`、`assignment_set_items`、`set_submissions` 六张班级管理与组题加权扩展表（迁移 `0005`），共 12 张物理表。
    - `submissions` 必须建立 3 个部分唯一索引：
      - `uq_sub_one_correct_per_stu`（防同一生同题重复标 `correct`）
      - `uq_sub_one_pending_per_stu`（防重复入队 `pending_teacher`）
@@ -196,7 +196,7 @@ Code review system/
 
 严格按照文档建议的**“契约冻结 → 最小垂直切片先行 → 四轨并行与双语扩展 → Eval-Driven TDD 收口”**推进：
 
-1. **Phase 0（契约冻结与骨架）**：在 `Code review system/` 内搭建 Monorepo、构建并验证 `educode-sandbox:alpine` 镜像、冻结 `review_engine/schemas.py` / 12 张物理表结构（5 张核心评审业务表 + `solution_posts` 题解社区表 + 6 张班级/私有题库/套题组卷与整组提交扩展表，Alembic `0001`~`0005`） / 53 个 `/api/v1` 接口 `app/schemas/`（15 个核心业务闭环接口 + 12 个账号/协同/训练扩展接口 + 26 个班级/私有题库/套题组卷加权接口） / `frontend/src/types/api.ts`。
+1. **Phase 0（契约冻结与骨架）**：在 `Code review system/` 内搭建 Monorepo、构建并验证 `educode-sandbox:alpine` 镜像、冻结 `review_engine/schemas.py` / 12 张物理表结构（5 张核心评审业务表 + `solution_posts` 题解社区表 + 6 张班级/私有题库/套题组卷与整组提交扩展表，Alembic `0001`~`0006`） / 70 个 `/api/v1` 接口 `app/schemas/`（含核心业务闭环、账号/协同/训练、班级/私有题库/套题组卷加权及管理员运维与账号管理 9 接口） / `frontend/src/types/api.ts`。
 2. **最小垂直切片先行（Thin Vertical Slice）**：尽早用 1 道 Python 题打通“后端 POST-SSE 流式接口 ↔ 前端 Monaco 工作台”，提前消除行号偏移与 SSE 协议分歧。
 3. **Eval-Driven TDD**：在 Phase 1 建题库时同步产出 `datasets/eval_20_samples.jsonl`（2 道 Python + 2 道 C/C++，每题 5 份），供后续护栏回归与 Phase 6 一键评测复用。
 4. **Python 主干优先，C/C++ 独立分支扩展**：按 `language` 枚举清晰分发，互不侵入。
@@ -226,7 +226,7 @@ git commit -m "fix(guardrails): 修复L2代码片段行号提取边界"
 - `chore`：其他修改（如依赖更新）
 
 ### 9.2 AI 协作纪律
-- 修改已冻结的核心契约（Schema、12 张物理表字段、53 个 `/api/v1` API 路径、SSE 事件格式）前，必须先说明影响范围并征得确认。
+- 修改已冻结的核心契约（Schema、12 张物理表字段、70 个 `/api/v1` API 路径、SSE 事件格式）前，必须先说明影响范围并征得确认。
 - 每次修订 `GEMINI.md` 时，必须同步更新外层工作区根目录 `GEMINI.md` 与 `Code review system/GEMINI.md`。
 - 严禁向 Git 提交 `.env`、真实 `LLM_API_KEY`、数据库密码或本地临时运行文件（必须配置完善的 `.gitignore`）。
 - 每次阶段性开发结束，简明汇报已完成项、实测验证命令与结果，以及下一步计划。

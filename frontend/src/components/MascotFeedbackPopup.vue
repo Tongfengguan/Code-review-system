@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
   position: fixed;
   left: 20px;
   bottom: 20px;
-  z-index: 2600;
+  z-index: 1800;
   pointer-events: none;
   display: flex;
   align-items: flex-end;

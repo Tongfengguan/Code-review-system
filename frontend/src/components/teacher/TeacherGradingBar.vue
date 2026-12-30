@@ -42,7 +42,7 @@ const QUICK_COMMENTS: readonly { label: string; text: string }[] = [
   },
 ];
 
-const finalScoreInput = ref<number>(0);
+const finalScoreInput = ref<number | string>(0);
 const teacherCommentInput = ref<string>("");
 const commentValidationErr = ref<boolean>(false);
 const rubricPanelOpen = ref<boolean>(false);
@@ -103,7 +103,8 @@ function fillAiSuggestedScore(): void {
 }
 
 function adjustFinalScore(delta: number): void {
-  const current = Number.isFinite(finalScoreInput.value) ? finalScoreInput.value : 0;
+  const raw = finalScoreInput.value;
+  const current = raw === "" || !Number.isFinite(Number(raw)) ? 0 : Number(raw);
   finalScoreInput.value = normalizeScore(current + delta, props.maxScore);
 }
 
@@ -130,9 +131,10 @@ function triggerDecision(decision: "correct" | "returned"): void {
     return;
   }
 
-  const scoreNum = Number(finalScoreInput.value);
-  if (Number.isNaN(scoreNum) || scoreNum < 0 || scoreNum > props.maxScore) {
-    ElMessage.warning(`终审得分需在 0 ~ ${props.maxScore} 分之间`);
+  const rawScore = finalScoreInput.value;
+  const scoreNum = typeof rawScore === "string" && rawScore.trim() === "" ? Number.NaN : Number(rawScore);
+  if (!Number.isFinite(scoreNum) || scoreNum < 0 || scoreNum > props.maxScore) {
+    ElMessage.warning(`请输入有效的终审得分（范围 0 ~ ${props.maxScore} 分）`);
     return;
   }
   emit("submit-decision", {
@@ -150,6 +152,18 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
     !props.submitting &&
     !props.disabled
   ) {
+    // 若当前存在打开的模态弹窗/确认框，或焦点位于外部代码自测输入区，不误触快速通过（H-10）
+    if (document.querySelector(".el-overlay:not([style*='display: none'])")) {
+      return;
+    }
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      activeEl &&
+      (activeEl.tagName === "TEXTAREA" || activeEl.tagName === "INPUT") &&
+      !activeEl.closest(".grade-card")
+    ) {
+      return;
+    }
     e.preventDefault();
     triggerDecision("correct");
   }

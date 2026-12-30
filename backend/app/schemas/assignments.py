@@ -197,6 +197,11 @@ def _validate_assignment_rules(
         raise ValueError("test_cases_config 测试用例配置不能为空")
     if len(test_cases_config) > MAX_TEST_CASE_COUNT:
         raise ValueError(f"test_cases_config 测试用例总数不得超过 {MAX_TEST_CASE_COUNT} 组")
+    rubric_ids = [r.item_id for r in rubric_config]
+    if len(set(rubric_ids)) != len(rubric_ids):
+        raise ValueError("rubric_config 中存在重复的 item_id")
+    if len(rubric_config) > 20:
+        raise ValueError("rubric_config 评分维度总数不得超过 20 项")
     case_ids = [c.case_id for c in test_cases_config]
     if len(set(case_ids)) != len(case_ids):
         raise ValueError("test_cases_config 中存在重复的 case_id")
@@ -210,12 +215,12 @@ class AssignmentCreateRequest(BaseModel):
     """POST /api/v1/teacher/assignments 教师新建作业请求体。"""
 
     title: str = Field(..., min_length=1, max_length=128)
-    description_md: str = Field(..., min_length=1)
+    description_md: str = Field(..., min_length=1, max_length=50000)
     language: AssignmentLanguage = AssignmentLanguage.PYTHON
-    starter_code: str = Field(..., min_length=1)
-    reference_solution: str | None = None
+    starter_code: str = Field(..., min_length=1, max_length=65536)
+    reference_solution: str | None = Field(default=None, max_length=65536)
     entry_signature: EntrySignatureSpec | dict[str, Any] | None = None
-    rubric_config: list[RubricDimensionSpec] = Field(..., min_length=1)
+    rubric_config: list[RubricDimensionSpec] = Field(..., min_length=1, max_length=20)
     test_cases_config: list[SandboxTestCaseSpec] = Field(
         ..., min_length=1, max_length=MAX_TEST_CASE_COUNT
     )

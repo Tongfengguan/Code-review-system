@@ -52,6 +52,13 @@ def ensure_demo_seed_allowed(
 
 DEMO_USERS: tuple[dict[str, str | None], ...] = (
     {
+        "username": "admin",
+        "display_name": "系统管理员",
+        "student_no": None,
+        "password": "admin",
+        "role": UserRole.ADMIN.value,
+    },
+    {
         "username": "T2018042",
         "display_name": "戴伟敏",
         "student_no": None,

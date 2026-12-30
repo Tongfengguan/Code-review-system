@@ -150,6 +150,16 @@ const selectablePendingIds = computed<string[]>(() =>
     .map((i) => i.submission_id)
 );
 
+// 筛选/搜索变化时自动剔除已不可见的勾选项，杜绝误批隐藏记录（M-21）
+watch(selectablePendingIds, (visibleIds) => {
+  if (selectedBatchIds.value.length === 0) return;
+  const visibleSet = new Set(visibleIds);
+  const pruned = selectedBatchIds.value.filter((id) => visibleSet.has(id));
+  if (pruned.length !== selectedBatchIds.value.length) {
+    selectedBatchIds.value = pruned;
+  }
+});
+
 const allVisiblePendingSelected = computed<boolean>(
   () =>
     selectablePendingIds.value.length > 0 &&

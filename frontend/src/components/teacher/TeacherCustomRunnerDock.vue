@@ -54,25 +54,34 @@ function handleCustomInputEdited(): void {
   }
 }
 
+let runSeq = 0;
+
 watch(
-  () => [props.submissionId, props.assignmentId] as const,
-  ([subId]) => {
-    customRunResult.value = null;
-    customRunError.value = "";
-    runnerTab.value = "input";
+  () => [props.submissionId, props.assignmentId, props.testCases] as const,
+  ([subId, , cases], prev) => {
+    const subChanged = !prev || prev[0] !== subId;
+    if (subChanged) {
+      runSeq += 1;
+      isRunningStudentCode.value = false;
+      customRunResult.value = null;
+      customRunError.value = "";
+      runnerTab.value = "input";
+    }
     if (!subId) {
       customInputText.value = "";
       loadedSampleLabel.value = null;
       loadedSampleExpected.value = null;
       return;
     }
-    const firstPub = props.testCases.find((c) => c.is_public) ?? props.testCases[0];
-    if (firstPub) {
-      loadPresetCaseIntoRunner(firstPub, firstPub.is_public ? "示例 1" : "隐藏 1", false);
-    } else {
-      customInputText.value = "";
-      loadedSampleLabel.value = null;
-      loadedSampleExpected.value = null;
+    if (subChanged || (!customInputText.value.trim() && cases.length > 0)) {
+      const firstPub = cases.find((c) => c.is_public) ?? cases[0];
+      if (firstPub) {
+        loadPresetCaseIntoRunner(firstPub, firstPub.is_public ? "示例 1" : "隐藏 1", false);
+      } else if (subChanged) {
+        customInputText.value = "";
+        loadedSampleLabel.value = null;
+        loadedSampleExpected.value = null;
+      }
     }
   },
   { immediate: true }
@@ -81,25 +90,31 @@ watch(
 async function handleRunStudentCode(): Promise<void> {
   if (!props.submissionId || isRunningStudentCode.value) return;
 
+  const targetSubId = props.submissionId;
+  const seq = ++runSeq;
   isRunningStudentCode.value = true;
   customRunError.value = "";
   runnerExpanded.value = true;
 
   try {
     const parsedInput = parseCaseInputForLanguage(customInputText.value, props.language);
-    const resp = await runTeacherCustomSubmissionApi(props.submissionId, {
+    const resp = await runTeacherCustomSubmissionApi(targetSubId, {
       custom_input: parsedInput,
       expected_output: loadedSampleExpected.value,
     });
+    if (seq !== runSeq || props.submissionId !== targetSubId) return;
     customRunResult.value = resp;
     runnerTab.value = "result";
   } catch (err: unknown) {
+    if (seq !== runSeq || props.submissionId !== targetSubId) return;
     const msg = getApiErrorMessage(err, "运行学生代码失败，请检查沙箱服务与输入格式后重试");
     customRunError.value = msg;
     runnerTab.value = "result";
     ElMessage.error(msg);
   } finally {
-    isRunningStudentCode.value = false;
+    if (seq === runSeq) {
+      isRunningStudentCode.value = false;
+    }
   }
 }
 

@@ -73,11 +73,14 @@ function getPassRate(item: PublicProblemItemDTO): number {
   return item.pass_rate;
 }
 
+let problemsFetchSeq = 0;
+
 async function fetchProblems(): Promise<void> {
+  const seq = ++problemsFetchSeq;
   loading.value = true;
   errorMsg.value = "";
   try {
-    problemResp.value = await listPublicProblemsApi({
+    const res = await listPublicProblemsApi({
       keyword: searchKeyword.value.trim() || undefined,
       language: languageFilter.value || undefined,
       status: isTeacher.value ? "all" : statusFilter.value,
@@ -85,20 +88,31 @@ async function fetchProblems(): Promise<void> {
       page: page.value,
       page_size: PAGE_SIZE,
     });
+    if (seq !== problemsFetchSeq) return;
+    problemResp.value = res;
   } catch (err: unknown) {
+    if (seq !== problemsFetchSeq) return;
     errorMsg.value = getApiErrorMessage(err, "加载公开题目列表失败，请检查网络连接后重试");
   } finally {
-    loading.value = false;
+    if (seq === problemsFetchSeq) {
+      loading.value = false;
+    }
   }
 }
 
 watch([languageFilter, statusFilter, sortBy], () => {
-  page.value = 1;
+  if (page.value !== 1) {
+    page.value = 1;
+    return;
+  }
   void fetchProblems();
 });
 
 useDebouncedWatch(searchKeyword, () => {
-  page.value = 1;
+  if (page.value !== 1) {
+    page.value = 1;
+    return;
+  }
   void fetchProblems();
 });
 
@@ -107,11 +121,15 @@ watch(page, () => {
 });
 
 function resetFilters(): void {
+  const hadPageOffset = page.value !== 1;
   searchKeyword.value = "";
   languageFilter.value = "";
   statusFilter.value = "all";
   sortBy.value = "default";
-  page.value = 1;
+  if (hadPageOffset) {
+    page.value = 1;
+    return;
+  }
   void fetchProblems();
 }
 

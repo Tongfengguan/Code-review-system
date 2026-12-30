@@ -28,6 +28,7 @@ import io
 import json
 import os
 import platform
+import secrets
 import shutil
 import signal
 import socket
@@ -143,8 +144,18 @@ def ensure_env_file() -> dict[str, str]:
     if not ENV_FILE.is_file():
         if not ENV_EXAMPLE_FILE.is_file():
             raise RuntimeError(f"未找到环境变量模板文件: {ENV_EXAMPLE_FILE}")
-        shutil.copyfile(ENV_EXAMPLE_FILE, ENV_FILE)
-        _warn(f"未检测到 .env，已从模板自动创建: {ENV_FILE}")
+        raw_tpl = ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
+        # 首次生成 .env 时自动替换公开占位 JWT_SECRET 为高熵随机密钥（M-08）
+        generated_secret = secrets.token_urlsafe(48)
+        raw_tpl = raw_tpl.replace(
+            "replace_with_at_least_32_bytes_random_secret_key",
+            generated_secret,
+        )
+        ENV_FILE.write_text(raw_tpl, encoding="utf-8")
+        if not IS_WINDOWS:
+            with contextlib.suppress(OSError):
+                os.chmod(ENV_FILE, 0o600)
+        _warn(f"未检测到 .env，已从模板自动创建并生成随机 JWT_SECRET: {ENV_FILE}")
 
     dotenv_map = parse_dotenv(ENV_FILE)
     api_key = get_cfg_value(dotenv_map, "LLM_API_KEY", "")
@@ -215,9 +226,10 @@ def _run_or_raise(cmd: list[str], *, cwd: Path, err_msg: str) -> None:
 
 
 def _is_tcp_port_open(host: str, port: int, timeout_sec: float = 0.5) -> bool:
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout_sec)
-        return sock.connect_ex((host, port)) == 0
+        return sock.connect_ex((probe_host, port)) == 0
 
 
 def ensure_postgres_ready(pg_port: int) -> None:
@@ -331,7 +343,7 @@ def run_db_migrations_and_seed(
         cwd=BACKEND_DIR,
         err_msg="数据库迁移失败，请检查 DATABASE_URL 与 PostgreSQL 容器状态。",
     )
-    _ok("数据库 5 张核心表结构已同步至最新版本")
+    _ok("数据库 12 张物理表结构已同步至最新版本")
 
     if skip_seed:
         _info("已按 --no-seed 参数跳过演示账号与题库种子导入")
@@ -570,9 +582,10 @@ def _print_ready_banner(
         lines.extend(
             [
                 "----------------------------------------------------------------------",
-                "  本地演示账号（默认密码均为 123456）：",
-                "    教师端：T2018042（戴伟敏）",
-                "    学生端：2023300057（郑俊杰） / 2023300058 / 2023300059",
+                "  本地演示账号：",
+                "    管理员：admin / admin（账号管理与系统运维看板）",
+                "    教师端：T2018042 / 123456（戴伟敏）",
+                "    学生端：2023300057 / 123456（郑俊杰） / 2023300058 / 2023300059",
             ]
         )
     lines.extend(
@@ -705,7 +718,8 @@ def main() -> int:
         strict=args.strict_ports,
     )
 
-    backend_url = f"http://{backend_host}:{backend_port}"
+    probe_backend_host = "127.0.0.1" if backend_host in ("0.0.0.0", "::", "") else backend_host
+    backend_url = f"http://{probe_backend_host}:{backend_port}"
     frontend_url = f"http://{frontend_host}:{frontend_port}"
 
     child_env = os.environ.copy()

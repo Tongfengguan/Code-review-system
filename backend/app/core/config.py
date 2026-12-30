@@ -27,7 +27,9 @@ ALLOWED_JWT_ALGORITHMS = frozenset(MIN_PRODUCTION_JWT_SECRET_BYTES_BY_ALG.keys()
 _SECRET_CONFIG_FIELDS = frozenset(
     {"JWT_SECRET", "POSTGRES_PASSWORD", "DATABASE_URL", "LLM_API_KEY"}
 )
-DEMO_USERNAMES = frozenset({"T2018042", "2023300057", "2023300058", "2023300059"})
+DEMO_USERNAMES = frozenset(
+    {"T2018042", *(f"202330{i:04d}" for i in range(1, 60))}
+)
 
 # backend/app/core/config.py -> parents[0]=core, [1]=app, [2]=backend, [3]=Code review system
 BACKEND_DIR = Path(__file__).resolve().parents[2]

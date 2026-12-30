@@ -109,6 +109,8 @@ class ChangePasswordRequest(BaseModel):
 
 
 class ChangePasswordResponse(BaseModel):
-    """POST /api/v1/auth/change-password 修改密码响应体。"""
+    """POST /api/v1/auth/change-password 修改密码响应体（同步签发新会话令牌以吊销旧令牌）。"""
 
     message: str
+    access_token: str | None = None
+    expires_in: int | None = None

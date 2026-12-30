@@ -30,7 +30,8 @@ SENTINEL_END = "__EDUCODE_RESULT_END__"
 PRECOMPILED_BIN_PATH = Path("/runner_bin/app_bin")
 _VALID_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_CAPTURE_CHARS = 65536  # 64 KB 单流捕获上限
-MAX_WORKER_RESULT_BYTES = 4 * 1024 * 1024  # 4 MB 子进程私有通道结果上限
+MAX_WORKER_RESULT_BYTES = 256 * 1024  # 256 KB 子进程私有通道结果上限（严格小于宿主机 512 KB 日志上限）
+MAX_ENVELOPE_BYTES = 256 * 1024  # 256 KB 哨兵 JSON 载荷上限
 _RESULT_FD_ENV_KEY = "_EDUCODE_RESULT_FD"
 _RUNNER_PID = os.getpid()
 _REAL_STDOUT = sys.__stdout__
@@ -409,22 +410,50 @@ def _compile_clike_source(
             "-O2",
             "-Wall",
             "-fmax-errors=5",
+            "-ftemplate-depth=128",
             "-ftemplate-backtrace-limit=5",
             str(solution_path),
             "-o",
             str(build_bin),
         ]
 
+    # 使用 Popen + 有界线程读取 stderr，防止海量编译告警在 5s 内撑爆容器 256 MB 内存（M-09）
+    proc = subprocess.Popen(
+        compiler_cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    err_chunks: list[bytes] = []
+
+    def _drain_comp_err() -> None:
+        total = 0
+        assert proc.stderr is not None
+        try:
+            while True:
+                chunk = proc.stderr.read(8192)
+                if not chunk:
+                    break
+                if total < MAX_CAPTURE_CHARS:
+                    keep = chunk[: MAX_CAPTURE_CHARS - total]
+                    err_chunks.append(keep)
+                    total += len(keep)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                proc.stderr.close()
+
+    t_err = threading.Thread(target=_drain_comp_err, daemon=True)
+    t_err.start()
     try:
-        comp = subprocess.run(
-            compiler_cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-        )
+        rc = proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=1.0)
+        t_err.join(timeout=0.5)
         msg = "编译超过 5s 时限（请排查宏展开炸弹或深层模板递归）"
         return {
             "status": "compile_error",
@@ -434,12 +463,15 @@ def _compile_clike_source(
             "student_stdout": "",
             "student_stderr": msg,
         }
+    t_err.join(timeout=0.5)
 
-    comp_stderr = _normalize_newlines(comp.stderr or "")[:MAX_CAPTURE_CHARS]
-    if comp.returncode != 0:
+    comp_stderr = _normalize_newlines(
+        b"".join(err_chunks).decode("utf-8", errors="replace")
+    )[:MAX_CAPTURE_CHARS]
+    if rc != 0:
         return {
             "status": "compile_error",
-            "exit_code": int(comp.returncode),
+            "exit_code": int(rc),
             "result": None,
             "compile_stderr": comp_stderr,
             "student_stdout": "",
@@ -466,6 +498,7 @@ def _run_clike_single_case(
     solution_path: Path,
     language: str,
     raw_input: Any,
+    timeout_sec: float = 4.0,
 ) -> dict[str, Any]:
     """在独立容器内执行单条 C11 / C++17 main() 测试用例（优先复用只读预编译二进制）。"""
     bin_path = "/build/a.out"
@@ -497,20 +530,24 @@ def _run_clike_single_case(
             return comp_res
         comp_stderr = str(comp_res.get("compile_stderr") or "")
 
+    effective_case_timeout = max(0.5, min(30.0, float(timeout_sec)))
     stdin_str = _normalize_newlines(raw_input if isinstance(raw_input, str) else str(raw_input))
     rc, out_txt, err_txt, timed_out = _run_binary_bounded(
         bin_path,
         stdin_str,
-        timeout_sec=2.0,
+        timeout_sec=effective_case_timeout,
         max_bytes=MAX_CAPTURE_CHARS,
     )
     if timed_out:
         return {
-            "status": "runtime_error",
+            "status": "timeout",
             "result": {
                 "output": None,
                 "actual_type": None,
-                "error": "单条用例运行超过 2s 时限（请排查死循环或输入读取阻塞）",
+                "error": (
+                    f"单条用例运行超过 {effective_case_timeout:g}s 时限"
+                    "（请排查死循环、时间复杂度过高或输入读取阻塞）"
+                ),
                 "line": None,
                 "stdout": out_txt,
                 "stderr": err_txt,
@@ -829,13 +866,22 @@ def main() -> None:
         solution_path = Path(sys.argv[1]).resolve()
         case_path = Path(sys.argv[2]).resolve()
         sentinel_nonce = sys.argv[3] if len(sys.argv) >= 4 else ""
+        case_timeout = 4.0
+        if len(sys.argv) >= 5:
+            with contextlib.suppress(ValueError):
+                case_timeout = max(0.5, min(30.0, float(sys.argv[4])))
 
         payload = json.loads(case_path.read_text(encoding="utf-8"))
         language = str(payload.get("language", "python")).lower()
         case_input = payload.get("input")
 
         if language in ("c", "cpp"):
-            envelope = _run_clike_single_case(solution_path, language, case_input)
+            envelope = _run_clike_single_case(
+                solution_path,
+                language,
+                case_input,
+                timeout_sec=case_timeout,
+            )
         else:
             envelope = _run_python_in_subprocess(solution_path, case_path)
 
@@ -844,6 +890,23 @@ def main() -> None:
 
     sentinel_start, sentinel_end = _build_sentinel_pair(sentinel_nonce)
     serialized = json.dumps(envelope, ensure_ascii=False, allow_nan=False)
+    if len(serialized.encode("utf-8")) > MAX_ENVELOPE_BYTES:
+        oversized_envelope = {
+            "status": "runtime_error",
+            "result": {
+                "output": None,
+                "actual_type": None,
+                "error": "程序返回值或输出体积超过安全上限（256 KB）",
+                "line": None,
+                "stdout": "",
+                "stderr": "",
+            },
+            "load_error": None,
+            "load_error_line": None,
+            "student_stdout": "",
+            "student_stderr": "",
+        }
+        serialized = json.dumps(oversized_envelope, ensure_ascii=False, allow_nan=False)
     out_stream = _REAL_STDOUT or sys.__stdout__
     out_stream.write(f"\n{sentinel_start}\n{serialized}\n{sentinel_end}\n")
     out_stream.flush()

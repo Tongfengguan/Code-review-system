@@ -4,10 +4,11 @@ from enum import StrEnum
 
 
 class UserRole(StrEnum):
-    """users.role 枚举（师生双角色）。"""
+    """users.role 枚举（学生 / 教师 / 系统管理员三角色）。"""
 
     STUDENT = "student"
     TEACHER = "teacher"
+    ADMIN = "admin"
 
 
 class AssignmentLanguage(StrEnum):

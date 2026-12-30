@@ -21,6 +21,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 import weakref
@@ -264,19 +265,52 @@ def _build_docker_client_from_env() -> docker.DockerClient:
     return docker.from_env()
 
 
+_DOCKER_CLIENT_LOCK = threading.Lock()
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_ILLEGAL_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _get_or_init_docker_client_sync() -> docker.DockerClient:
+    """线程安全懒加载 docker-py 客户端，防止并发冷启动重复创建连接池（M-03）。"""
+    global _DOCKER_CLIENT
+    client = _DOCKER_CLIENT
+    if client is not None:
+        return client
+    with _DOCKER_CLIENT_LOCK:
+        if _DOCKER_CLIENT is None:
+            _DOCKER_CLIENT = _build_docker_client_from_env()
+        return _DOCKER_CLIENT
+
+
 async def _get_docker_client() -> docker.DockerClient:
     """懒加载并缓存 docker-py 客户端（通过 asyncio.to_thread 避免阻塞事件循环）。"""
+    if _DOCKER_CLIENT is not None:
+        return _DOCKER_CLIENT
+    return await asyncio.to_thread(_get_or_init_docker_client_sync)
+
+
+def _drop_docker_client_ref() -> None:
+    """温和丢弃全局客户端引用，避免强关连接池打断同一时刻正在运行的并发容器（M-03）。"""
     global _DOCKER_CLIENT
-    if _DOCKER_CLIENT is None:
-        _DOCKER_CLIENT = await asyncio.to_thread(_build_docker_client_from_env)
-    return _DOCKER_CLIENT
+    with _DOCKER_CLIENT_LOCK:
+        _DOCKER_CLIENT = None
 
 
 def _reset_docker_client_sync() -> None:
     """关闭并重置全局 docker-py 客户端，释放底层 HTTP/npipe 适配器连接池。"""
     global _DOCKER_CLIENT
-    client = _DOCKER_CLIENT
-    _DOCKER_CLIENT = None
+    with _DOCKER_CLIENT_LOCK:
+        client = _DOCKER_CLIENT
+        _DOCKER_CLIENT = None
     if client is not None:
         with contextlib.suppress(Exception):
             client.close()
@@ -287,17 +321,41 @@ async def close_docker_client() -> None:
     await asyncio.to_thread(_reset_docker_client_sync)
 
 
+def _safe_rmtree_sync(path: Path, retries: int = 3) -> bool:
+    """带短退避重试的宿主机临时目录删除，缓解 Windows Docker Desktop 短暂句柄锁残留（M-04）。"""
+    if not path.exists():
+        return True
+    for attempt in range(retries):
+        try:
+            shutil.rmtree(path)
+            return True
+        except OSError:
+            if attempt + 1 < retries:
+                time.sleep(0.08 * (attempt + 1))
+    shutil.rmtree(path, ignore_errors=True)
+    return not path.exists()
+
+
+async def _safe_rmtree(path: Path) -> bool:
+    return await asyncio.to_thread(_safe_rmtree_sync, path)
+
+
 def validate_safe_filename(filename: str) -> str:
-    """校验源码文件名不含任何目录分隔符或路径穿越特征。"""
+    """校验源码文件名不含目录分隔符、路径穿越、Windows 保留设备名或 CLI 选项前缀（M-06）。"""
     cleaned = filename.strip()
+    stem_upper = Path(cleaned).stem.upper() if cleaned else ""
     if (
         not cleaned
+        or len(cleaned) > 128
         or cleaned in {".", ".."}
+        or cleaned.startswith("-")
         or "/" in filename
         or "\\" in filename
         or ".." in filename
         or ":" in filename
         or "\x00" in filename
+        or _ILLEGAL_FILENAME_CHARS_RE.search(cleaned) is not None
+        or stem_upper in _WINDOWS_RESERVED_STEMS
     ):
         raise PathTraversalError(f"ERR_PATH_TRAVERSAL: 非法源码文件名 {filename!r}")
     return cleaned
@@ -585,7 +643,7 @@ async def execute_in_hardened_container(
                 stderr=stderr_str,
             )
         except (DockerException, OSError):
-            await close_docker_client()
+            _drop_docker_client_ref()
             duration_ms = max(0, int((time.perf_counter() - t_infra0) * 1000))
             return RawContainerExecResult(
                 run_id=actual_run_id,
@@ -985,7 +1043,7 @@ async def _compile_clike_once_for_batch(
         )
     finally:
         if not keep_dir:
-            shutil.rmtree(compile_dir, ignore_errors=True)
+            await _safe_rmtree(compile_dir)
 
 
 async def _run_single_case_in_isolated_container(
@@ -1027,14 +1085,16 @@ async def _run_single_case_in_isolated_container(
                 "bind": "/runner_bin/app_bin",
                 "mode": "ro",
             }
+        effective_t = float(timeout_sec) if timeout_sec is not None else float(cfg.timeout_sec)
+        case_inner_timeout = max(1.0, min(30.0, effective_t - 0.5))
         command = [
             "python3",
             "/runner/exec_runner.py",
             f"/workspace/{safe_name}",
             "/runner_input/case.json",
+            sentinel_nonce or "",
+            f"{case_inner_timeout:.2f}",
         ]
-        if sentinel_nonce:
-            command.append(sentinel_nonce)
         return await execute_in_hardened_container(
             command=command,
             volumes=volumes,
@@ -1044,7 +1104,7 @@ async def _run_single_case_in_isolated_container(
             sandbox_config=cfg,
         )
     finally:
-        shutil.rmtree(run_dir, ignore_errors=True)
+        await _safe_rmtree(run_dir)
 
 
 async def run_tests_in_sandbox(
@@ -1215,7 +1275,7 @@ async def run_tests_in_sandbox(
             envelope: dict[str, Any] = envelope_or_none
             env_status = str(envelope.get("status", "ok"))
 
-            if env_status == "compile_error":
+            if env_status == "compile_error" and language in ("c", "cpp"):
                 comp_err = str(
                     envelope.get("compile_stderr")
                     or envelope.get("student_stderr")
@@ -1228,6 +1288,25 @@ async def run_tests_in_sandbox(
                     duration_ms=total_duration_ms,
                     stderr_msg=comp_err,
                 )
+
+            if env_status == "timeout":
+                rec_t = envelope.get("result")
+                t_msg = (
+                    str(rec_t.get("error"))
+                    if isinstance(rec_t, dict) and rec_t.get("error")
+                    else f"程序运行超过 {float(effective_timeout):g}s 时间限制（TLE）"
+                )
+                overall_status, final_exit_code = "timeout", 124
+                if idx == 0:
+                    return _build_aborted_result(
+                        active_cases=active_cases,
+                        status="timeout",
+                        exit_code=124,
+                        duration_ms=total_duration_ms,
+                        stderr_msg=t_msg,
+                    )
+                _append_aborted_tail(active_cases[idx:], err_msg=t_msg)
+                break
 
             if env_status == "oom":
                 overall_status, final_exit_code = "oom", 137
@@ -1317,7 +1396,7 @@ async def run_tests_in_sandbox(
             )
     finally:
         if compile_dir is not None:
-            shutil.rmtree(compile_dir, ignore_errors=True)
+            await _safe_rmtree(compile_dir)
 
     total_count = len(active_cases)
     pass_rate = round(passed_count / total_count, 4) if total_count > 0 else 0.0
@@ -1378,9 +1457,14 @@ async def cleanup_orphan_containers(
             filters={"label": labels},
         )
     except (DockerException, OSError):
-        await close_docker_client()
+        _drop_docker_client_ref()
         return 0
-    ref_utc = now_utc.astimezone(UTC) if now_utc is not None else datetime.now(UTC)
+    if now_utc is None:
+        ref_utc = datetime.now(UTC)
+    elif now_utc.tzinfo is None:
+        ref_utc = now_utc.replace(tzinfo=UTC)
+    else:
+        ref_utc = now_utc.astimezone(UTC)
     removed_count = 0
 
     for container in containers:
@@ -1395,3 +1479,94 @@ async def cleanup_orphan_containers(
             removed_count += 1
 
     return removed_count
+
+
+def _cleanup_stale_runtime_dirs_sync(
+    max_age_sec: int,
+    runtime_dir: Path,
+) -> tuple[int, int]:
+    """清理宿主机临时运行目录中超期的沙箱子目录（缓解 Windows 句柄锁残留 M-04）。"""
+    if not runtime_dir.exists() or not runtime_dir.is_dir():
+        return 0, 0
+    cutoff_ts = time.time() - float(max_age_sec)
+    removed_dirs = 0
+    freed_bytes = 0
+    for child in list(runtime_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        try:
+            st = child.stat()
+        except OSError:
+            continue
+        if st.st_mtime >= cutoff_ts:
+            continue
+        dir_bytes = 0
+        for fp in child.rglob("*"):
+            if fp.is_file():
+                with contextlib.suppress(OSError):
+                    dir_bytes += fp.stat().st_size
+        if _safe_rmtree_sync(child, retries=3):
+            removed_dirs += 1
+            freed_bytes += dir_bytes
+    return removed_dirs, freed_bytes
+
+
+async def cleanup_stale_runtime_dirs(
+    max_age_sec: int = 60,
+    runtime_dir: Path | None = None,
+) -> tuple[int, int]:
+    """异步清理超期的宿主机沙箱临时运行子目录，返回 (清理目录数, 释放字节数)。"""
+    target_dir = (runtime_dir or get_runtime_dir()).resolve()
+    return await asyncio.to_thread(_cleanup_stale_runtime_dirs_sync, max_age_sec, target_dir)
+
+
+def _inspect_sandbox_health_sync(max_age_sec: int, image_name: str) -> dict[str, Any]:
+    """探测 Docker 守护进程、沙箱镜像、活跃及孤儿容器数量（供管理员看板展示）。"""
+    try:
+        client = _get_or_init_docker_client_sync()
+        client.ping()
+    except Exception:
+        _drop_docker_client_ref()
+        return {
+            "docker_ok": False,
+            "image_ready": False,
+            "active_containers": 0,
+            "orphan_containers": 0,
+        }
+
+    image_ready = False
+    with contextlib.suppress(Exception):
+        client.images.get(image_name)
+        image_ready = True
+
+    active_cnt = 0
+    orphan_cnt = 0
+    ref_utc = datetime.now(UTC)
+    with contextlib.suppress(Exception):
+        containers = client.containers.list(all=True, filters={"label": ["educode.sandbox=true"]})
+        for c in containers:
+            attrs = getattr(c, "attrs", None) or {}
+            c_status = str(getattr(c, "status", "")).lower()
+            if c_status == "running":
+                active_cnt += 1
+            created_utc = _parse_docker_created_utc(str(attrs.get("Created", "")))
+            if created_utc is not None and (ref_utc - created_utc).total_seconds() > float(
+                max_age_sec
+            ):
+                orphan_cnt += 1
+
+    return {
+        "docker_ok": True,
+        "image_ready": image_ready,
+        "active_containers": active_cnt,
+        "orphan_containers": orphan_cnt,
+    }
+
+
+async def inspect_sandbox_health(
+    max_age_sec: int = 60,
+    image: str | None = None,
+) -> dict[str, Any]:
+    """异步探测沙箱健康状态（不阻塞事件循环）。"""
+    img = image or _ACTIVE_SANDBOX_CONFIG.image
+    return await asyncio.to_thread(_inspect_sandbox_health_sync, max_age_sec, img)

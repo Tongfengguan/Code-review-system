@@ -445,7 +445,7 @@ async def test_health_seed_auth_and_assignment_hidden_case_isolation(
 
     async with session_factory() as session:
         first_seed = await seed_database(session)
-        assert first_seed["users_created"] == 4
+        assert first_seed["users_created"] == 5
         assert first_seed["assignments_created"] >= 2
         second_seed = await seed_database(session)
         assert second_seed["users_created"] == 0

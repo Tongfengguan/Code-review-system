@@ -487,6 +487,9 @@ async def test_passwords_verify_cases_batch_approve_and_set_pass_rates(
         json={"username": stu1.username, "password": stu1.student_no},
     )
     assert login_reset.status_code == 200
+    # 重置密码后旧 JWT 立即失效（M-01），后续使用重登签发的新 Token
+    assert (await client.get("/api/v1/auth/me", headers=s1_hdr)).status_code == 401
+    s1_hdr = {"Authorization": f"Bearer {login_reset.json()['access_token']}"}
 
     # 2. 教师参考答案一键验题 + 私有题库复制与发布至公开日常训练
     ver_res = await client.post(

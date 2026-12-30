@@ -27,6 +27,7 @@ type UnauthorizedHandler = () => void;
 
 let registeredTokenGetter: TokenGetter | null = null;
 let registeredUnauthorizedHandler: UnauthorizedHandler | null = null;
+let lastUnauthorizedAt = 0;
 
 export function registerHttpAuthHooks(hooks: {
   getToken: TokenGetter;
@@ -51,9 +52,41 @@ export function getActiveAccessToken(): string | null {
 }
 
 export function notifyUnauthorized(): void {
+  // 401 登出防抖锁（H-12）：并发请求同返 401 时仅触发 1 次登出与重定向
+  const now = Date.now();
+  if (now - lastUnauthorizedAt < 1500) {
+    return;
+  }
+  lastUnauthorizedAt = now;
   if (registeredUnauthorizedHandler) {
     registeredUnauthorizedHandler();
   }
+}
+
+function formatPydanticMessage(msg: string, loc: string): string {
+  const cleanMsg = msg
+    .replace(/^Value error,\s*/i, "")
+    .replace(/^Input should be less than or equal to\s+/i, "数值不能大于 ")
+    .replace(/^Input should be greater than or equal to\s+/i, "数值不能小于 ")
+    .replace(/^Input should be greater than\s+/i, "数值必须大于 ")
+    .replace(/^Input should be a valid number.*/i, "请输入有效数字")
+    .replace(/^Input should be a valid integer.*/i, "请输入有效整数")
+    .replace(/^Field required$/i, "该项为必填字段")
+    .replace(/^String should have at least (\d+) characters?/i, "长度至少为 $1 个字符")
+    .replace(/^String should have at most (\d+) characters?/i, "长度不能超过 $1 个字符");
+
+  const cleanLoc = loc
+    .replace(/^body\./, "")
+    .replace(/^query\./, "")
+    .replace(/item_scores\.(\d+)\.final_score/, "第 $1 题得分")
+    .replace(/final_score/, "终审得分")
+    .replace(/weight_percent/, "题目权重")
+    .replace(/teacher_comment/, "教师评语");
+
+  if (!cleanLoc || /[\u4e00-\u9fa5]/.test(cleanMsg)) {
+    return cleanMsg;
+  }
+  return `${cleanLoc}: ${cleanMsg}`;
 }
 
 export function extractFastApiError(rawText: string, status: number): { detail: string; code?: string } {
@@ -78,7 +111,7 @@ export function extractFastApiError(rawText: string, status: number): { detail: 
               const obj = item as Record<string, unknown>;
               const msg = typeof obj["msg"] === "string" ? obj["msg"] : "";
               const loc = Array.isArray(obj["loc"]) ? obj["loc"].join(".") : "";
-              return loc ? `${loc}: ${msg}` : msg;
+              return formatPydanticMessage(msg, loc);
             }
             return String(item);
           })
@@ -155,6 +188,7 @@ interface RequestOptions {
   body?: unknown;
   formData?: FormData;
   signal?: AbortSignal;
+  skipUnauthorizedRedirect?: boolean;
 }
 
 async function requestJson<TResponse>(options: RequestOptions): Promise<TResponse> {
@@ -184,7 +218,11 @@ async function requestJson<TResponse>(options: RequestOptions): Promise<TRespons
   if (!response.ok) {
     const rawText = await response.text();
     const { detail, code } = extractFastApiError(rawText, response.status);
-    if (response.status === 401 && !options.path.endsWith("/auth/login")) {
+    if (
+      response.status === 401 &&
+      !options.skipUnauthorizedRedirect &&
+      !options.path.endsWith("/auth/login")
+    ) {
       notifyUnauthorized();
     }
     throw new ApiHttpError(response.status, detail, code);
@@ -196,15 +234,30 @@ async function requestJson<TResponse>(options: RequestOptions): Promise<TRespons
     return undefined as TResponse;
   }
 
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    const preview = (await response.text().catch(() => "")).slice(0, 120);
+    throw new ApiHttpError(
+      502,
+      `接口返回非 JSON 格式（${contentType || "unknown"}），请确认后端服务运行正常${preview ? `：${preview}` : ""}`
+    );
+  }
   return (await response.json()) as TResponse;
 }
 
 export function httpGet<TResponse>(
   path: string,
   query?: QueryParams,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  opts?: { skipUnauthorizedRedirect?: boolean }
 ): Promise<TResponse> {
-  return requestJson<TResponse>({ method: "GET", path, query, signal });
+  return requestJson<TResponse>({
+    method: "GET",
+    path,
+    query,
+    signal,
+    skipUnauthorizedRedirect: opts?.skipUnauthorizedRedirect,
+  });
 }
 
 export function httpPost<TResponse, TBody = unknown>(

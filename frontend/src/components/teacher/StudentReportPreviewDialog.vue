@@ -101,7 +101,7 @@ function handleJumpQueue(): void {
 <template>
   <el-dialog
     v-model="dialogOpen"
-    width="980px"
+    width="min(980px, 94vw)"
     top="5vh"
     append-to-body
     @closed="handleClosed"

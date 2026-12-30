@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import anyio
 from fastapi import HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -95,6 +96,7 @@ from review_engine.redaction import (
 from review_engine.sandbox_runner import (
     SANDBOX_INFRA_ERROR_MSG,
     cleanup_orphan_containers,
+    cleanup_stale_runtime_dirs,
     run_tests_in_sandbox,
 )
 from review_engine.schemas import (
@@ -730,10 +732,12 @@ async def create_reviewing_submission_tx1(
 
             existing_set_sub = (
                 await db.execute(
-                    select(SetSubmission).where(
+                    select(SetSubmission)
+                    .where(
                         SetSubmission.set_id == owning_set.id,
                         SetSubmission.student_id == student.id,
                     )
+                    .with_for_update()
                 )
             ).scalar_one_or_none()
             if existing_set_sub is not None and existing_set_sub.status in (
@@ -833,7 +837,6 @@ _REUSABLE_CACHE_STATUSES: tuple[str, ...] = (
     SubmissionStatus.AI_PASSED.value,
     SubmissionStatus.PENDING_TEACHER.value,
     SubmissionStatus.SUPERSEDED.value,
-    SubmissionStatus.RETURNED.value,
 )
 
 _SET_ITEM_REUSABLE_CACHE_STATUSES: tuple[str, ...] = (
@@ -1283,6 +1286,21 @@ async def finalize_submission_review_tx2(
     stale_status_preserved = False
 
     async with session_factory() as db:
+        locked_set_sub: SetSubmission | None = None
+        if prepared.is_set_item and prepared.set_id is not None:
+            # 严格保持与 tx1 / submit_student_set / submit_teacher_set_review_decision 一致的锁序：
+            # 先锁 SetSubmission，再锁 Submission 组，根除 AB-BA 死锁并校验套题实时状态（H-03）
+            locked_set_sub = (
+                await db.execute(
+                    select(SetSubmission)
+                    .where(
+                        SetSubmission.set_id == prepared.set_id,
+                        SetSubmission.student_id == prepared.student_id,
+                    )
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+
         group_subs = await lock_submission_group(
             db,
             prepared.assignment_id,
@@ -1397,8 +1415,26 @@ async def finalize_submission_review_tx2(
                 ),
                 None,
             )
+            set_state_blocked = False
+            if prepared.is_set_item and locked_set_sub is not None:
+                if locked_set_sub.status in (
+                    SetSubmissionStatus.PENDING_TEACHER.value,
+                    SetSubmissionStatus.CORRECT.value,
+                ):
+                    set_state_blocked = True
+                elif (
+                    locked_set_sub.status == SetSubmissionStatus.RETURNED.value
+                    and locked_set_sub.reviewed_at is not None
+                    and _ensure_utc(sub.created_at) < _ensure_utc(locked_set_sub.reviewed_at)
+                ):
+                    # 套题在途评审期间已被教师打回，旧版在途提交不得晋升 ai_passed 绕过重做
+                    set_state_blocked = True
+
             effective_passed_ai_gate = (
-                raw_passed_ai_gate and (correct_exists is None) and (newer_active_exists is None)
+                raw_passed_ai_gate
+                and (correct_exists is None)
+                and (newer_active_exists is None)
+                and (not set_state_blocked)
             )
 
             db.add(
@@ -1422,7 +1458,7 @@ async def finalize_submission_review_tx2(
                     # 套题单题 AI 达标后暂存为 ai_passed（不覆盖旧 ai_passed，以保留历次最高分；
                     # 也不直接进入单题教师队列，待整组达标后由学生统一提交整套进核验台）
                     final_status = SubmissionStatus.AI_PASSED
-                    if prepared.set_id is not None:
+                    if prepared.set_id is not None and locked_set_sub is None:
                         # PostgreSQL ON CONFLICT DO NOTHING 保证多标签并发达标时幂等无竞态
                         await db.execute(
                             pg_insert(SetSubmission)
@@ -1457,7 +1493,7 @@ async def finalize_submission_review_tx2(
                         await db.flush()
                     final_status = SubmissionStatus.PENDING_TEACHER
             elif (
-                correct_exists is not None or newer_active_exists is not None
+                correct_exists is not None or newer_active_exists is not None or set_state_blocked
             ) and raw_passed_ai_gate:
                 final_status = SubmissionStatus.SUPERSEDED
             elif gate.outcome == "failed":
@@ -1595,13 +1631,19 @@ async def mark_submission_failed_tx(
         return True
 
 
+_BG_COMPENSATION_TASKS: set[asyncio.Task[Any]] = set()
+
+
 async def _shielded_mark_failed(
     session_factory: async_sessionmaker[AsyncSession],
     submission_id: UUID,
 ) -> None:
-    """在独立屏蔽任务中执行失败补偿事务，避免受流式生成器取消信号打断。"""
+    """在 AnyIO 屏蔽取消作用域与强引用任务中执行失败补偿事务（H-02），防取消打断与 GC 丢失。"""
     task = asyncio.create_task(mark_submission_failed_tx(session_factory, submission_id))
-    await asyncio.shield(task)
+    _BG_COMPENSATION_TASKS.add(task)
+    task.add_done_callback(_BG_COMPENSATION_TASKS.discard)
+    with anyio.CancelScope(shield=True):
+        await task
 
 
 async def stream_submission_review_events(
@@ -1644,14 +1686,15 @@ async def stream_submission_review_events(
 
     async def _cancel_and_compensate() -> None:
         nonlocal compensated
-        if pipeline_task is not None and not pipeline_task.done():
-            pipeline_task.cancel()
-            with contextlib.suppress(BaseException):
-                await pipeline_task
-        if not terminal_committed and not compensated:
-            with contextlib.suppress(BaseException):
-                await _shielded_mark_failed(session_factory, prepared.submission_id)
-            compensated = True
+        with anyio.CancelScope(shield=True):
+            if pipeline_task is not None and not pipeline_task.done():
+                pipeline_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await asyncio.wait_for(asyncio.shield(pipeline_task), timeout=5.0)
+            if not terminal_committed and not compensated:
+                with contextlib.suppress(BaseException):
+                    await _shielded_mark_failed(session_factory, prepared.submission_id)
+                compensated = True
 
     try:
         try:
@@ -1857,10 +1900,20 @@ async def run_periodic_maintenance_loop(
                 removed = await cleanup_orphan_containers(max_age_sec=effective_orphan_age)
                 if removed > 0:
                     logger.warning("后台巡检已强制清理 %d 个超时沙箱孤儿容器", removed)
+                removed_dirs, freed_bytes = await cleanup_stale_runtime_dirs(
+                    max_age_sec=effective_orphan_age,
+                    runtime_dir=settings.runtime_dir,
+                )
+                if removed_dirs > 0:
+                    logger.warning(
+                        "后台巡检已清理 %d 个过期沙箱临时目录（释放 %d 字节）",
+                        removed_dirs,
+                        freed_bytes,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning("后台巡检清理沙箱孤儿容器失败: %s", exc)
+                logger.warning("后台巡检清理沙箱孤儿容器与临时目录失败: %s", exc)
     except asyncio.CancelledError:
         logger.debug("后台维护巡检协程已优雅停止")
         raise

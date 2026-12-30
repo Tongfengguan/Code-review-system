@@ -543,7 +543,7 @@ async def test_fn01_role_isolation_and_hidden_case_redaction(
     flow_client: AsyncClient,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """FN-01：验证全部 61 个 /api/v1 接口注册、师生 401/403 越权拦截，以及隐藏用例三重脱敏。"""
+    """FN-01：验证全部 70 个 /api/v1 接口注册、三角色 401/403 越权拦截，以及隐藏用例三重脱敏。"""
     openapi_resp = await flow_client.get("/openapi.json")
     assert openapi_resp.status_code == 200
     paths = openapi_resp.json()["paths"]
@@ -553,7 +553,7 @@ async def test_fn01_role_isolation_and_hidden_case_redaction(
         if path.startswith("/api/v1/")
         for method in methods
     ]
-    assert len(api_operations) == 61
+    assert len(api_operations) == 70
 
     teacher, [stu_a, stu_b] = await _seed_teacher_and_students(session_factory)
     tea_h = _auth_headers(teacher)

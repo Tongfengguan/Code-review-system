@@ -1,4 +1,14 @@
 import type {
+  AdminDashboardResponse,
+  AdminResetPasswordRequest,
+  AdminResetPasswordResponse,
+  AdminRevokeTokensResponse,
+  AdminSandboxCleanupResponse,
+  AdminUserCreateRequest,
+  AdminUserItemDTO,
+  AdminUserListResponse,
+  AdminUserUpdateRequest,
+  AdminZombieRecoveryResponse,
   AssignmentCreateRequest,
   AssignmentLanguage,
   AssignmentListItemResponse,
@@ -70,6 +80,7 @@ import type {
   TeacherVerifyCasesResponse,
   TokenResponse,
   UserProfileResponse,
+  UserRole,
   ZipTestCaseParseResponse,
 } from "@/types/api";
 import {
@@ -106,9 +117,11 @@ export function batchImportStudentsApi(
   );
 }
 
-/** 接口 2: GET /api/v1/auth/me */
+/** 接口 2: GET /api/v1/auth/me（恢复会话时跳过全局 401 重复重定向） */
 export function getMeApi(): Promise<UserProfileResponse> {
-  return httpGet<UserProfileResponse>("/api/v1/auth/me");
+  return httpGet<UserProfileResponse>("/api/v1/auth/me", undefined, undefined, {
+    skipUnauthorizedRedirect: true,
+  });
 }
 
 /** 已登录用户自助修改密码：POST /api/v1/auth/change-password */
@@ -198,11 +211,13 @@ export function verifyTeacherCasesApi(
 /** 接口 9: POST /api/v1/assignments/{id}/dry-run */
 export function dryRunAssignmentApi(
   assignmentId: string,
-  payload: DryRunRequest
+  payload: DryRunRequest,
+  signal?: AbortSignal
 ): Promise<DryRunResponse> {
   return httpPost<DryRunResponse, DryRunRequest>(
     `/api/v1/assignments/${encodeURIComponent(assignmentId)}/dry-run`,
-    payload
+    payload,
+    signal
   );
 }
 
@@ -635,6 +650,79 @@ export function getStudentSetDetailApi(setId: string): Promise<StudentSetDetailR
 export function submitStudentSetApi(setId: string): Promise<StudentSetSubmitResponse> {
   return httpPost<StudentSetSubmitResponse, Record<string, never>>(
     `/api/v1/sets/${encodeURIComponent(setId)}/submit`,
+    {}
+  );
+}
+
+// ============================================================================
+// 系统管理员（admin）看板、账号管理与运维维护 API
+// ============================================================================
+
+export function getAdminDashboardApi(): Promise<AdminDashboardResponse> {
+  return httpGet<AdminDashboardResponse>("/api/v1/admin/dashboard");
+}
+
+export function listAdminUsersApi(
+  query?: {
+    role?: UserRole | "";
+    keyword?: string;
+    page?: number;
+    page_size?: number;
+  },
+  signal?: AbortSignal
+): Promise<AdminUserListResponse> {
+  return httpGet<AdminUserListResponse>("/api/v1/admin/users", query, signal);
+}
+
+export function createAdminUserApi(
+  payload: AdminUserCreateRequest
+): Promise<AdminUserItemDTO> {
+  return httpPost<AdminUserItemDTO, AdminUserCreateRequest>("/api/v1/admin/users", payload);
+}
+
+export function updateAdminUserApi(
+  userId: string,
+  payload: AdminUserUpdateRequest
+): Promise<AdminUserItemDTO> {
+  return httpPut<AdminUserItemDTO, AdminUserUpdateRequest>(
+    `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+    payload
+  );
+}
+
+export function resetAdminUserPasswordApi(
+  userId: string,
+  payload: AdminResetPasswordRequest = {}
+): Promise<AdminResetPasswordResponse> {
+  return httpPost<AdminResetPasswordResponse, AdminResetPasswordRequest>(
+    `/api/v1/admin/users/${encodeURIComponent(userId)}/reset-password`,
+    payload
+  );
+}
+
+export function revokeAdminUserTokensApi(
+  userId: string
+): Promise<AdminRevokeTokensResponse> {
+  return httpPost<AdminRevokeTokensResponse, Record<string, never>>(
+    `/api/v1/admin/users/${encodeURIComponent(userId)}/revoke-tokens`,
+    {}
+  );
+}
+
+export function deleteAdminUserApi(userId: string): Promise<void> {
+  return httpDelete<void>(`/api/v1/admin/users/${encodeURIComponent(userId)}`);
+}
+
+export function triggerAdminRecoverZombiesApi(): Promise<AdminZombieRecoveryResponse> {
+  return httpPost<AdminZombieRecoveryResponse, Record<string, never>>(
+    "/api/v1/admin/maintenance/recover-zombies",
+    {}
+  );
+}
+
+export function triggerAdminCleanupSandboxApi(): Promise<AdminSandboxCleanupResponse> {
+  return httpPost<AdminSandboxCleanupResponse, Record<string, never>>(
+    "/api/v1/admin/maintenance/cleanup-sandbox",
     {}
   );
 }

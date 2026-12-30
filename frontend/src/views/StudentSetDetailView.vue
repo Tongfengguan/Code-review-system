@@ -277,7 +277,11 @@ onMounted(() => {
                   </div>
                 </td>
                 <td>
-                  <span v-if="it.needs_revision" class="ec-badge b-amber">
+                  <span v-if="detail.status === 'correct'" class="ec-badge b-green">
+                    <AppIcon name="check" :size="11" />
+                    已通过
+                  </span>
+                  <span v-else-if="it.needs_revision" class="ec-badge b-amber">
                     需修改
                   </span>
                   <span v-else-if="it.is_ai_passed" class="ec-badge b-green">

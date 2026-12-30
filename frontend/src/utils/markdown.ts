@@ -286,8 +286,11 @@ function externalLinkPlugin(markdown: MarkdownIt): void {
     ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
 
   markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
-    const href = tokens[idx].attrGet("href") ?? "";
-    if (/^https?:\/\//i.test(href)) {
+    const href = (tokens[idx].attrGet("href") ?? "").trim();
+    if (/^\/\//.test(href)) {
+      // 拦截协议相对外链，防止绕过安全属性直接跳离本站（M-19）
+      tokens[idx].attrSet("href", "#");
+    } else if (/^https?:\/\//i.test(href)) {
       tokens[idx].attrSet("target", "_blank");
       tokens[idx].attrSet("rel", "noopener noreferrer");
     }
@@ -325,14 +328,45 @@ const md = new MarkdownIt({
   .use(katexMathPlugin)
   .use(externalLinkPlugin);
 
+let domPurifyHookRegistered = false;
+function ensureDomPurifyHooks(): void {
+  if (domPurifyHookRegistered) return;
+  domPurifyHookRegistered = true;
+  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+    if (node.tagName === "A") {
+      const href = (node.getAttribute("href") ?? "").trim();
+      if (/^\/\//.test(href)) {
+        node.removeAttribute("href");
+      }
+      if (node.getAttribute("target") === "_blank" || /^https?:\/\//i.test(href)) {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
+    }
+  });
+}
+
 export function renderSafeMarkdown(source: string | null | undefined): string {
   if (!source) {
     return "";
   }
+  ensureDomPurifyHooks();
   const rendered = md.render(source);
   return DOMPurify.sanitize(rendered, {
     USE_PROFILES: { html: true, svg: true },
     ADD_ATTR: ["target"],
-    FORBID_TAGS: ["style", "script", "iframe", "object", "embed"],
+    FORBID_TAGS: [
+      "style",
+      "script",
+      "iframe",
+      "object",
+      "embed",
+      "form",
+      "input",
+      "button",
+      "textarea",
+      "base",
+      "meta",
+    ],
   });
 }

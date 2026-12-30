@@ -369,13 +369,14 @@ async def get_profile_overview(
     final_scores: list[float] = []
 
     for asg in published_asgs:
-        st, _, f_score, _ = stu_progress.get(
+        st, _, f_score, is_locked_p = stu_progress.get(
             asg.id,
             (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
         )
-        if st != StudentAssignmentViewStatus.UNSUBMITTED:
+        effective_st = StudentAssignmentViewStatus.CORRECT if is_locked_p else st
+        if effective_st != StudentAssignmentViewStatus.UNSUBMITTED:
             submitted_asg_cnt += 1
-            if st == StudentAssignmentViewStatus.CORRECT:
+            if effective_st == StudentAssignmentViewStatus.CORRECT:
                 passed_asg_cnt += 1
                 if f_score is not None:
                     final_scores.append(f_score)
@@ -618,13 +619,14 @@ async def list_profile_problems(
 
     for asg in published_asgs:
         p_cnt, part_cnt, _ = agg_map.get(asg.id, (0, 0, 0))
-        my_status, my_ai, my_final, _ = stu_progress.get(
+        my_status, my_ai, my_final, is_locked_p = stu_progress.get(
             asg.id,
             (StudentAssignmentViewStatus.UNSUBMITTED, None, None, False),
         )
-        if my_status != StudentAssignmentViewStatus.UNSUBMITTED:
+        effective_status = StudentAssignmentViewStatus.CORRECT if is_locked_p else my_status
+        if effective_status != StudentAssignmentViewStatus.UNSUBMITTED:
             submitted_cnt += 1
-            if my_status == StudentAssignmentViewStatus.CORRECT:
+            if effective_status == StudentAssignmentViewStatus.CORRECT:
                 passed_cnt += 1
             else:
                 unpassed_cnt += 1

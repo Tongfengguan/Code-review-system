@@ -80,7 +80,7 @@ const asgDetailCache = new Map<string, TeacherAssignmentDetailResponse>();
 let reportSeq = 0;
 
 // 整套终审打分状态
-const itemScoreInputs = ref<Record<string, number>>({});
+const itemScoreInputs = ref<Record<string, number | string>>({});
 const teacherComment = ref<string>("");
 const submittingDecision = ref<boolean>(false);
 
@@ -155,7 +155,7 @@ const adaptedWorkspaceQueueItem = computed<TeacherQueueItemDTO | null>(() => {
     hidden_passed_count: activeReport.value?.hidden_passed_count ?? 0,
     hidden_total_count: activeReport.value?.hidden_total_count ?? 0,
     is_degraded: activeReport.value?.is_degraded ?? false,
-    guardrail_triggered: false,
+    guardrail_triggered: activeReport.value?.guardrail_audit?.l1_l2_triggered ?? false,
     final_score: item.final_score,
     teacher_comment: det.teacher_comment,
     submitted_at: det.submitted_at ?? new Date().toISOString(),
@@ -274,11 +274,13 @@ async function loadSetDetail(setSubmissionId: string): Promise<void> {
 }
 
 async function loadActiveProblemReport(item: TeacherSetReviewItemDetailDTO): Promise<void> {
+  const seq = ++reportSeq;
   if (!item.submission_id) {
+    loadingReport.value = false;
+    reportError.value = "";
     activeReport.value = null;
     return;
   }
-  const seq = ++reportSeq;
   loadingReport.value = true;
   reportError.value = "";
   try {
@@ -328,12 +330,32 @@ function resetScoresToAi(): void {
 async function handleApproveSet(): Promise<void> {
   const det = activeSetDetail.value;
   if (!det || submittingDecision.value) return;
+
+  // 严格前端边界与非空校验（H-10）：杜绝空串变 0 分或超上限裸露 422
+  const itemScores: Array<{ assignment_id: string; final_score: number }> = [];
+  for (let i = 0; i < det.items.length; i += 1) {
+    const it = det.items[i];
+    const raw = itemScoreInputs.value[it.assignment_id];
+    const numVal =
+      raw === undefined || raw === null
+        ? it.ai_score
+        : typeof raw === "string" && raw.trim() === ""
+          ? Number.NaN
+          : Number(raw);
+    if (!Number.isFinite(numVal) || numVal < 0 || numVal > it.max_score) {
+      ElMessage.warning(
+        `题 ${i + 1}《${it.title}》的核定得分需在 0 ~ ${it.max_score} 分之间，请检查后重试`
+      );
+      return;
+    }
+    itemScores.push({
+      assignment_id: it.assignment_id,
+      final_score: numVal,
+    });
+  }
+
   submittingDecision.value = true;
   try {
-    const itemScores = det.items.map((it) => ({
-      assignment_id: it.assignment_id,
-      final_score: Number(itemScoreInputs.value[it.assignment_id] ?? it.ai_score),
-    }));
     const res = await submitTeacherSetReviewDecisionApi(det.set_submission_id, {
       decision: "correct",
       item_scores: itemScores,
@@ -371,6 +393,10 @@ function toggleRevisionItem(asgId: string): void {
 async function handleConfirmReturn(): Promise<void> {
   const det = activeSetDetail.value;
   if (!det || submittingDecision.value) return;
+  if (returnRevisionIds.value.length === 0) {
+    ElMessage.warning("请至少勾选 1 道需要学生修改重做的题目");
+    return;
+  }
   if (!returnComment.value.trim()) {
     ElMessage.warning("请填写打回修改意见，以便学生明确改进方向");
     return;
@@ -713,7 +739,7 @@ onMounted(async () => {
     <el-dialog
       v-model="returnDialogOpen"
       title="打回整组作业修改重交"
-      width="500px"
+      width="min(500px, 92vw)"
       append-to-body
     >
       <div class="ret-shell">

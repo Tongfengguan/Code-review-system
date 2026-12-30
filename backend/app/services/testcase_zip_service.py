@@ -6,6 +6,7 @@ import io
 import json
 import re
 import zipfile
+import zlib
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -94,13 +95,17 @@ def _sanitize_case_id(stem: str, used_ids: set[str]) -> str:
     return candidate
 
 
+def _reject_non_standard_json_constant(token: str) -> Any:
+    raise ValueError(f"不支持非标准 JSON 常量: {token}")
+
+
 def _decode_python_value(raw_text: str, filename: str, warnings: list[str]) -> Any:
     stripped = raw_text.strip()
     if not stripped:
         return ""
     try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
+        return json.loads(stripped, parse_constant=_reject_non_standard_json_constant)
+    except (json.JSONDecodeError, ValueError, RecursionError):
         warnings.append(
             f"Python 模式下 {filename} 非标准 JSON，已按纯字符串导入（如需函数参数字典请检查）"
         )
@@ -168,7 +173,7 @@ def parse_testcases_zip(
             try:
                 with zf.open(info, "r") as fp:
                     data = fp.read(MAX_SINGLE_FILE_BYTES + 1)
-            except (zipfile.BadZipFile, RuntimeError, EOFError, OSError) as exc:
+            except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError, OSError) as exc:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"解压文件 {path_obj.name} 失败，压缩包可能损坏或加密",

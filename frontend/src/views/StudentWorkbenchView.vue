@@ -439,10 +439,17 @@ async function loadWorkbenchData(targetAssignmentId: string): Promise<void> {
         if (seq !== workbenchLoadSeq) return;
         if (latestReport) {
           review.applyReportToFeedbackState(latestReport);
+          if (codeToLoad !== latestReport.source_code) {
+            monaco.clearAnnotations();
+          }
         }
       }
     } else if (latestReport) {
       review.applyReportToFeedbackState(latestReport);
+      // 本地草稿与旧提交源码不一致时清除行级批注装饰，防止行号错配（M-18）
+      if (codeToLoad !== latestReport.source_code) {
+        monaco.clearAnnotations();
+      }
     }
   } catch (err: unknown) {
     if (seq !== workbenchLoadSeq) return;

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException, status
 from sqlalchemy import case, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -520,6 +521,27 @@ async def update_assignment(
         teacher,
         forbidden_detail="权限不足：无权修改其他教师创建的作业",
     )
+    if asg.scope not in (AssignmentScope.PUBLIC.value, AssignmentScope.STANDALONE.value):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="私有题库与套题子题请通过对应的私有题库或作业组卷接口维护",
+        )
+    if asg.deadline is not None and req.deadline is None:
+        has_pending = (
+            await db.execute(
+                select(Submission.id)
+                .where(
+                    Submission.assignment_id == asg.id,
+                    Submission.status == SubmissionStatus.PENDING_TEACHER.value,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if has_pending is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该作业当前仍有待人工终审提交，请先完成核验后再切换为不设截止时间",
+            )
     for key, value in _extract_assignment_fields(req).items():
         setattr(asg, key, value)
     asg.updated_at = datetime.now(UTC)

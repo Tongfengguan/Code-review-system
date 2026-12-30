@@ -291,6 +291,7 @@ async def profile_api_env() -> AsyncGenerator[dict[str, Any], None]:
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield {
             "client": client,
+            "session_factory": session_factory,
             "t1_headers": {
                 "Authorization": f"Bearer {create_access_token(user_id=t1.id, role=t1.role)[0]}"
             },
@@ -502,9 +503,10 @@ async def test_teacher_register_and_batch_import_students(
 ) -> None:
     client: AsyncClient = profile_api_env["client"]
     s1_headers = profile_api_env["s1_headers"]
+    session_factory = profile_api_env["session_factory"]
 
-    # 1. 教师使用教师号 + 手机号注册成功并自动签发 JWT
-    reg_resp = await client.post(
+    # 1. 免鉴权教师自助注册已关闭（C-01 安全收口），匿名请求一律返回 403
+    blocked_reg = await client.post(
         "/api/v1/auth/register/teacher",
         json={
             "teacher_no": "T2026999",
@@ -513,29 +515,69 @@ async def test_teacher_register_and_batch_import_students(
             "password": "TeacherPass123!",
         },
     )
-    assert reg_resp.status_code == 201
-    reg_body = reg_resp.json()
-    assert reg_body["user"]["username"] == "T2026999"
-    assert reg_body["user"]["phone"] == "13800138999"
-    assert reg_body["user"]["role"] == "teacher"
-    new_teacher_headers = {"Authorization": f"Bearer {reg_body['access_token']}"}
+    assert blocked_reg.status_code == 403
 
-    # 重复教师号或手机号注册均返回 409
-    dup_no = await client.post(
-        "/api/v1/auth/register/teacher",
+    # 1.5 由系统管理员创建新教师账号（替代原开放注册）
+    async with session_factory() as db:
+        adm = User(
+            username="admin_prof_test",
+            display_name="系统管理员",
+            student_no=None,
+            password_hash=hash_password("admin"),
+            role=UserRole.ADMIN.value,
+        )
+        db.add(adm)
+        await db.commit()
+        await db.refresh(adm)
+    adm_tok, _ = create_access_token(adm.id, adm.role)
+    adm_headers = {"Authorization": f"Bearer {adm_tok}"}
+
+    create_resp = await client.post(
+        "/api/v1/admin/users",
+        headers=adm_headers,
         json={
-            "teacher_no": "T2026999",
+            "username": "T2026999",
+            "phone": "13800138999",
+            "display_name": "刘老师",
+            "role": "teacher",
+            "password": "TeacherPass123!",
+        },
+    )
+    assert create_resp.status_code == 201
+    created_body = create_resp.json()
+    assert created_body["username"] == "T2026999"
+    assert created_body["phone"] == "13800138999"
+    assert created_body["role"] == "teacher"
+
+    login_teacher = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "T2026999", "password": "TeacherPass123!"},
+    )
+    assert login_teacher.status_code == 200
+    new_teacher_headers = {"Authorization": f"Bearer {login_teacher.json()['access_token']}"}
+
+    # 重复教师号或手机号创建均返回 409
+    dup_no = await client.post(
+        "/api/v1/admin/users",
+        headers=adm_headers,
+        json={
+            "username": "T2026999",
             "phone": "13900139999",
+            "display_name": "重复号老师",
+            "role": "teacher",
             "password": "TeacherPass123!",
         },
     )
     assert dup_no.status_code == 409
 
     dup_phone = await client.post(
-        "/api/v1/auth/register/teacher",
+        "/api/v1/admin/users",
+        headers=adm_headers,
         json={
-            "teacher_no": "T2026888",
+            "username": "T2026888",
             "phone": "13800138999",
+            "display_name": "重复手机老师",
+            "role": "teacher",
             "password": "TeacherPass123!",
         },
     )

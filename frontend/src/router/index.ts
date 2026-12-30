@@ -6,6 +6,7 @@ declare module "vue-router" {
   interface RouteMeta {
     requiresAuth?: boolean;
     role?: UserRole;
+    allowedRoles?: UserRole[];
     title?: string;
   }
 }
@@ -55,6 +56,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import("@/views/PublicProblemsView.vue"),
     meta: {
       requiresAuth: true,
+      allowedRoles: ["student", "teacher"],
       title: "公开题目列表 · EduCode 代码作业平台",
     },
   },
@@ -149,6 +151,26 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: "/admin/dashboard",
+    name: "admin-dashboard",
+    component: () => import("@/views/AdminDashboardView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "admin",
+      title: "系统运维看板 · EduCode 管理后台",
+    },
+  },
+  {
+    path: "/admin/users",
+    name: "admin-users",
+    component: () => import("@/views/AdminUsersView.vue"),
+    meta: {
+      requiresAuth: true,
+      role: "admin",
+      title: "账号管理 · EduCode 管理后台",
+    },
+  },
+  {
     path: "/:pathMatch(.*)*",
     name: "not-found",
     redirect: "/",
@@ -187,6 +209,9 @@ router.beforeEach(async (to) => {
     }
 
     if (to.meta.role && authStore.user.role !== to.meta.role) {
+      return authStore.getHomePathForRole(authStore.user.role);
+    }
+    if (to.meta.allowedRoles && !to.meta.allowedRoles.includes(authStore.user.role)) {
       return authStore.getHomePathForRole(authStore.user.role);
     }
   }

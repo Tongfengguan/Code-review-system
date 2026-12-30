@@ -341,6 +341,13 @@ watch(noDeadline, (isNoDeadline) => {
   }
 });
 
+// 编辑 Rubric / 满分 / 用例 / 标题后及时清除过期校验红字（M-17）
+watch([rubricWeightSum, maxScore, title, () => caseRows.value.length], () => {
+  if (formError.value) {
+    formError.value = "";
+  }
+});
+
 function handleLanguageChange(nextLang: AssignmentLanguage): void {
   const prevLang = language.value;
   language.value = nextLang;

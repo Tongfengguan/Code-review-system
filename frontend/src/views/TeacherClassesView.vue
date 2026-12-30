@@ -636,7 +636,7 @@ onMounted(() => {
     <el-dialog
       v-model="classDialogOpen"
       :title="editingClassId ? '编辑班级信息' : '新建教学班级'"
-      width="460px"
+      width="min(460px, 92vw)"
       append-to-body
     >
       <div class="form-stack">
@@ -685,7 +685,7 @@ onMounted(() => {
     <el-dialog
       v-model="addExistingOpen"
       :title="`勾选已有学生加入 · ${classDetail?.name ?? ''}`"
-      width="540px"
+      width="min(540px, 92vw)"
       append-to-body
     >
       <div class="avail-shell">

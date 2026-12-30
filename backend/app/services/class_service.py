@@ -697,9 +697,29 @@ async def reset_class_student_password(
             detail="仅允许对学生账号执行密码重置",
         )
 
+    # C-01 跨租户防越权：若该学生同时加入了其他教师的班级，禁止当前教师擅自重置其全局密码
+    other_teacher_class = (
+        await db.execute(
+            select(CourseClass.id)
+            .join(ClassStudent, ClassStudent.class_id == CourseClass.id)
+            .where(
+                ClassStudent.student_id == student.id,
+                CourseClass.teacher_id != teacher.id,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if other_teacher_class is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="该学生同时归属于其他教师的班级，为防范跨班越权，请由系统管理员统一重置密码",
+        )
+
+    now = datetime.now(UTC)
     reset_plain = (student.student_no or student.username).strip()
     student.password_hash = await asyncio.to_thread(hash_password, reset_plain)
-    student.updated_at = datetime.now(UTC)
+    student.token_valid_after = now
+    student.updated_at = now
     await db.commit()
     return ClassStudentResetPasswordResponse(
         student_id=student.id,
@@ -708,6 +728,6 @@ async def reset_class_student_password(
         reset_password_hint=reset_plain,
         message=(
             f"已将 {student.display_name}（{student.username}）的登录密码"
-            f"重置为初始学号 {reset_plain}"
+            f"重置为初始学号 {reset_plain}，旧登录凭证已失效"
         ),
     )

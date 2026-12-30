@@ -40,7 +40,7 @@ function readInitialUser(): UserProfileResponse | null {
         typeof u["id"] === "string" &&
         typeof u["username"] === "string" &&
         typeof u["display_name"] === "string" &&
-        (u["role"] === "student" || u["role"] === "teacher")
+        (u["role"] === "student" || u["role"] === "teacher" || u["role"] === "admin")
       ) {
         return {
           id: u["id"],
@@ -93,6 +93,14 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
+  function updateAccessToken(nextToken: string): void {
+    token.value = nextToken;
+    if (typeof window !== "undefined") {
+      const targetStorage = rememberMe.value ? window.localStorage : window.sessionStorage;
+      targetStorage.setItem(AUTH_TOKEN_STORAGE_KEY, nextToken);
+    }
+  }
+
   function clearSession(): void {
     token.value = null;
     user.value = null;
@@ -103,6 +111,16 @@ export const useAuthStore = defineStore("auth", () => {
       window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
       window.sessionStorage.removeItem(AUTH_USER_STORAGE_KEY);
     }
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", (ev: StorageEvent) => {
+      if (ev.key === AUTH_TOKEN_STORAGE_KEY && !ev.newValue) {
+        token.value = null;
+        user.value = null;
+        initialized.value = true;
+      }
+    });
   }
 
   async function login(
@@ -139,16 +157,19 @@ export const useAuthStore = defineStore("auth", () => {
         if (token.value) {
           persistSession(token.value, profile, rememberMe.value);
         }
+        initialized.value = true;
         return profile;
       } catch (err: unknown) {
         if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
           clearSession();
           return null;
         }
-        // 网络抖动或后端 5xx 临时不可用时保留本地有效凭证，避免强制登出
+        // 网络抖动或后端 5xx 临时不可用时：若有缓存 user 保持登录态；无缓存 user 时不锁死 initialized 以便重试
+        if (user.value) {
+          initialized.value = true;
+        }
         return user.value;
       } finally {
-        initialized.value = true;
         restorePromise = null;
       }
     })();
@@ -158,7 +179,9 @@ export const useAuthStore = defineStore("auth", () => {
 
   function getHomePathForRole(targetRole?: UserRole | null): string {
     const effectiveRole = targetRole ?? user.value?.role;
-    return effectiveRole === "teacher" ? "/teacher/queue" : "/hall";
+    if (effectiveRole === "admin") return "/admin/dashboard";
+    if (effectiveRole === "teacher") return "/teacher/queue";
+    return "/hall";
   }
 
   return {
@@ -171,6 +194,7 @@ export const useAuthStore = defineStore("auth", () => {
     login,
     registerTeacher,
     restoreSession,
+    updateAccessToken,
     clearSession,
     getHomePathForRole,
   };

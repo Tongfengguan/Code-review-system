@@ -8,6 +8,7 @@ import type {
   UserProfileResponse,
 } from "@/types/api";
 import { changePasswordApi } from "@/api/endpoints";
+import { useAuthStore } from "@/stores/auth";
 import { getApiErrorMessage } from "@/utils/browser";
 import AppIcon from "@/components/AppIcon.vue";
 import {
@@ -34,7 +35,10 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: "go-workbench", assignmentId: string, submissionId?: string): void;
   (e: "view-all-submissions"): void;
+  (e: "preference-changed", lang: string): void;
 }>();
+
+const authStore = useAuthStore();
 
 const oldPassword = ref<string>("");
 const newPassword = ref<string>("");
@@ -45,12 +49,20 @@ const pwdError = ref<string>("");
 async function handleChangePassword(): Promise<void> {
   if (changingPwd.value) return;
   pwdError.value = "";
-  if (!oldPassword.value.trim()) {
+  if (!oldPassword.value) {
     pwdError.value = "请输入当前登录密码";
     return;
   }
   if (newPassword.value.length < 6) {
     pwdError.value = "新密码长度不能少于 6 位";
+    return;
+  }
+  if (!newPassword.value.trim()) {
+    pwdError.value = "新密码不能全为空白字符";
+    return;
+  }
+  if (newPassword.value === oldPassword.value) {
+    pwdError.value = "新密码不能与当前密码相同";
     return;
   }
   if (newPassword.value !== confirmNewPassword.value) {
@@ -63,6 +75,9 @@ async function handleChangePassword(): Promise<void> {
       old_password: oldPassword.value,
       new_password: newPassword.value,
     });
+    if (res.access_token) {
+      authStore.updateAccessToken(res.access_token);
+    }
     ElMessage.success(res.message || "登录密码修改成功");
     oldPassword.value = "";
     newPassword.value = "";
@@ -83,6 +98,7 @@ function savePreferences(): void {
   if (typeof window !== "undefined") {
     window.localStorage.setItem(PREF_LANG_STORAGE_KEY, preferredLang.value);
   }
+  emit("preference-changed", preferredLang.value);
   ElMessage.success("个人偏好设置已保存");
 }
 

@@ -596,6 +596,11 @@ async def update_teacher_set(
                     existing = existing_items_by_src[patch.source_problem_id]
 
                 if existing is not None:
+                    if existing.id in kept_item_ids:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="套题题目列表存在重复项，请去重后重试",
+                        )
                     kept_item_ids.add(existing.id)
                     existing.weight_percent = round(float(patch.weight_percent), 2)
                     existing.sort_order = idx
@@ -648,6 +653,11 @@ async def update_teacher_set(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="该套题已有学生作答记录，不可增删题目；仅支持修改标题、截止时间、发布班级或调整现有题权重",
                     )
+                if target.id in matched_ids:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="套题题目列表存在重复项，请确保每道题仅出现一次",
+                    )
                 matched_ids.add(target.id)
                 target.weight_percent = round(float(patch.weight_percent), 2)
                 target.sort_order = idx
@@ -655,6 +665,12 @@ async def update_teacher_set(
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="该套题已有学生作答记录，不可移除已有题目",
+                )
+            final_weight_sum = round(sum(float(it.weight_percent) for it in aset.items), 2)
+            if abs(final_weight_sum - 100.0) > 0.01:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"更新后套题权重总和必须等于 100%（当前为 {final_weight_sum:.2f}%）",
                 )
 
     # 同步所有保留项的发布状态与截止时间（跳过已标记删除项，避免对已删对象产生多余 UPDATE）
@@ -1109,7 +1125,7 @@ async def submit_student_set(
             detail="该作业套题尚未配置题目",
         )
 
-    # 先锁定或创建 set_submission 行，再按固定 assignment_id 升序加组级行锁
+    # 先锁定或校验已有 set_submission 行，再按固定 assignment_id 升序加组级行锁（杜绝 AB-BA 死锁）
     set_sub = (
         await db.execute(
             select(SetSubmission)
@@ -1121,6 +1137,40 @@ async def submit_student_set(
         )
     ).scalar_one_or_none()
 
+    if set_sub is not None and set_sub.status == SetSubmissionStatus.PENDING_TEACHER.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该套作业已提交并处于待教师终审状态，请勿重复提交",
+        )
+    if set_sub is not None and set_sub.status == SetSubmissionStatus.CORRECT.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该套作业已通过教师终审，不可重复提交",
+        )
+
+    asg_ids_ordered = sorted([it.assignment_id for it in sorted_items])
+    locked_subs_by_asg: dict[UUID, list[Submission]] = {}
+    for asg_id in asg_ids_ordered:
+        group = await lock_submission_group(db, asg_id, student.id, populate_existing=True)
+        locked_subs_by_asg[asg_id] = group
+
+    # 拦截套题内仍在途执行的 ai_reviewing 提交，防止与整组冻结产生状态机竞态（H-03）
+    reviewing_titles = [
+        it.assignment.title
+        for it in sorted_items
+        if any(
+            s.status == SubmissionStatus.AI_REVIEWING.value
+            for s in locked_subs_by_asg.get(it.assignment_id, [])
+        )
+    ]
+    if reviewing_titles:
+        titles_str = "、".join(reviewing_titles)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"以下题目正在进行 AI 初审，请待评审结束后再整组提交：{titles_str}",
+        )
+
+    # 全部前置检查完毕后再按需创建 SetSubmission，避免无效提交抢占唯一键
     if set_sub is None:
         set_sub = SetSubmission(
             set_id=aset.id,
@@ -1141,23 +1191,6 @@ async def submit_student_set(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="整组提交发生并发冲突，请刷新后重试",
             ) from exc
-
-    if set_sub.status == SetSubmissionStatus.PENDING_TEACHER.value:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="该套作业已提交并处于待教师终审状态，请勿重复提交",
-        )
-    if set_sub.status == SetSubmissionStatus.CORRECT.value:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="该套作业已通过教师终审，不可重复提交",
-        )
-
-    asg_ids_ordered = sorted([it.assignment_id for it in sorted_items])
-    locked_subs_by_asg: dict[UUID, list[Submission]] = {}
-    for asg_id in asg_ids_ordered:
-        group = await lock_submission_group(db, asg_id, student.id, populate_existing=True)
-        locked_subs_by_asg[asg_id] = group
 
     # 批量加载 review_report
     all_sub_ids = [s.id for grp in locked_subs_by_asg.values() for s in grp]
@@ -2065,6 +2098,23 @@ async def submit_teacher_set_review_decision(
         new_snapshots: list[dict[str, Any]] = []
         raw_final_sum = 0.0
 
+        # 一次性批量加载已有 TeacherReview 消除循环内 N+1 查询（M-07）
+        target_sub_ids_to_check: list[UUID] = []
+        for it in sorted_items:
+            snap_tmp = snap_by_asg.get(str(it.assignment.id))
+            if snap_tmp and snap_tmp.get("submission_id"):
+                target_sub_ids_to_check.append(UUID(str(snap_tmp["submission_id"])))
+        existing_tr_map: dict[UUID, TeacherReview] = {}
+        if target_sub_ids_to_check:
+            tr_rows = (
+                await db.execute(
+                    select(TeacherReview).where(
+                        TeacherReview.submission_id.in_(target_sub_ids_to_check)
+                    )
+                )
+            ).scalars().all()
+            existing_tr_map = {tr.submission_id: tr for tr in tr_rows}
+
         for it in sorted_items:
             asg = it.assignment
             snap = snap_by_asg.get(str(asg.id))
@@ -2075,19 +2125,22 @@ async def submit_teacher_set_review_decision(
                 )
             item_ai = float(snap.get("ai_score", 0.0))
             item_final = override_map.get(asg.id, item_ai)
-            if item_final < 0 or item_final > float(asg.max_score):
+            item_max = float(snap.get("max_score", asg.max_score))
+            if item_final < 0 or item_final > item_max:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=(
                         f"题目《{asg.title}》核定分 {item_final} 超出允许范围 "
-                        f"[0, {float(asg.max_score)}]"
+                        f"[0, {item_max}]"
                     ),
                 )
 
+            # 优先使用提交时冻结快照中的权重，防止待审期间调整权重引起分值漂移（M-05）
+            effective_weight = float(snap.get("weight_percent", it.weight_percent))
             raw_final_sum += compute_weighted_part(
                 item_final,
-                float(asg.max_score),
-                float(it.weight_percent),
+                item_max,
+                effective_weight,
             )
             snap["final_score"] = round(item_final, 2)
             snap["needs_revision"] = False
@@ -2100,11 +2153,7 @@ async def submit_teacher_set_review_decision(
             if target_sub is not None:
                 target_sub.status = SubmissionStatus.CORRECT.value
                 target_sub.updated_at = now
-                existing_tr = (
-                    await db.execute(
-                        select(TeacherReview).where(TeacherReview.submission_id == target_sub.id)
-                    )
-                ).scalar_one_or_none()
+                existing_tr = existing_tr_map.get(target_sub.id)
                 if existing_tr is None:
                     db.add(
                         TeacherReview(

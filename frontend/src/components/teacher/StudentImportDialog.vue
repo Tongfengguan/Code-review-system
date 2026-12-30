@@ -48,9 +48,10 @@ const resultData = ref<StudentBatchImportResponse | null>(null);
 const classResultData = ref<ClassStudentBatchAddResponse | null>(null);
 
 watch(
-  () => props.modelValue,
-  (isOpen) => {
+  () => [props.modelValue, props.classId] as const,
+  ([isOpen]) => {
     if (isOpen) {
+      rawInputText.value = "";
       errorMsg.value = "";
       resultData.value = null;
       classResultData.value = null;
@@ -105,6 +106,14 @@ function parseRawStudentsText(text: string): ParsedStudentLineResult {
         lineNo: i + 1,
         raw: line,
         reason: "学号需为 6~32 位字母、数字、下划线或连字符，且至少包含 1 位数字",
+      });
+      continue;
+    }
+    if (displayName && displayName.length > 64) {
+      invalidLines.push({
+        lineNo: i + 1,
+        raw: line,
+        reason: "学生姓名长度不得超过 64 个字符",
       });
       continue;
     }
@@ -215,7 +224,7 @@ async function handleBatchImport(): Promise<void> {
   <el-dialog
     v-model="visible"
     :title="dialogTitle"
-    width="560px"
+    width="min(560px, 92vw)"
     append-to-body
   >
     <div class="imp-shell">

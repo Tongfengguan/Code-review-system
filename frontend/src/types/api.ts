@@ -17,7 +17,7 @@ export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue
 // 1. 5 表核心枚举与流水线字面量类型
 // ============================================================================
 
-export type UserRole = "student" | "teacher";
+export type UserRole = "student" | "teacher" | "admin";
 
 export type AssignmentLanguage = "python" | "c" | "cpp";
 export type ProgrammingLanguage = AssignmentLanguage;
@@ -719,6 +719,7 @@ export interface ProfileOverviewResponse {
 
 export interface ProfileProblemItemDTO {
   id: string;
+  problem_code?: string;
   teacher_id: string;
   title: string;
   source_type?: "public" | "set";
@@ -880,6 +881,8 @@ export interface ChangePasswordRequest {
 
 export interface ChangePasswordResponse {
   message: string;
+  access_token?: string | null;
+  expires_in?: number | null;
 }
 
 /** 接口 10: POST /api/v1/assignments/{id}/submissions/stream */
@@ -936,6 +939,136 @@ export interface TeacherReviewSummaryDTO {
   final_score?: number | null;
   teacher_comment: string;
   reviewed_at: string;
+}
+
+// ============================================================================
+// 系统管理员（admin）看板、账号管理与系统维护契约
+// ============================================================================
+
+export interface AdminUserItemDTO {
+  id: string;
+  username: string;
+  display_name: string;
+  student_no?: string | null;
+  phone?: string | null;
+  role: UserRole;
+  created_at: string;
+  updated_at: string;
+  token_valid_after?: string | null;
+}
+
+export interface AdminUserListResponse {
+  items: AdminUserItemDTO[];
+  total: number;
+  page: number;
+  page_size: number;
+  admin_count: number;
+  teacher_count: number;
+  student_count: number;
+}
+
+export interface AdminUserCreateRequest {
+  username: string;
+  display_name: string;
+  role: UserRole;
+  password: string;
+  student_no?: string | null;
+  phone?: string | null;
+}
+
+export interface AdminUserUpdateRequest {
+  display_name: string;
+  role: UserRole;
+  student_no?: string | null;
+  phone?: string | null;
+}
+
+export interface AdminResetPasswordRequest {
+  new_password?: string | null;
+}
+
+export interface AdminResetPasswordResponse {
+  user_id: string;
+  username: string;
+  display_name: string;
+  temporary_password: string;
+  revoked_existing_tokens: boolean;
+  message: string;
+}
+
+export interface AdminRevokeTokensResponse {
+  user_id: string;
+  username: string;
+  token_valid_after: string;
+  message: string;
+}
+
+export interface AdminDailySubmissionPoint {
+  date: string;
+  total_submissions: number;
+  passed_submissions: number;
+  failed_or_rejected: number;
+}
+
+export interface AdminSystemHealthDTO {
+  app_env: string;
+  database_status: "ok" | "error";
+  docker_status: "ok" | "error";
+  sandbox_image: string;
+  sandbox_image_ready: boolean;
+  active_sandbox_containers: number;
+  orphan_sandbox_containers: number;
+  runtime_dir_path: string;
+  runtime_dir_entries: number;
+  runtime_dir_bytes: number;
+  ruff_available: boolean;
+  llm_model: string;
+  llm_configured: boolean;
+  review_concurrency_limit: number;
+  sandbox_concurrency_limit: number;
+  zombie_review_timeout_sec: number;
+  orphan_container_max_age_sec: number;
+}
+
+export interface AdminDashboardResponse {
+  generated_at: string;
+  total_users: number;
+  admin_count: number;
+  teacher_count: number;
+  student_count: number;
+  total_classes: number;
+  total_public_assignments: number;
+  total_bank_problems: number;
+  total_assignment_sets: number;
+  total_solution_posts: number;
+  total_submissions: number;
+  total_set_submissions: number;
+  submission_status_counts: Record<string, number>;
+  zombie_reviewing_count: number;
+  active_reviewing_count: number;
+  pending_teacher_submissions: number;
+  pending_teacher_sets: number;
+  total_review_reports: number;
+  degraded_reports_count: number;
+  guardrail_triggered_count: number;
+  avg_ai_score?: number | null;
+  avg_final_score?: number | null;
+  daily_trend: AdminDailySubmissionPoint[];
+  health: AdminSystemHealthDTO;
+}
+
+export interface AdminZombieRecoveryResponse {
+  recovered_count: number;
+  recovered_submission_ids: string[];
+  message: string;
+}
+
+export interface AdminSandboxCleanupResponse {
+  removed_containers_count: number;
+  removed_container_ids: string[];
+  removed_runtime_dirs_count: number;
+  freed_bytes: number;
+  message: string;
 }
 
 /** 接口 13 (学生视角): GET /api/v1/submissions/{id}/report */
@@ -1066,6 +1199,136 @@ export interface TeacherReviewDecisionResponse {
   final_score?: number | null;
   teacher_comment: string;
   reviewed_at: string;
+}
+
+// ============================================================================
+// 系统管理员（admin）看板、账号管理与系统维护契约
+// ============================================================================
+
+export interface AdminUserItemDTO {
+  id: string;
+  username: string;
+  display_name: string;
+  student_no?: string | null;
+  phone?: string | null;
+  role: UserRole;
+  created_at: string;
+  updated_at: string;
+  token_valid_after?: string | null;
+}
+
+export interface AdminUserListResponse {
+  items: AdminUserItemDTO[];
+  total: number;
+  page: number;
+  page_size: number;
+  admin_count: number;
+  teacher_count: number;
+  student_count: number;
+}
+
+export interface AdminUserCreateRequest {
+  username: string;
+  display_name: string;
+  role: UserRole;
+  password: string;
+  student_no?: string | null;
+  phone?: string | null;
+}
+
+export interface AdminUserUpdateRequest {
+  display_name: string;
+  role: UserRole;
+  student_no?: string | null;
+  phone?: string | null;
+}
+
+export interface AdminResetPasswordRequest {
+  new_password?: string | null;
+}
+
+export interface AdminResetPasswordResponse {
+  user_id: string;
+  username: string;
+  display_name: string;
+  temporary_password: string;
+  revoked_existing_tokens: boolean;
+  message: string;
+}
+
+export interface AdminRevokeTokensResponse {
+  user_id: string;
+  username: string;
+  token_valid_after: string;
+  message: string;
+}
+
+export interface AdminDailySubmissionPoint {
+  date: string;
+  total_submissions: number;
+  passed_submissions: number;
+  failed_or_rejected: number;
+}
+
+export interface AdminSystemHealthDTO {
+  app_env: string;
+  database_status: "ok" | "error";
+  docker_status: "ok" | "error";
+  sandbox_image: string;
+  sandbox_image_ready: boolean;
+  active_sandbox_containers: number;
+  orphan_sandbox_containers: number;
+  runtime_dir_path: string;
+  runtime_dir_entries: number;
+  runtime_dir_bytes: number;
+  ruff_available: boolean;
+  llm_model: string;
+  llm_configured: boolean;
+  review_concurrency_limit: number;
+  sandbox_concurrency_limit: number;
+  zombie_review_timeout_sec: number;
+  orphan_container_max_age_sec: number;
+}
+
+export interface AdminDashboardResponse {
+  generated_at: string;
+  total_users: number;
+  admin_count: number;
+  teacher_count: number;
+  student_count: number;
+  total_classes: number;
+  total_public_assignments: number;
+  total_bank_problems: number;
+  total_assignment_sets: number;
+  total_solution_posts: number;
+  total_submissions: number;
+  total_set_submissions: number;
+  submission_status_counts: Record<string, number>;
+  zombie_reviewing_count: number;
+  active_reviewing_count: number;
+  pending_teacher_submissions: number;
+  pending_teacher_sets: number;
+  total_review_reports: number;
+  degraded_reports_count: number;
+  guardrail_triggered_count: number;
+  avg_ai_score?: number | null;
+  avg_final_score?: number | null;
+  daily_trend: AdminDailySubmissionPoint[];
+  health: AdminSystemHealthDTO;
+}
+
+export interface AdminZombieRecoveryResponse {
+  recovered_count: number;
+  recovered_submission_ids: string[];
+  message: string;
+}
+
+export interface AdminSandboxCleanupResponse {
+  removed_containers_count: number;
+  removed_container_ids: string[];
+  removed_runtime_dirs_count: number;
+  freed_bytes: number;
+  message: string;
 }
 
 export interface TeacherBatchApproveRequest {
@@ -1585,4 +1848,134 @@ export interface TeacherSetReviewDecisionResponse {
   final_weighted_score?: number | null;
   teacher_comment: string;
   reviewed_at: string;
+}
+
+// ============================================================================
+// 系统管理员（admin）看板、账号管理与系统维护契约
+// ============================================================================
+
+export interface AdminUserItemDTO {
+  id: string;
+  username: string;
+  display_name: string;
+  student_no?: string | null;
+  phone?: string | null;
+  role: UserRole;
+  created_at: string;
+  updated_at: string;
+  token_valid_after?: string | null;
+}
+
+export interface AdminUserListResponse {
+  items: AdminUserItemDTO[];
+  total: number;
+  page: number;
+  page_size: number;
+  admin_count: number;
+  teacher_count: number;
+  student_count: number;
+}
+
+export interface AdminUserCreateRequest {
+  username: string;
+  display_name: string;
+  role: UserRole;
+  password: string;
+  student_no?: string | null;
+  phone?: string | null;
+}
+
+export interface AdminUserUpdateRequest {
+  display_name: string;
+  role: UserRole;
+  student_no?: string | null;
+  phone?: string | null;
+}
+
+export interface AdminResetPasswordRequest {
+  new_password?: string | null;
+}
+
+export interface AdminResetPasswordResponse {
+  user_id: string;
+  username: string;
+  display_name: string;
+  temporary_password: string;
+  revoked_existing_tokens: boolean;
+  message: string;
+}
+
+export interface AdminRevokeTokensResponse {
+  user_id: string;
+  username: string;
+  token_valid_after: string;
+  message: string;
+}
+
+export interface AdminDailySubmissionPoint {
+  date: string;
+  total_submissions: number;
+  passed_submissions: number;
+  failed_or_rejected: number;
+}
+
+export interface AdminSystemHealthDTO {
+  app_env: string;
+  database_status: "ok" | "error";
+  docker_status: "ok" | "error";
+  sandbox_image: string;
+  sandbox_image_ready: boolean;
+  active_sandbox_containers: number;
+  orphan_sandbox_containers: number;
+  runtime_dir_path: string;
+  runtime_dir_entries: number;
+  runtime_dir_bytes: number;
+  ruff_available: boolean;
+  llm_model: string;
+  llm_configured: boolean;
+  review_concurrency_limit: number;
+  sandbox_concurrency_limit: number;
+  zombie_review_timeout_sec: number;
+  orphan_container_max_age_sec: number;
+}
+
+export interface AdminDashboardResponse {
+  generated_at: string;
+  total_users: number;
+  admin_count: number;
+  teacher_count: number;
+  student_count: number;
+  total_classes: number;
+  total_public_assignments: number;
+  total_bank_problems: number;
+  total_assignment_sets: number;
+  total_solution_posts: number;
+  total_submissions: number;
+  total_set_submissions: number;
+  submission_status_counts: Record<string, number>;
+  zombie_reviewing_count: number;
+  active_reviewing_count: number;
+  pending_teacher_submissions: number;
+  pending_teacher_sets: number;
+  total_review_reports: number;
+  degraded_reports_count: number;
+  guardrail_triggered_count: number;
+  avg_ai_score?: number | null;
+  avg_final_score?: number | null;
+  daily_trend: AdminDailySubmissionPoint[];
+  health: AdminSystemHealthDTO;
+}
+
+export interface AdminZombieRecoveryResponse {
+  recovered_count: number;
+  recovered_submission_ids: string[];
+  message: string;
+}
+
+export interface AdminSandboxCleanupResponse {
+  removed_containers_count: number;
+  removed_container_ids: string[];
+  removed_runtime_dirs_count: number;
+  freed_bytes: number;
+  message: string;
 }

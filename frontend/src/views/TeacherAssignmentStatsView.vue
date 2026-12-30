@@ -263,7 +263,7 @@ function exportCsv(): void {
   for (const stu of stats.value.students) {
     const testText =
       stu.test_total_count != null && stu.test_passed_count != null
-        ? `${stu.test_passed_count}/${stu.test_total_count}`
+        ? `${stu.test_passed_count} / ${stu.test_total_count}`
         : "—";
     lines.push(
       [

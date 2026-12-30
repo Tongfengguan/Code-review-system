@@ -8,9 +8,8 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import DEMO_USERNAMES, settings
@@ -93,59 +92,11 @@ async def register_teacher_and_issue_token(
     db: AsyncSession,
     req: TeacherRegisterRequest,
 ) -> TokenResponse:
-    """教师使用教师号与手机号注册账号，成功后自动签发 JWT。"""
-    teacher_no = req.teacher_no.strip()
-    phone = req.phone.strip()
-    display_name = (req.display_name or "").strip() or f"教师{teacher_no}"
-
-    dup_stmt = select(User).where(
-        or_(User.username == teacher_no, User.phone == phone)
-    )
-    existing_users = (await db.execute(dup_stmt)).scalars().all()
-    for u in existing_users:
-        if u.username == teacher_no:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"教师号 {teacher_no} 已被注册，请直接登录",
-            )
-        if u.phone == phone:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"手机号 {phone} 已被其他账号绑定",
-            )
-
-    pw_hash = await asyncio.to_thread(hash_password, req.password)
-    now = datetime.now(UTC)
-    new_teacher = User(
-        username=teacher_no,
-        display_name=display_name,
-        student_no=None,
-        phone=phone,
-        password_hash=pw_hash,
-        role=UserRole.TEACHER.value,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(new_teacher)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="教师号或手机号已被注册",
-        ) from exc
-
-    await db.refresh(new_teacher)
-    access_token, expires_in = create_access_token(
-        user_id=new_teacher.id,
-        role=new_teacher.role,
-    )
-    return TokenResponse(
-        access_token=access_token,
-        token_type="bearer",
-        expires_in=expires_in,
-        user=UserProfileResponse.model_validate(new_teacher),
+    """安全收口（C-01）：禁止免鉴权自助注册教师账号，统一由系统管理员后台开通。"""
+    _ = (db, req)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="教师自助注册已关闭，请联系系统管理员在后台统一创建教师账号",
     )
 
 
@@ -286,7 +237,14 @@ async def change_current_user_password(
             detail="新密码不能与当前密码相同",
         )
 
+    now = datetime.now(UTC)
     db_user.password_hash = await asyncio.to_thread(hash_password, req.new_password)
-    db_user.updated_at = datetime.now(UTC)
+    db_user.token_valid_after = now
+    db_user.updated_at = now
     await db.commit()
-    return ChangePasswordResponse(message="登录密码修改成功，下次登录请使用新密码")
+    new_token, expires_in = create_access_token(user_id=db_user.id, role=db_user.role)
+    return ChangePasswordResponse(
+        message="登录密码修改成功，旧登录凭证已失效",
+        access_token=new_token,
+        expires_in=expires_in,
+    )

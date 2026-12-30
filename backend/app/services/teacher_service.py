@@ -398,7 +398,11 @@ async def get_teacher_review_queue(
         )
     )
 
-    filters = [Assignment.teacher_id == teacher.id, exclude_public_training]
+    filters = [
+        Assignment.teacher_id == teacher.id,
+        Assignment.scope != AssignmentScope.SET_ITEM.value,
+        exclude_public_training,
+    ]
     if assignment_id is not None:
         filters.append(Submission.assignment_id == assignment_id)
     if class_student_filter is not None:
@@ -595,13 +599,22 @@ async def submit_teacher_review_decision(
             ),
         )
 
-    if req.decision == TeacherDecision.CORRECT and any(
-        s.status == SubmissionStatus.CORRECT.value and s.id != sub.id for s in group_subs
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="终审冲突：该生本题已存在通过 (correct) 记录",
-        )
+    if req.decision == TeacherDecision.CORRECT:
+        if req.final_score is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="审核通过时必须填写终审得分",
+            )
+        if float(req.final_score) < 0 or float(req.final_score) > float(asg.max_score):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"终审得分 {req.final_score} 超出本题允许范围 [0, {float(asg.max_score)}]",
+            )
+        if any(s.status == SubmissionStatus.CORRECT.value and s.id != sub.id for s in group_subs):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="终审冲突：该生本题已存在通过 (correct) 记录",
+            )
 
     now = datetime.now(UTC)
     new_review = TeacherReview(

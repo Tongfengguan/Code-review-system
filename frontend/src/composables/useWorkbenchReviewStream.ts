@@ -70,6 +70,9 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
 
   const isStreaming = ref<boolean>(false);
   let activeAbortController: AbortController | null = null;
+  let dryRunAbortController: AbortController | null = null;
+  let streamSeq = 0;
+  let dryRunSeq = 0;
   let abortSyncTimers: number[] = [];
   const streamProgressMsg = ref<string>("");
   const currentPipelineStep = ref<PipelineStepName | null>(null);
@@ -272,6 +275,15 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
     options.clearAnnotations();
   }
 
+  function abortPendingDryRun(): void {
+    dryRunSeq += 1;
+    if (dryRunAbortController) {
+      dryRunAbortController.abort();
+      dryRunAbortController = null;
+    }
+    isDryRunning.value = false;
+  }
+
   async function handleDryRun(canDryRun: boolean): Promise<void> {
     const asg = options.assignment.value;
     if (!asg || !canDryRun) return;
@@ -280,6 +292,12 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
       ElMessage.warning("请先编写代码后再试运行");
       return;
     }
+
+    abortPendingDryRun();
+    const myDrySeq = ++dryRunSeq;
+    const startedAssignmentId = asg.id;
+    const dryCtrl = new AbortController();
+    dryRunAbortController = dryCtrl;
 
     isDryRunning.value = true;
     clearAbortSyncTimers();
@@ -291,10 +309,17 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
     activeSignatureGated.value = false;
     options.onExpandFeedback();
     try {
-      const res = await dryRunAssignmentApi(asg.id, {
-        filename: options.currentFilename.value,
-        source_code: source,
-      });
+      const res = await dryRunAssignmentApi(
+        startedAssignmentId,
+        {
+          filename: options.currentFilename.value,
+          source_code: source,
+        },
+        dryCtrl.signal
+      );
+      if (myDrySeq !== dryRunSeq || options.assignment.value?.id !== startedAssignmentId) {
+        return;
+      }
 
       dryRunResult.value = res;
       feedbackMode.value = "dry_run";
@@ -376,9 +401,17 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
         );
       }
     } catch (err: unknown) {
+      if (isAbortError(err) || dryCtrl.signal.aborted || myDrySeq !== dryRunSeq) {
+        return;
+      }
       ElMessage.error(getApiErrorMessage(err, "试运行请求失败，请检查沙箱与后端状态"));
     } finally {
-      isDryRunning.value = false;
+      if (dryRunAbortController === dryCtrl) {
+        dryRunAbortController = null;
+      }
+      if (myDrySeq === dryRunSeq) {
+        isDryRunning.value = false;
+      }
     }
   }
 
@@ -390,6 +423,10 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
       ElMessage.warning("提交代码不能为空");
       return;
     }
+
+    abortPendingDryRun();
+    const myStreamSeq = ++streamSeq;
+    const startedAssignmentId = asg.id;
 
     options.onExpandFeedback();
     resetFeedbackState();
@@ -404,19 +441,23 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
     let finishedSubmissionId: string | null = null;
     let streamHadError = false;
     let receivedTerminalEvent = false;
+    const isStillCurrent = (): boolean =>
+      myStreamSeq === streamSeq && options.assignment.value?.id === startedAssignmentId;
 
     try {
       await streamSubmissionReview(
-        asg.id,
+        startedAssignmentId,
         { filename: options.currentFilename.value, source_code: source },
         {
           onStageProgress: (ev) => {
+            if (!isStillCurrent()) return;
             currentPipelineStep.value = ev.step_name;
             streamProgressMsg.value = ev.payload.message;
             if (ev.payload.version_no != null) activeVersionNo.value = ev.payload.version_no;
             if (ev.payload.submission_id) finishedSubmissionId = ev.payload.submission_id;
           },
           onToolResult: (ev) => {
+            if (!isStillCurrent()) return;
             currentPipelineStep.value = ev.step_name;
             if (isStaticAnalysisResult(ev.payload.static)) {
               activeStaticResult.value = ev.payload.static;
@@ -431,10 +472,12 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
             }
           },
           onGuardrail: (ev) => {
+            if (!isStillCurrent()) return;
             currentPipelineStep.value = "guardrail";
             streamGuardrailNotice.value = ev.payload;
           },
           onAnnotation: (ev) => {
+            if (!isStillCurrent()) return;
             if (currentPipelineStep.value !== "guardrail" && currentPipelineStep.value !== "done") {
               currentPipelineStep.value = "ai_review";
             }
@@ -442,12 +485,14 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
             options.syncAnnotations(activeAnnotations.value);
           },
           onSummaryChunk: (ev) => {
+            if (!isStillCurrent()) return;
             if (currentPipelineStep.value !== "guardrail" && currentPipelineStep.value !== "done") {
               currentPipelineStep.value = "ai_review";
             }
             activeSummaryMarkdown.value += ev.payload.chunk;
           },
           onDone: (ev) => {
+            if (!isStillCurrent()) return;
             receivedTerminalEvent = true;
             currentPipelineStep.value = "done";
             finishedSubmissionId = ev.payload.submission_id;
@@ -536,6 +581,7 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
             }
           },
           onError: (ev) => {
+            if (!isStillCurrent()) return;
             receivedTerminalEvent = true;
             streamHadError = true;
             activeReportStatus.value = "failed";
@@ -557,6 +603,10 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
         abortController.signal
       );
 
+      if (!isStillCurrent()) {
+        return;
+      }
+
       if (!receivedTerminalEvent && !abortController.signal.aborted) {
         streamHadError = true;
         activeReportStatus.value = "failed";
@@ -575,11 +625,13 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
         );
       }
 
-      if (options.assignment.value) {
-        await options.onRefreshHistory(options.assignment.value.id);
+      if (options.assignment.value && options.assignment.value.id === startedAssignmentId) {
+        await options.onRefreshHistory(startedAssignmentId);
+        if (!isStillCurrent()) return;
         if (finishedSubmissionId && !streamHadError) {
           try {
             const fullReport = await getStudentSubmissionReportApi(finishedSubmissionId);
+            if (!isStillCurrent()) return;
             applyReportToFeedbackState(fullReport);
           } catch {
             // 保持已通过 SSE 收集的实时结果
@@ -587,6 +639,10 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
         }
       }
     } catch (err: unknown) {
+      // 切题或已启动新提交时，旧请求中止绝对不可污染当前题目/新会话状态（C-02）
+      if (options.assignment.value?.id !== startedAssignmentId || myStreamSeq !== streamSeq) {
+        return;
+      }
       if (isAbortError(err) || abortController.signal.aborted) {
         activeReportStatus.value = "failed";
         streamProgressMsg.value = "已手动中止本次 AI 初审";
@@ -600,32 +656,30 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
             my_latest_status: "failed",
           };
         }
-        const targetId = options.assignment.value?.id;
-        if (targetId) {
-          const syncAfterAbort = async (remainingDelays: number[]): Promise<void> => {
-            if (options.assignment.value?.id !== targetId || isStreaming.value) return;
-            try {
-              await options.onRefreshHistory(targetId);
-            } catch {
-              // ignore
-            }
-            if (
-              options.assignment.value?.id === targetId &&
-              options.assignment.value.my_latest_status === "ai_reviewing" &&
-              remainingDelays.length > 0
-            ) {
-              const [nextDelay, ...rest] = remainingDelays;
-              const tid = window.setTimeout(() => {
-                void syncAfterAbort(rest);
-              }, nextDelay);
-              abortSyncTimers.push(tid);
-            }
-          };
-          const tid = window.setTimeout(() => {
-            void syncAfterAbort([650, 1200]);
-          }, 350);
-          abortSyncTimers.push(tid);
-        }
+        const targetId = startedAssignmentId;
+        const syncAfterAbort = async (remainingDelays: number[]): Promise<void> => {
+          if (options.assignment.value?.id !== targetId || isStreaming.value) return;
+          try {
+            await options.onRefreshHistory(targetId);
+          } catch {
+            // ignore
+          }
+          if (
+            options.assignment.value?.id === targetId &&
+            options.assignment.value.my_latest_status === "ai_reviewing" &&
+            remainingDelays.length > 0
+          ) {
+            const [nextDelay, ...rest] = remainingDelays;
+            const tid = window.setTimeout(() => {
+              void syncAfterAbort(rest);
+            }, nextDelay);
+            abortSyncTimers.push(tid);
+          }
+        };
+        const tid = window.setTimeout(() => {
+          void syncAfterAbort([650, 1200]);
+        }, 350);
+        abortSyncTimers.push(tid);
         return;
       }
 
@@ -645,15 +699,24 @@ export function useWorkbenchReviewStream(options: UseWorkbenchReviewStreamOption
         ElMessage.error("流式连接意外中断，请检查网络后重试");
       }
     } finally {
-      isStreaming.value = false;
-      activeAbortController = null;
+      if (activeAbortController === abortController) {
+        activeAbortController = null;
+      }
+      if (myStreamSeq === streamSeq) {
+        isStreaming.value = false;
+      }
     }
   }
 
   function handleAbortReview(silent = false): void {
+    abortPendingDryRun();
     if (activeAbortController) {
       activeAbortController.abort();
       activeAbortController = null;
+    }
+    if (silent) {
+      // 切题/卸载引起的静默中止递增 streamSeq，防止旧流式 catch 回写新题目状态
+      streamSeq += 1;
     }
     isStreaming.value = false;
     if (!silent) {

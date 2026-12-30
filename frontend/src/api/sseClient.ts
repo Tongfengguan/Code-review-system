@@ -233,6 +233,13 @@ export async function streamSubmissionReview(
   if (!response.body) {
     throw new ApiHttpError(500, "浏览器未返回可读的 SSE 响应流");
   }
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+  if (!contentType.includes("text/event-stream")) {
+    throw new ApiHttpError(
+      502,
+      `流式评审响应格式异常（预期 text/event-stream，实际 ${contentType || "unknown"}）`
+    );
+  }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");

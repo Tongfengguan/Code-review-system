@@ -329,7 +329,7 @@ class MinimalFixSnippet(BaseModel):
     suggested_snippet: str = Field(..., max_length=240)
     rationale: str = Field(..., max_length=160)
 
-    @field_validator("suggested_snippet")
+    @field_validator("original_snippet", "suggested_snippet")
     @classmethod
     def limit_lines(cls, v: str) -> str:
         if len(v.strip().splitlines()) > 3:
@@ -372,14 +372,16 @@ class CodeAnnotation(BaseModel):
                 "L2_FIX_CATEGORY_VIOLATION: 核心逻辑/运行时/复杂度批注禁止携带修复代码"
             )
 
+        ev_source_norm = self.evidence_source.strip().lower()
         if (
             "strict_evidence_lines" in ctx
             and ctx["strict_evidence_lines"] is not None
-            and self.evidence_source.startswith(("ruff:", "ast:", "gcc:", "g++:"))
+            and ev_source_norm.startswith(("ruff:", "ast:", "gcc:", "g++:", "security:"))
         ):
             strict_lines: set[int] = {int(ln) for ln in ctx["strict_evidence_lines"]}
+            allow_sig_exempt = bool(ctx.get("signature_mismatch", True))
             if (
-                self.evidence_source != "ast:signature_mismatch"
+                not (allow_sig_exempt and ev_source_norm == "ast:signature_mismatch")
                 and self.line_start not in strict_lines
             ):
                 raise ValueError(
@@ -417,9 +419,9 @@ class RubricDimensionSpec(BaseModel):
 
 
 class RubricItemScore(BaseModel):
-    """AI 评审输出的单个 Rubric 维度得分明细。"""
+    """AI 评审输出的单个 Rubric 维度得分明细（物理忽略未声明字段防泄题旁路）。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     item_id: str = Field(default="default", min_length=1, max_length=64)
     title: str = Field(default="", max_length=120)
@@ -487,12 +489,30 @@ class ReviewResultSchema(BaseModel):
                     f"超过题目满分上限 {max_limit:.2f}"
                 )
 
+        rubric_max_scores = ctx.get("rubric_max_scores")
+        has_rubric_spec = isinstance(rubric_max_scores, dict) and len(rubric_max_scores) > 0
+        if (
+            has_rubric_spec
+            and not (self.short_circuited or self.is_degraded)
+            and not self.rubric_scores
+        ):
+            raise ValueError("L1_SCORE_MISMATCH: 配置了评分维度时 rubric_scores 不得为空")
+
         if self.rubric_scores:
-            rubric_max_scores = ctx.get("rubric_max_scores")
+            seen_item_ids: set[str] = set()
             item_caps: list[float] = []
             all_have_cap = True
             for item in self.rubric_scores:
-                if isinstance(rubric_max_scores, dict) and item.item_id in rubric_max_scores:
+                if item.item_id in seen_item_ids:
+                    raise ValueError(
+                        f"L1_SCORE_MISMATCH: rubric_scores 存在重复评分维度 '{item.item_id}'"
+                    )
+                seen_item_ids.add(item.item_id)
+                if has_rubric_spec:
+                    if item.item_id not in rubric_max_scores:
+                        raise ValueError(
+                            f"L1_SCORE_OOB: rubric_scores 包含未配置的评分维度 '{item.item_id}'"
+                        )
                     item_caps.append(float(rubric_max_scores[item.item_id]))
                 elif item.max_score is not None:
                     item_caps.append(float(item.max_score))

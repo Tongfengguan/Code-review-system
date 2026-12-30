@@ -10,6 +10,7 @@ import type {
   TeacherSetStudentRowDTO,
 } from "@/types/api";
 import { getTeacherSetStatsApi } from "@/api/endpoints";
+import { useDebouncedWatch } from "@/composables/useDebouncedWatch";
 import { downloadCsvFile, escapeCsvCell, getApiErrorMessage } from "@/utils/browser";
 import {
   formatDateTime,
@@ -205,7 +206,7 @@ function exportSetCsv(): void {
         stu.display_name,
         stu.class_names.join(" / "),
         getSetStatusBadge(stu.status).label,
-        `${stu.ai_passed_count}/${stu.item_count}`,
+        `${stu.ai_passed_count} / ${stu.item_count}`,
         ...scoreCols,
         stu.ai_weighted_score.toFixed(2),
         stu.final_weighted_score != null ? stu.final_weighted_score.toFixed(2) : "",
@@ -222,6 +223,10 @@ function exportSetCsv(): void {
   downloadCsvFile(`\uFEFF${lines.join("\r\n")}`, `${s.title}_${clsLabel}_加权成绩表.csv`);
   ElMessage.success("套题加权成绩 CSV 已导出");
 }
+
+useDebouncedWatch(keyword, () => {
+  void fetchStats();
+}, 260);
 
 onMounted(() => {
   void fetchStats();
@@ -615,7 +620,19 @@ onMounted(() => {
     <StudentReportPreviewDialog
       v-model="previewDialogOpen"
       :student-row="previewStudentRow"
-      @jump-queue="() => (previewDialogOpen = false)"
+      @jump-queue="
+        () => {
+          previewDialogOpen = false;
+          void router.push({
+            path: '/teacher/queue',
+            query: {
+              mode: 'sets',
+              set_id: setId,
+              ...(selectedClassId ? { class_id: selectedClassId } : {}),
+            },
+          });
+        }
+      "
     />
   </div>
 </template>

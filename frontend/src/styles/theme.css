@@ -90,6 +90,11 @@
 
   --el-bg-color: #fffdf9;
   --el-bg-color-page: #f6f2ea;
+  --el-bg-color-overlay: #fffdf9;
+  --el-fill-color-blank: #fffdf9;
+  --el-dialog-bg-color: #fffdf9;
+  --el-overlay-color-lighter: rgba(43, 40, 50, 0.45);
+  --el-mask-color: rgba(255, 253, 249, 0.85);
   --el-text-color-primary: #2b2832;
   --el-text-color-regular: #4e495a;
   --el-text-color-secondary: #827b90;
@@ -162,6 +167,18 @@ code {
   padding: 1px 5.5px;
   border-radius: 5px;
   color: #3a3446;
+}
+
+.monaco-editor .monaco-hover code {
+  background: rgba(131, 120, 161, 0.28);
+  color: #f2eefb;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.ed-theme-light .monaco-editor .monaco-hover code {
+  background: var(--subtle);
+  color: #3a3446;
+  border-color: rgba(43, 40, 50, 0.1);
 }
 
 pre code {
@@ -633,6 +650,16 @@ pre code {
   padding: 18px 20px;
 }
 
+.el-dialog__footer {
+  padding: 12px 20px 15px !important;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--subtle-2);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .el-message-box {
   background: var(--surface) !important;
   border-radius: 16px !important;
@@ -685,11 +712,8 @@ pre code {
 .el-message {
   border-radius: 11px !important;
   box-shadow: var(--shadow-md) !important;
-  margin-top: 6px !important;
-  left: auto !important;
-  right: 20px !important;
-  transform: none !important;
-  max-width: min(460px, calc(100vw - 36px));
+  margin-top: 46px !important;
+  max-width: min(500px, calc(100vw - 36px));
   z-index: 3200 !important;
 }
 
@@ -800,7 +824,19 @@ pre code {
   margin: 10px 0;
 }
 
-.ec-markdown-prose pre code {
+.ec-markdown-prose .monaco-editor .monaco-hover code {
+  background: rgba(131, 120, 161, 0.28);
+  color: #f2eefb;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.ed-theme-light .monaco-editor .monaco-hover code {
+  background: var(--subtle);
+  color: #3a3446;
+  border-color: rgba(43, 40, 50, 0.1);
+}
+
+pre code {
   background: transparent;
   border: none;
   color: inherit;

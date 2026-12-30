@@ -23,11 +23,11 @@ export function loadMonaco(): Promise<MonacoNamespace> {
   }
 
   monacoLoadPromise = (async () => {
-    const [, , , monaco, workerMod] = await Promise.all([
+    // edcore.main.js 已 re-export editor.api，消除双份并发导入减少近 1 MB 冗余打包（M-18）
+    const [monaco, , , workerMod] = await Promise.all([
       import("monaco-editor/esm/vs/editor/edcore.main.js"),
       import("monaco-editor/esm/vs/basic-languages/python/python.contribution.js"),
       import("monaco-editor/esm/vs/basic-languages/cpp/cpp.contribution.js"),
-      import("monaco-editor/esm/vs/editor/editor.api"),
       import("monaco-editor/esm/vs/editor/editor.worker?worker"),
     ]);
 
@@ -39,7 +39,7 @@ export function loadMonaco(): Promise<MonacoNamespace> {
       };
     }
 
-    return monaco;
+    return monaco as unknown as MonacoNamespace;
   })().catch((err: unknown) => {
     monacoLoadPromise = null;
     throw err;

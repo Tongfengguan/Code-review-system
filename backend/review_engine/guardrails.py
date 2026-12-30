@@ -45,7 +45,7 @@ _KNOWN_RULE_PREFIXES: tuple[str, ...] = (
 _NL_GHOSTWRITE_RE = re.compile(
     r"("
     r"(?:直接|只需|应当|应该|可以|建议)?(?:将其|把[^\n，。；！？]{1,28}|将[^\n，。；！？]{1,28})?"
-    r"(?:改为|改成|替换成|替换为|修改为|修改成)\s*(?:"
+    r"(?:改为|改成|替换成|替换为|修改为|修改成|换成|调整为|改写为|写成)\s*(?:"
     r"`[^`\n]+`"
     r"|\b(?:return|if|elif|else|while|for|def|class|break|continue|"
     r"int|long|short|double|float|char|bool|auto|size_t|unsigned|signed|const|void|"
@@ -56,13 +56,18 @@ _NL_GHOSTWRITE_RE = re.compile(
     r"|(?:<=|>=|==|!=|[+\-*/%<>=!])\s*[A-Za-z_0-9(\[]"
     r"|-?\d+(?:\.\d+)?\s*(?:;|[+\-*/%<>=!]\s*[A-Za-z_0-9(\[])"
     r")"
-    r"|(?:把|将)\s*第\s*\d+\s*行[^\n，。；！？]{0,24}(?:改为|改成|替换成|替换为|修改为|修改成)"
+    r"|(?:把|将)\s*第\s*\d+\s*行[^\n，。；！？]{0,24}(?:改为|改成|替换成|替换为|修改为|修改成|换成|改写为)"
+    r"|(?:change|replace)\s+`[^`\n]+`\s+(?:to|with)\s+`[^`\n]+`"
     r"|第\s*[一1]\s*步\s*[：:、，][\s\S]{1,180}第\s*[二2]\s*步\s*[：:、，]"
     r"|(?:1[\.、]|①)\s*先?(?:定义|初始化|创建|声明|维护)[\s\S]{1,140}(?:2[\.、]|②)\s*(?:再|然后|接着|在循环|遍历)"
-    r")"
+    r")",
+    re.IGNORECASE,
 )
 
-_FENCE_BLOCK_RE = re.compile(r"```(?:[A-Za-z0-9_+#.-]*)[ \t]*\n?(.*?)```", re.DOTALL)
+_FENCE_BLOCK_RE = re.compile(
+    r"(?P<fence>`{3,}|~{3,})(?:[A-Za-z0-9_+#.-]*)[ \t]*\n?(.*?)(?P=fence)",
+    re.DOTALL,
+)
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BIG_O_NOTATION_RE = re.compile(r"^[OΘΩ]\s*\([^()\n]{1,40}\)$")
 
@@ -311,7 +316,7 @@ class _BaseLeakageScanner:
         """三路提取候选代码片段（围栏代码块 -> >=4 字符行内反引号 -> 子类裸语句提取）。"""
         fragments: list[str] = []
         for m in _FENCE_BLOCK_RE.finditer(text):
-            block = m.group(1).strip()
+            block = m.group(2).strip()
             if block:
                 fragments.append(block)
         without_fences = _FENCE_BLOCK_RE.sub("\n", text)
@@ -386,7 +391,7 @@ class ASTLeakageScanner(_BaseLeakageScanner):
         r"[A-Za-z0-9_(\[\{+\-~'\"][A-Za-z0-9_(\)\[\]\{\}\.,'\"+\-*/%<>=! \t]{0,72})"
     )
     _SYNTAX_FALLBACK_CONTROL_RE = re.compile(
-        r"(?:^|\s)(?:def|async\s+def|class|for|while)\b"
+        r"(?:^|\s)(?:def|async\s+def|class|for|while|if|elif)\b"
     )
     _SYNTAX_FALLBACK_REWRITE_RE = re.compile(
         r"\breturn\s+(?!None\b|True\b|False\b|-?\d+(?:\.\d+)?\b)[^\s#;]+"
@@ -399,6 +404,9 @@ class ASTLeakageScanner(_BaseLeakageScanner):
         ast.For,
         ast.AsyncFor,
         ast.While,
+        ast.If,
+        ast.IfExp,
+        ast.Lambda,
         ast.ListComp,
         ast.DictComp,
         ast.SetComp,
@@ -609,7 +617,7 @@ class CLikeLeakageScanner(_BaseLeakageScanner):
     _FUNC_DEF_RE = re.compile(
         rf"\b{_C_TYPES}\s*(?:\*+|&)?\s*[A-Za-z_]\w*\s*\([^;{{}}]*\)\s*\{{"
     )
-    _CONTROL_FLOW_RE = re.compile(r"\b(?:for|while|switch)\s*\(|\bdo\s*\{")
+    _CONTROL_FLOW_RE = re.compile(r"\b(?:for|while|switch|if)\s*\(|\bdo\s*\{")
 
     _SCALAR_LITERAL_PAT = (
         r"(?:[+-]?\d+(?:\.\d+)?[fFlLuU]*"
@@ -728,6 +736,7 @@ def scan_fields_for_leaks(
     policy_level: PolicyLevel = "strict_socratic",
     check_fix_constraints: bool = False,
     scanner: _BaseLeakageScanner | None = None,
+    rubric_titles: list[str] | None = None,
 ) -> list[GuardrailViolation]:
     """通用字段级 L2 防泄露扫描入口（供 ReviewResultSchema 与评测脚本统一复用）。"""
     active_scanner: _BaseLeakageScanner = scanner or (
@@ -739,6 +748,12 @@ def scan_fields_for_leaks(
     violations.extend(
         active_scanner.scan_text("summary_markdown", summary_markdown, norm_student, policy_level)
     )
+    for idx, r_title in enumerate(rubric_titles or []):
+        violations.extend(
+            active_scanner.scan_text(
+                f"rubric_scores[{idx}].title", r_title, norm_student, policy_level
+            )
+        )
     for idx, rationale in enumerate(rubric_rationales):
         violations.extend(
             active_scanner.scan_text(
@@ -753,6 +768,24 @@ def scan_fields_for_leaks(
                     f"annotations[{idx}].{key}", str(ann.get(key) or ""), norm_student, policy_level
                 )
             )
+        orig_snippet = str(ann.get("minimal_fix_original") or "").strip()
+        if orig_snippet:
+            orig_path = f"annotations[{idx}].minimal_fix.original_snippet"
+            if len(orig_snippet.splitlines()) > 3:
+                violations.append(
+                    _l2_violation(
+                        "L2_CODE_BLOCK_LIMIT",
+                        orig_path,
+                        orig_snippet,
+                        "minimal_fix.original_snippet 超过 3 行上限",
+                    )
+                )
+            if not active_scanner._is_in_student_code(orig_snippet, norm_student):
+                violations.extend(
+                    active_scanner.inspect_code_fragment(
+                        orig_path, orig_snippet, policy_level, norm_student_code=norm_student
+                    )
+                )
         snippet = str(ann.get("minimal_fix_snippet") or "").strip()
         if snippet:
             snippet_path = f"annotations[{idx}].minimal_fix.suggested_snippet"
@@ -803,6 +836,7 @@ def _run_scanner_on_draft(
 ) -> list[GuardrailViolation]:
     return scan_fields_for_leaks(
         summary_markdown=draft.summary_markdown,
+        rubric_titles=[r.title for r in draft.rubric_scores],
         rubric_rationales=[r.rationale for r in draft.rubric_scores],
         annotation_fields=[
             {
@@ -810,6 +844,9 @@ def _run_scanner_on_draft(
                 "socratic_hint": a.socratic_hint,
                 "diagnosis": a.diagnosis,
                 "category": a.category,
+                "minimal_fix_original": (
+                    a.minimal_fix.original_snippet if a.minimal_fix is not None else ""
+                ),
                 "minimal_fix_snippet": (
                     a.minimal_fix.suggested_snippet if a.minimal_fix is not None else ""
                 ),
@@ -866,6 +903,8 @@ def sanitize_with_safe_template(
     hit_paths = {v.field_path for v in violations}
 
     for idx, rubric in enumerate(safe.rubric_scores):
+        if f"rubric_scores[{idx}].title" in hit_paths:
+            rubric.title = _sanitize_plain_label(rubric.title) or f"评分维度 {idx + 1}"
         if f"rubric_scores[{idx}].rationale" in hit_paths:
             dim_label = _sanitize_plain_label(rubric.title) or "该评分维度"
             if rubric.max_score is not None:

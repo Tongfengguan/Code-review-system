@@ -21,8 +21,10 @@ export async function copyTextToClipboard(
 
 export function escapeCsvCell(val: string | number | null | undefined): string {
   const raw = val === null || val === undefined ? "" : String(val);
-  // 防御 Excel CSV 公式注入：对以 =、+、-、@、Tab、CR 开头的文本单元格前置单引号
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  // 防御 Excel CSV 公式注入（含前导空白+公式符，同时保留纯数值负数如 -5）
+  const isPureNegativeNumber = /^-\d+(?:\.\d+)?$/.test(raw.trim());
+  const safe =
+    !isPureNegativeNumber && /^[\t\r\n ]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
   if (
     safe.includes(",") ||
     safe.includes('"') ||
@@ -34,11 +36,19 @@ export function escapeCsvCell(val: string | number | null | undefined): string {
   return safe;
 }
 
+export function sanitizeDownloadFilename(filename: string): string {
+  const cleaned = filename
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[._ ]+|[._ ]+$/g, "");
+  return cleaned || "educode_export.csv";
+}
+
 export function downloadBlobFile(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = filename;
+  link.download = sanitizeDownloadFilename(filename);
   link.click();
   window.setTimeout(() => {
     URL.revokeObjectURL(url);

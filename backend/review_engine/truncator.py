@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from review_engine.redaction import normalize_newlines
+
 
 def truncate_head_tail(text: str, head: int = 600, tail: int = 450) -> str:
     """对超长报错堆栈或标准输出执行确定性固定长度首尾截断。
@@ -22,7 +24,7 @@ def truncate_head_tail(text: str, head: int = 600, tail: int = 450) -> str:
     if not text:
         return ""
 
-    normalized = text.replace("\r\n", "\n")
+    normalized = normalize_newlines(text)
     limit = head + tail
     total_len = len(normalized)
     if total_len <= limit:
@@ -37,7 +39,7 @@ def truncate_head_tail(text: str, head: int = 600, tail: int = 450) -> str:
 
 def format_numbered_source(source_code: str) -> str:
     """按 ``L001: ...`` 格式为学生源码添加 1-based 行号，统一使用 ``\\n`` 换行。"""
-    normalized = source_code.replace("\r\n", "\n")
+    normalized = normalize_newlines(source_code)
     lines = normalized.split("\n")
     width = max(3, len(str(len(lines))))
     return "\n".join(f"L{idx:0{width}d}: {line}" for idx, line in enumerate(lines, start=1))

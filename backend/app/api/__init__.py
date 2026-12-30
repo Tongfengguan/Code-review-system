@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.api import (
+    admin,
     assignments,
     auth,
     leaderboard,
@@ -22,6 +23,7 @@ from app.api import (
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(auth.router)
+api_v1_router.include_router(admin.router)
 api_v1_router.include_router(assignments.router)
 api_v1_router.include_router(student_sets.router)
 api_v1_router.include_router(profile.router)

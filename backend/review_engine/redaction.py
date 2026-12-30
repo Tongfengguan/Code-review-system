@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -68,20 +69,35 @@ def collect_hidden_case_tokens(
     return hidden_id_set, hidden_ids_sorted, hidden_names_sorted
 
 
+def _compile_token_pattern(token: str) -> re.Pattern[str]:
+    """构造边界感知且大小写不敏感的替换正则，避免短 ID（如 '1'）误替换 '100'/'O(1)'。"""
+    escaped = re.escape(token)
+    if re.fullmatch(r"[A-Za-z0-9_]+", token):
+        return re.compile(rf"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])", re.IGNORECASE)
+    return re.compile(escaped, re.IGNORECASE)
+
+
 def scrub_hidden_text(
     text: str,
     hidden_ids: Sequence[str],
     hidden_names: Sequence[str],
 ) -> str:
-    """清除文本中可能混入的隐藏用例 case_id 或名称。"""
+    """清除文本中可能混入的隐藏用例 case_id 或名称（边界感知 + 大小写不敏感）。"""
     if not text or (not hidden_ids and not hidden_names):
         return text
     cleaned = text
     for cid in hidden_ids:
-        cleaned = cleaned.replace(f"sandbox:{cid}", "sandbox:hidden_boundary")
-        cleaned = cleaned.replace(cid, "隐藏边界用例")
+        cleaned = re.sub(
+            rf"(?<![A-Za-z0-9_])sandbox:{re.escape(cid)}(?![A-Za-z0-9_])",
+            "sandbox:hidden_boundary",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        # 仅当 case_id 长度 >= 2 或含非纯数字特征时执行全局独立标识符替换，避免单数字破坏正常数字
+        if len(cid) >= 2 or not cid.isdigit():
+            cleaned = _compile_token_pattern(cid).sub("隐藏边界用例", cleaned)
     for cname in hidden_names:
-        cleaned = cleaned.replace(cname, "隐藏边界用例")
+        cleaned = _compile_token_pattern(cname).sub("隐藏边界用例", cleaned)
     return cleaned
 
 
@@ -169,7 +185,11 @@ def project_student_sandbox_summary(
         else:
             hid_passed = int(raw_tests.get("hidden_passed", 0) or 0)
             hid_total = int(raw_tests.get("hidden_total", len(hidden_id_set)) or 0)
-            hidden_status = compute_hidden_test_status(hid_passed, hid_total, evaluated=True)
+            raw_st = str(raw_tests.get("status", "runtime_error"))
+            was_evaluated = raw_st not in ("infra_error", "compile_error")
+            hidden_status = compute_hidden_test_status(
+                hid_passed, hid_total, evaluated=was_evaluated
+            )
 
     pub_passed = (
         public_passed_override

@@ -20,12 +20,12 @@ if TYPE_CHECKING:
 
 
 class User(Base):
-    """师生账号与角色表（role 严格约束为 student / teacher）。"""
+    """系统账号与角色表（role 严格约束为 student / teacher / admin）。"""
 
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("username", name="uq_users_username"),
-        CheckConstraint("role IN ('student', 'teacher')", name="ck_users_role"),
+        CheckConstraint("role IN ('student', 'teacher', 'admin')", name="ck_users_role"),
         Index(
             "uq_users_phone_not_null",
             "phone",
@@ -46,6 +46,11 @@ class User(Base):
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_valid_after: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True),
+        nullable=True,
+        default=None,
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         nullable=False,
